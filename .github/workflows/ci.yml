@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: iceberg-catalog
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-typescript
+          path: iceberg-typescript
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-sql
+          path: iceberg-sql
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: iceberg-catalog/package-lock.json
+      - run: npm ci
+        working-directory: iceberg-typescript
+      - run: npm run build
+        working-directory: iceberg-typescript
+      - run: npm ci
+        working-directory: iceberg-sql
+      - run: npm run build
+        working-directory: iceberg-sql
+      - run: npm ci
+        working-directory: iceberg-catalog
+      - run: npm run lint
+        working-directory: iceberg-catalog
+      - run: npm test
+        working-directory: iceberg-catalog

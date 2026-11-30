@@ -1,0 +1,47 @@
+{
+  "name": "iceberg-catalog",
+  "version": "0.1.0",
+  "description": "Iceberg REST catalog and HTTP SQL service in TypeScript",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Lakehouse-Typescript/iceberg-catalog.git"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "iceberg-catalog": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "oxlint src test",
+    "test": "npm run build && node --test",
+    "start": "node dist/cli.js",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "iceberg-sql": ">=0.1.0 <1",
+    "iceberg-typescript": ">=0.1.0 <1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "iceberg-sql": "file:../iceberg-sql",
+    "iceberg-typescript": "file:../iceberg-typescript",
+    "oxlint": "1.95.0",
+    "typescript": "5.9.3"
+  }
+}
