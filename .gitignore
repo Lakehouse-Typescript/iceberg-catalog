@@ -6,3 +6,4 @@ coverage/
 !.env.example
 catalog.sqlite
 warehouse/
+review-bundle/
