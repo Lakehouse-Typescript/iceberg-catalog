@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest, Agent } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseIcebergJson, stringifyIcebergJson } from 'iceberg-typescript';
-import { bearerToken, createSQLiteCatalogServer } from '../dist/index.js';
+import { createMetadata } from 'iceberg-typescript/metadata';
+import { SQLiteCatalog } from 'iceberg-typescript/sql';
+import {
+  bearerToken,
+  createIcebergServer,
+  createSQLiteCatalogServer,
+} from '../dist/index.js';
 
 const token = 'catalog-test-token';
 
@@ -123,10 +129,13 @@ test('confines and separates table locations', async (t) => {
     },
   );
 
-  const external = await createTable('external', join(app.directory, 'outside'));
+  const external = await createTable(
+    'external',
+    join(app.directory, 'outside'),
+  );
   assert.equal(external.status, 403);
 
-  const location = join(app.warehouse, 'custom', 'events');
+  const location = join(app.warehouse, 'analytics', 'custom', 'events');
   const created = await createTable('events', location);
   assert.equal(created.status, 200);
   assert.equal(
@@ -137,6 +146,504 @@ test('confines and separates table locations', async (t) => {
   const overlapping = await createTable('other', location);
   assert.equal(overlapping.status, 409);
   assert.equal((await overlapping.json()).error.type, 'AlreadyExistsException');
+});
+
+test('keeps namespace locations consistent with table roots', async (t) => {
+  const app = await startServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  await createNamespace(app.base, app.headers, ['empty']);
+  const schema = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+  };
+  const created = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({ name: 'events', schema }),
+    },
+  );
+  assert.equal(created.status, 200);
+  const oldLocation = pathToFileURL(join(app.warehouse, 'analytics')).href;
+  const movedWithTable = await fetch(
+    `${app.base}/v1/namespaces/analytics/properties`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        updates: {
+          location: pathToFileURL(join(app.warehouse, 'relocated')).href,
+        },
+      }),
+    },
+  );
+  assert.equal(movedWithTable.status, 409);
+  const analytics = await fetch(
+    `${app.base}/v1/namespaces/analytics`,
+    { headers: app.headers },
+  ).then((response) => response.json());
+  assert.equal(analytics.properties.location, oldLocation);
+
+  const newLocation = join(app.warehouse, 'custom-namespaces', 'empty');
+  const movedEmpty = await fetch(
+    `${app.base}/v1/namespaces/empty/properties`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        updates: { location: pathToFileURL(newLocation).href },
+      }),
+    },
+  );
+  assert.equal(movedEmpty.status, 200);
+  const newTable = await fetch(
+    `${app.base}/v1/namespaces/empty/tables`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({ name: 'events', schema }),
+    },
+  );
+  assert.equal(newTable.status, 200);
+  assert.equal(
+    (await newTable.json()).config['table-location'],
+    pathToFileURL(join(newLocation, 'table-events')).href,
+  );
+});
+
+test('keeps table metadata and data write paths inside the table root', async (t) => {
+  const app = await startServer({ sql: { writeEnabled: true } });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const schema = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+  };
+  const create = (name, properties) => fetch(
+    `${app.base}/v1/namespaces/analytics/tables`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({ name, schema, properties }),
+    },
+  );
+  const outsideData = join(app.directory, 'outside-data');
+  const escapedCreate = await create('escaped-create', {
+    'write.data.path': outsideData,
+  });
+  assert.equal(escapedCreate.status, 403);
+
+  const created = await create('safe', {
+    'write.metadata.path': 'custom-metadata',
+    'write.data.path': 'custom-data',
+  });
+  assert.equal(created.status, 200);
+  const response = await created.json();
+  const metadata = response.metadata;
+  const root = fileURLToPath(response.config['table-location']);
+  assert.equal(
+    metadata.properties['write.metadata.path'],
+    pathToFileURL(join(root, 'custom-metadata')).href,
+  );
+
+  const escapedCommit = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/safe`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: stringifyIcebergJson({
+        requirements: [{
+          type: 'assert-table-uuid',
+          uuid: metadata['table-uuid'],
+        }],
+        updates: [{
+          action: 'set-properties',
+          updates: {
+            'write.metadata.path': join(app.directory, 'outside-meta'),
+          },
+        }],
+      }),
+    },
+  );
+  assert.equal(escapedCommit.status, 403);
+  await assert.rejects(access(join(app.directory, 'outside-meta')));
+
+  const afterRejectedCommit = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/safe`,
+    { headers: app.headers },
+  ).then((result) => result.json());
+  assert.equal(
+    afterRejectedCommit.metadata.properties['write.metadata.path'],
+    pathToFileURL(join(root, 'custom-metadata')).href,
+  );
+
+  const escapedSqlProperty = await fetch(`${app.base}/v1/sql`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({
+      query:
+        "ALTER TABLE analytics.safe SET TBLPROPERTIES " +
+        "('write.object-storage.path'='file:///tmp/escaped-table')",
+      mode: 'execute',
+      namespace: ['analytics'],
+    }),
+  });
+  assert.equal(escapedSqlProperty.status, 403);
+  const afterRejectedSqlUpdate = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/safe`,
+    { headers: app.headers },
+  ).then((result) => result.json());
+  assert.equal(
+    afterRejectedSqlUpdate.metadata.properties['write.object-storage.path'],
+    undefined,
+  );
+
+  const inserted = await fetch(`${app.base}/v1/sql`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({
+      query: 'INSERT INTO analytics.safe VALUES (42)',
+      mode: 'execute',
+      namespace: ['analytics'],
+    }),
+  });
+  assert.equal(inserted.status, 200);
+  await access(join(root, 'custom-data'));
+  await assert.rejects(access(outsideData));
+});
+
+test('keeps unrelated table creation available when metadata is unreadable', async (t) => {
+  const app = await startServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const schema = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+  };
+  const first = await fetch(`${app.base}/v1/namespaces/analytics/tables`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({ name: 'broken', schema }),
+  }).then((response) => response.json());
+  await rm(fileURLToPath(first['metadata-location']));
+
+  const next = await fetch(`${app.base}/v1/namespaces/analytics/tables`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({ name: 'next', schema }),
+  });
+  if (typeof SQLiteCatalog.prototype.listTableLocations === 'function') {
+    assert.equal(next.status, 200);
+    assert.ok((await next.json()).metadata);
+  } else {
+    assert.equal(next.status, 503);
+    assert.equal((await next.json()).error.type, 'ServiceUnavailableException');
+  }
+
+  const dropped = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/broken`,
+    { method: 'DELETE', headers: app.headers },
+  );
+  assert.equal(dropped.status, 204);
+});
+
+test('supports table HEAD checks advertised by the REST catalog', async (t) => {
+  const app = await startServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const config = await fetch(`${app.base}/v1/config`, { headers: app.headers })
+    .then((response) => response.json());
+  assert.ok(config.endpoints.includes(
+    'HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}',
+  ));
+  const created = await fetch(`${app.base}/v1/namespaces/analytics/tables`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({
+      name: 'events',
+      schema: {
+        type: 'struct',
+        'schema-id': 0,
+        fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+      },
+    }),
+  });
+  assert.equal(created.status, 200);
+
+  const loaded = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/events`,
+    { headers: app.headers },
+  );
+  assert.equal(loaded.status, 200);
+  const etag = loaded.headers.get('etag');
+  assert.ok(etag);
+  const unchanged = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/events`,
+    { headers: { ...app.headers, 'if-none-match': etag } },
+  );
+  assert.equal(unchanged.status, 304);
+  assert.equal(unchanged.headers.get('etag'), etag);
+  assert.equal(await unchanged.text(), '');
+
+  const exists = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/events`,
+    { method: 'HEAD', headers: app.headers },
+  );
+  assert.equal(exists.status, 204);
+  assert.equal(await exists.text(), '');
+
+  const missing = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/missing`,
+    { method: 'HEAD', headers: app.headers },
+  );
+  assert.equal(missing.status, 404);
+});
+
+test('loads all snapshots by default and refs only on request', async (t) => {
+  const app = await startServer({ sql: { writeEnabled: true } });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const sql = async (query) => fetch(`${app.base}/v1/sql`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({ query, mode: 'execute', namespace: ['analytics'] }),
+  });
+  assert.equal((await sql('CREATE TABLE events (id BIGINT)')).status, 200);
+  assert.equal((await sql('INSERT INTO events VALUES (1)')).status, 200);
+  assert.equal((await sql('INSERT INTO events VALUES (2)')).status, 200);
+
+  const allResponse = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/events`,
+    { headers: app.headers },
+  );
+  assert.equal(allResponse.status, 200);
+  const all = parseIcebergJson(await allResponse.text()).metadata;
+  assert.ok(all.snapshots.length >= 2);
+
+  const refsResponse = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/events?snapshots=refs`,
+    { headers: app.headers },
+  );
+  assert.equal(refsResponse.status, 200);
+  const refs = parseIcebergJson(await refsResponse.text()).metadata;
+  const referencedIds = new Set(
+    Object.values(refs.refs).map((reference) =>
+      String(reference['snapshot-id'])),
+  );
+  referencedIds.add(String(refs['current-snapshot-id']));
+  assert.ok(refs.snapshots.length < all.snapshots.length);
+  assert.ok(refs.snapshots.every((snapshot) =>
+    referencedIds.has(String(snapshot['snapshot-id']))));
+
+  const invalidMode = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/events?snapshots=latest`,
+    { headers: app.headers },
+  );
+  assert.equal(invalidMode.status, 400);
+});
+
+test('commits REST table transactions atomically', async (t) => {
+  const app = await startServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const schema = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+  };
+  const create = async (name) => {
+    const response = await fetch(
+      `${app.base}/v1/namespaces/analytics/tables`,
+      {
+        method: 'POST',
+        headers: app.headers,
+        body: JSON.stringify({ name, schema }),
+      },
+    );
+    assert.equal(response.status, 200);
+    return (await response.json()).metadata['table-uuid'];
+  };
+  const eventsUuid = await create('events');
+  const metricsUuid = await create('metrics');
+  const config = await fetch(`${app.base}/v1/config`, { headers: app.headers })
+    .then((response) => response.json());
+  assert.ok(config.endpoints.includes('POST /v1/{prefix}/transactions/commit'));
+
+  const changes = (metricsUuidRequirement = metricsUuid) => [
+    {
+      identifier: { namespace: ['analytics'], name: 'events' },
+      requirements: [{ type: 'assert-table-uuid', uuid: eventsUuid }],
+      updates: [{
+        action: 'set-properties',
+        updates: { 'transaction.marker': 'events' },
+      }],
+    },
+    {
+      identifier: { namespace: ['analytics'], name: 'metrics' },
+      requirements: [{
+        type: 'assert-table-uuid',
+        uuid: metricsUuidRequirement,
+      }],
+      updates: [{
+        action: 'set-properties',
+        updates: { 'transaction.marker': 'metrics' },
+      }],
+    },
+  ];
+  const committed = await fetch(`${app.base}/v1/transactions/commit`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({ 'table-changes': changes() }),
+  });
+  assert.equal(committed.status, 204);
+
+  const rejected = await fetch(`${app.base}/v1/transactions/commit`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({ 'table-changes': changes('wrong-uuid') }),
+  });
+  assert.equal(rejected.status, 409);
+  const loadProperties = async (name) => {
+    const response = await fetch(
+      `${app.base}/v1/namespaces/analytics/tables/${name}`,
+      { headers: app.headers },
+    );
+    assert.equal(response.status, 200);
+    return parseIcebergJson(await response.text()).metadata.properties;
+  };
+  const eventsProperties = await loadProperties('events');
+  const metricsProperties = await loadProperties('metrics');
+  assert.equal(eventsProperties['transaction.marker'], 'events');
+  assert.equal(metricsProperties['transaction.marker'], 'metrics');
+});
+
+test('publishes a staged table with an assert-create commit', async (t) => {
+  const app = await startServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const schema = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+  };
+  const stagedResponse = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({ name: 'staged', schema, 'stage-create': true }),
+    },
+  );
+  assert.equal(stagedResponse.status, 200);
+  const staged = await stagedResponse.json();
+  const beforeCommit = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables`,
+    { headers: app.headers },
+  ).then((response) => response.json());
+  assert.deepEqual(beforeCommit.identifiers, []);
+
+  const metadata = staged.metadata;
+  const updates = [
+    { action: 'assign-uuid', uuid: metadata['table-uuid'] },
+    { action: 'add-schema', schema: metadata.schemas[0] },
+    { action: 'set-current-schema', 'schema-id': -1 },
+    { action: 'add-spec', spec: metadata['partition-specs'][0] },
+    { action: 'set-default-spec', 'spec-id': -1 },
+    {
+      action: 'add-sort-order',
+      'sort-order': metadata['sort-orders'][0],
+    },
+    { action: 'set-default-sort-order', 'sort-order-id': -1 },
+    { action: 'set-location', location: metadata.location },
+    { action: 'set-properties', updates: metadata.properties },
+  ];
+  const committed = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/staged`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        requirements: [{ type: 'assert-create' }],
+        updates,
+      }),
+    },
+  );
+  assert.equal(committed.status, 200);
+  const result = await committed.json();
+  assert.equal(result.metadata['table-uuid'], metadata['table-uuid']);
+  const loaded = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/staged`,
+    { headers: app.headers },
+  );
+  assert.equal(loaded.status, 200);
+});
+
+test('renames a table and keeps its storage root', async (t) => {
+  const app = await startServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const schema = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+  };
+  const created = await fetch(`${app.base}/v1/namespaces/analytics/tables`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({ name: 'events', schema }),
+  });
+  assert.equal(created.status, 200);
+  const originalRoot = (await created.json()).config['table-location'];
+
+  const renamed = await fetch(`${app.base}/v1/tables/rename`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({
+      source: { namespace: ['analytics'], name: 'events' },
+      destination: { namespace: ['analytics'], name: 'renamed' },
+    }),
+  });
+  assert.equal(renamed.status, 204);
+  const loaded = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/renamed`,
+    { headers: app.headers },
+  );
+  assert.equal(loaded.status, 200);
+  assert.equal((await loaded.json()).config['table-location'], originalRoot);
+  const oldIdentifier = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/events`,
+    { headers: app.headers },
+  );
+  assert.equal(oldIdentifier.status, 404);
 });
 
 test('validates table creation and commit request shapes', async (t) => {
@@ -171,6 +678,60 @@ test('validates table creation and commit request shapes', async (t) => {
     body: JSON.stringify({ name: 'events', schema }),
   });
   assert.equal(created.status, 200);
+  const createdBody = await created.json();
+  const rejectedLocationChange = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/events`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        requirements: [{
+          type: 'assert-table-uuid',
+          uuid: createdBody.metadata['table-uuid'],
+        }],
+        updates: [{
+          action: 'set-location',
+          location: pathToFileURL(join(app.warehouse, 'moved')).href,
+        }],
+      }),
+    },
+  );
+  assert.equal(rejectedLocationChange.status, 406);
+  const unchangedLocation = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables/events`,
+    { headers: app.headers },
+  ).then((response) => response.json());
+  assert.equal(
+    unchangedLocation.metadata.location,
+    createdBody.metadata.location,
+  );
+  const partitioned = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        name: 'partitioned',
+        schema,
+        'partition-spec': {
+          fields: [{
+            'source-id': 1,
+            name: 'id_bucket',
+            transform: 'bucket[16]',
+          }],
+        },
+        'write-order': null,
+        properties: null,
+      }),
+    },
+  );
+  assert.equal(partitioned.status, 200);
+  const partitionedBody = await partitioned.json();
+  assert.equal(partitionedBody.metadata['default-spec-id'], 0);
+  assert.equal(
+    partitionedBody.metadata['partition-specs'][0].fields[0]['field-id'],
+    1000,
+  );
   const malformedCommit = await fetch(
     `${app.base}/v1/namespaces/analytics/tables/events`,
     {
@@ -223,7 +784,7 @@ test('rejects file registration outside the warehouse and hides file contents', 
   assert.equal(response.includes(secretFile), false);
 });
 
-test('uses stable camelCase page tokens across catalog changes', async (t) => {
+test('continues keyset page tokens across catalog changes', async (t) => {
   const app = await startServer();
   t.after(async () => {
     await app.server.close();
@@ -234,7 +795,7 @@ test('uses stable camelCase page tokens across catalog changes', async (t) => {
   }
 
   const firstRequest = await fetch(
-    `${app.base}/v1/namespaces?pageSize=1`,
+    `${app.base}/v1/namespaces?pageToken=&pageSize=1`,
     { headers: app.headers },
   );
   const first = await firstRequest.json();
@@ -247,28 +808,126 @@ test('uses stable camelCase page tokens across catalog changes', async (t) => {
     headers: app.headers,
   });
   assert.equal(dropped.status, 204);
-  const secondRequest = await fetch(
-    `${app.base}/v1/namespaces?pageToken=${encodeURIComponent(first['next-page-token'])}&pageSize=1`,
-    { headers: app.headers },
-  );
+  const secondUrl = new URL('/v1/namespaces', app.base);
+  secondUrl.searchParams.set('pageToken', first['next-page-token']);
+  secondUrl.searchParams.set('pageSize', '1');
+  const secondRequest = await fetch(secondUrl, { headers: app.headers });
   const second = await secondRequest.json();
-  assert.deepEqual(second.namespaces, [['b']]);
-  assert.ok(second['next-page-token']);
+  assert.deepEqual(second.namespaces, [['c']]);
+  assert.equal(second['next-page-token'], null);
 
-  const thirdRequest = await fetch(
-    `${app.base}/v1/namespaces?pageToken=${encodeURIComponent(second['next-page-token'])}&pageSize=1`,
-    { headers: app.headers },
-  );
-  const third = await thirdRequest.json();
-  assert.deepEqual(third.namespaces, [['c']]);
-  assert.equal(third['next-page-token'], null);
-
-  const initialAll = await fetch(`${app.base}/v1/namespaces`, {
+  const initialAll = await fetch(`${app.base}/v1/namespaces?pageSize=1`, {
     headers: app.headers,
   });
   const all = await initialAll.json();
   assert.equal(all.namespaces.length, 3);
   assert.equal(all['next-page-token'], null);
+});
+
+test('authorizes only the visible listing window with bounded concurrency', async (t) => {
+  let reads = 0;
+  let activeReads = 0;
+  let maximumActiveReads = 0;
+  const app = await startServer({
+    authorize: async (_principal, action, _request, resource) => {
+      if (action === 'read' && resource.kind === 'namespace') {
+        reads += 1;
+        activeReads += 1;
+        maximumActiveReads = Math.max(maximumActiveReads, activeReads);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        activeReads -= 1;
+      }
+      return true;
+    },
+  });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  for (let index = 0; index < 30; index += 1) {
+    await createNamespace(app.base, app.headers, [`namespace-${index}`]);
+  }
+
+  const response = await fetch(
+    `${app.base}/v1/namespaces?pageToken=&pageSize=17`,
+    {
+      headers: app.headers,
+    },
+  );
+  assert.equal(response.status, 200);
+  const page = await response.json();
+  assert.equal(page.namespaces.length, 17);
+  assert.ok(page['next-page-token']);
+  assert.equal(reads, 17);
+  assert.ok(maximumActiveReads > 1);
+  assert.ok(maximumActiveReads <= 16);
+});
+
+test('does not reveal namespace existence in unpaginated table listings', async (t) => {
+  let hideNamespace = false;
+  const app = await startServer({
+    authorize: async (_principal, action, _request, resource) =>
+      !(hideNamespace && action === 'read' &&
+        (resource.kind === 'namespace' || resource.kind === 'table')),
+  });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const created = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        name: 'events',
+        location: join(app.warehouse, 'analytics', 'events'),
+        schema: {
+          type: 'struct',
+          'schema-id': 0,
+          fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+        },
+      }),
+    },
+  );
+  assert.equal(created.status, 200);
+
+  hideNamespace = true;
+  for (const suffix of ['', '?pageToken=&pageSize=1']) {
+    const denied = await fetch(
+      `${app.base}/v1/namespaces/analytics/tables${suffix}`,
+      { headers: app.headers },
+    );
+    assert.equal(denied.status, 403);
+
+    const missing = await fetch(
+      `${app.base}/v1/namespaces/missing/tables${suffix}`,
+      { headers: app.headers },
+    );
+    assert.equal(missing.status, denied.status);
+  }
+});
+
+test('logs rejected requests with internal error details', async (t) => {
+  const logs = [];
+  const app = await startServer({
+    authorize: async () => false,
+    logger: (entry) => logs.push(entry),
+  });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+
+  const denied = await fetch(`${app.base}/v1/namespaces`, {
+    headers: app.headers,
+  });
+  assert.equal(denied.status, 403);
+  assert.ok(logs.some((entry) =>
+    entry.level === 'warn' && entry.status === 403 &&
+    entry.errorName === 'HttpError' && entry.message,
+  ));
 });
 
 test('decodes plus-encoded Java path segments as spaces', async (t) => {
@@ -304,13 +963,13 @@ test('scopes cached page snapshots to their catalog instance', async (t) => {
   }
 
   const firstPage = await fetch(
-    `${firstApp.base}/v1/namespaces?pageSize=1`,
+    `${firstApp.base}/v1/namespaces?pageToken=&pageSize=1`,
     { headers: firstApp.headers },
   ).then((response) => response.json());
-  const continued = await fetch(
-    `${secondApp.base}/v1/namespaces?pageToken=${encodeURIComponent(firstPage['next-page-token'])}&pageSize=1`,
-    { headers: secondApp.headers },
-  );
+  const continuedUrl = new URL('/v1/namespaces', secondApp.base);
+  continuedUrl.searchParams.set('pageToken', firstPage['next-page-token']);
+  continuedUrl.searchParams.set('pageSize', '1');
+  const continued = await fetch(continuedUrl, { headers: secondApp.headers });
   assert.equal(continued.status, 200);
   assert.deepEqual((await continued.json()).namespaces, [['c']]);
 });
@@ -384,7 +1043,10 @@ test('rejects a snapshot commit that points at another table before purge', asyn
     }),
   });
   assert.equal(victimQuery.status, 200);
-  assert.deepEqual((await victimQuery.json()).rows, [[{ $type: 'bigint', value: '42' }]]);
+  assert.deepEqual(
+    (await victimQuery.json()).rows,
+    [[{ $type: 'bigint', value: '42' }]],
+  );
 });
 
 test('drains oversized requests and keeps the connection usable', async (t) => {
@@ -396,7 +1058,8 @@ test('drains oversized requests and keeps the connection usable', async (t) => {
     await rm(app.directory, { recursive: true, force: true });
   });
 
-  const request = (path, method, body = '') => new Promise((resolve, reject) => {
+  const request = (path, method, body = '') =>
+    new Promise((resolve, reject) => {
     const outgoing = httpRequest(new URL(path, app.base), {
       method,
       agent,
@@ -475,7 +1138,12 @@ test('authorizes SQL catalog enumeration and streams the row cap', async (t) => 
 
   const syntaxError = await query({ query: 'SELECT (' });
   assert.equal(syntaxError.status, 400);
-  assert.notEqual((await syntaxError.json()).error.code, 'INTERNAL_ERROR');
+  const syntaxErrorBody = await syntaxError.json();
+  assert.notEqual(syntaxErrorBody.error.code, 'INTERNAL_ERROR');
+  assert.match(
+    syntaxErrorBody.error.message,
+    /^SQL syntax error(?: at line \d+, column \d+)?$/u,
+  );
 
   const streamed = await query(
     { query: 'SELECT 1 AS value UNION ALL SELECT 2 AS value' },
@@ -488,6 +1156,441 @@ test('authorizes SQL catalog enumeration and streams the row cap', async (t) => 
   assert.equal(frames.at(-1).error.code, 'LIMIT_EXCEEDED');
 });
 
+test('authorizes SQL writes per table and supports CTAS', async (t) => {
+  let denySecretWrites = false;
+  const app = await startServer({
+    sql: { writeEnabled: true },
+    authorize: (_principal, action, _request, resource) =>
+      !(denySecretWrites && action === 'write' && resource.kind === 'table' &&
+        resource.identifier.namespace[0] === 'secret'),
+  });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  await createNamespace(app.base, app.headers, ['secret']);
+  const sql = (
+    query,
+    mode = 'execute',
+    namespace = ['analytics'],
+    parameters = [],
+  ) =>
+    fetch(`${app.base}/v1/sql`, {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({ query, mode, namespace, parameters }),
+    });
+
+  const createTarget = await sql('CREATE TABLE secret.locked (id BIGINT)');
+  assert.equal(createTarget.status, 200);
+  denySecretWrites = true;
+  const deniedInsert = await sql('INSERT INTO secret.locked VALUES (42)');
+  assert.equal(deniedInsert.status, 403);
+  assert.equal((await deniedInsert.json()).error.code, 'ACCESS_DENIED');
+  denySecretWrites = false;
+  const unchanged = await sql('SELECT * FROM secret.locked', 'query');
+  assert.deepEqual((await unchanged.json()).rows, []);
+
+  const createAs = await sql(
+    'CREATE TABLE generated AS SELECT 7 AS id',
+  );
+  assert.equal(createAs.status, 200);
+  const rows = await sql('SELECT * FROM generated', 'query');
+  assert.deepEqual((await rows.json()).rows, [[7]]);
+
+  const typedTable = await sql(
+    'CREATE TABLE typed_values (d DATE, b BINARY)',
+  );
+  assert.equal(typedTable.status, 200);
+  const typedParameters = [
+    { $type: 'date', value: '2025-01-01' },
+    { $type: 'binary', base64: 'AQI=' },
+  ];
+  const typedInsert = await sql(
+    'INSERT INTO typed_values VALUES ($1, $2)',
+    'execute',
+    ['analytics'],
+    typedParameters,
+  );
+  assert.equal(typedInsert.status, 200);
+  const typedQuery = await sql(
+    'SELECT d = $1 AS same_date, b = $2 AS same_binary FROM typed_values',
+    'query',
+    ['analytics'],
+    typedParameters,
+  );
+  assert.deepEqual((await typedQuery.json()).rows, [[true, true]]);
+});
+
+test('authorizes metadata tables through their physical table', async (t) => {
+  const app = await startServer({
+    authorize: (_principal, action, _request, resource) =>
+      !(action === 'read' && resource.kind === 'table' &&
+        resource.identifier.name === 'snapshots'),
+  });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const schema = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+  };
+  const created = await fetch(`${app.base}/v1/namespaces/analytics/tables`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({ name: 'events', schema }),
+  });
+  assert.equal(created.status, 200);
+
+  const result = await fetch(`${app.base}/v1/sql`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({
+      query: 'SELECT * FROM events.snapshots',
+      mode: 'query',
+      namespace: ['analytics'],
+    }),
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual((await result.json()).rows, []);
+});
+
+test('times out SQL authorization work and releases its request slot', async (t) => {
+  let releaseAuthorization;
+  const authorization = new Promise((resolve) => {
+    releaseAuthorization = resolve;
+  });
+  const app = await startServer({
+    requestTimeoutMs: 1_000,
+    sql: { timeoutMs: 25 },
+    authorize: async () => {
+      await authorization;
+      return true;
+    },
+  });
+  t.after(async () => {
+    releaseAuthorization();
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  const request = fetch(`${app.base}/v1/sql`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({ query: 'SELECT 1', namespace: ['analytics'] }),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const activeSqlRequests = app.server.getMetrics().activeSqlRequests;
+  releaseAuthorization();
+  const response = await request;
+  assert.equal(activeSqlRequests, 0);
+  assert.equal(response.status, 504);
+});
+
+test('times out slow REST authorization callbacks', async (t) => {
+  let releaseAuthorization;
+  const authorization = new Promise((resolve) => {
+    releaseAuthorization = resolve;
+  });
+  const app = await startServer({
+    requestTimeoutMs: 25,
+    authorize: async () => {
+      await authorization;
+      return true;
+    },
+  });
+  t.after(async () => {
+    releaseAuthorization();
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  const response = await fetch(`${app.base}/v1/namespaces`, {
+    headers: app.headers,
+  });
+  assert.equal(response.status, 504);
+});
+
+test('authorizes mutation methods exposed by custom SQL catalogs', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-catalog-sql-auth-'));
+  const warehouse = join(directory, 'warehouse');
+  const tableRoot = join(warehouse, 'secret', 'locked');
+  const metadata = createMetadata(
+    pathToFileURL(tableRoot).href,
+    {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+    },
+    { formatVersion: 2 },
+  );
+  const metadataLocation = pathToFileURL(
+    join(tableRoot, 'metadata', '00000.metadata.json'),
+  ).href;
+  let deletions = 0;
+  const table = {
+    metadata,
+    metadataLocation,
+    schema: metadata.schemas[0],
+    async *scanColumns() {},
+    async append() {
+      return table;
+    },
+    async deleteWhere() {
+      deletions += 1;
+      return table;
+    },
+  };
+  const sqlCatalog = {
+    async listNamespaces() {
+      return [];
+    },
+    async listTables() {
+      return [];
+    },
+    async loadTable() {
+      return table;
+    },
+  };
+  const catalog = {
+    name: 'sql-auth-test',
+    warehouse,
+    async listNamespaces() {
+      return [];
+    },
+    async loadNamespace(namespace) {
+      return {
+        location: pathToFileURL(join(warehouse, ...namespace)).href,
+      };
+    },
+  };
+  const server = createIcebergServer({
+    catalog,
+    sqlCatalog,
+    sql: { writeEnabled: true },
+    authenticate: bearerToken(token),
+    authorize: (_principal, action, _request, resource) =>
+      !(action === 'write' && resource.kind === 'table' &&
+        resource.identifier.namespace[0] === 'secret'),
+    logger: () => {},
+  });
+  const address = await server.listen(0, '127.0.0.1');
+  t.after(async () => {
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const response = await fetch(`http://127.0.0.1:${address.port}/v1/sql`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      query: 'DELETE FROM secret.locked WHERE id = 1',
+      mode: 'execute',
+      namespace: ['secret'],
+    }),
+  });
+
+  const result = await response.json();
+  assert.equal(response.status, 403, JSON.stringify(result));
+  assert.equal(result.error.code, 'ACCESS_DENIED');
+  assert.equal(deletions, 0);
+});
+
+test('removes a newly published table when its returned metadata is unsafe', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-catalog-cleanup-'));
+  const warehouse = join(directory, 'warehouse');
+  const identifier = { namespace: ['analytics'], name: 'unsafe' };
+  const tableRoot = join(directory, 'outside');
+  const metadata = createMetadata(
+    pathToFileURL(tableRoot).href,
+    {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+    },
+    { formatVersion: 2 },
+  );
+  const metadataLocation = pathToFileURL(
+    join(tableRoot, 'metadata', '00000.metadata.json'),
+  ).href;
+  let published = false;
+  let drops = 0;
+  const table = { metadata, metadataLocation };
+  const catalog = {
+    name: 'cleanup-test',
+    warehouse,
+    listNamespaces: async () => [],
+    createNamespace: async () => {},
+    loadNamespace: async () => ({}),
+    updateNamespaceProperties: async () => ({
+      updated: [],
+      removed: [],
+      missing: [],
+    }),
+    dropNamespace: async () => true,
+    listTables: async () => [],
+    listTableLocations: async () => published
+      ? [{ identifier, metadataLocation, location: metadata.location }]
+      : [],
+    loadTable: async () => table,
+    createTable: async () => {
+      published = true;
+      return table;
+    },
+    registerTable: async () => table,
+    renameTable: async () => {},
+    dropTable: async () => {
+      drops += 1;
+      published = false;
+      return true;
+    },
+    commitTableMetadata: async () => ({
+      metadata,
+      metadataLocation,
+    }),
+  };
+  const server = createIcebergServer({
+    catalog,
+    authenticate: bearerToken(token),
+    logger: () => {},
+  });
+  const address = await server.listen(0, '127.0.0.1');
+  t.after(async () => {
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const response = await fetch(
+    `http://127.0.0.1:${address.port}/v1/namespaces/analytics/tables`,
+    {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: identifier.name,
+        schema: {
+          type: 'struct',
+          'schema-id': 0,
+          fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+        },
+      }),
+    },
+  );
+  assert.equal(response.status, 403);
+  assert.equal(drops, 1);
+  assert.equal(published, false);
+});
+
+test('keeps timed out SQL engine work inside the concurrency limit', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-catalog-sql-limit-'));
+  const warehouse = join(directory, 'warehouse');
+  const tableRoot = join(warehouse, 'analytics', 'slow');
+  const metadata = createMetadata(
+    pathToFileURL(tableRoot).href,
+    {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+    },
+    { formatVersion: 2 },
+  );
+  const metadataLocation = pathToFileURL(
+    join(tableRoot, 'metadata', '00000.metadata.json'),
+  ).href;
+  let releaseLoad;
+  const loading = new Promise((resolve) => {
+    releaseLoad = resolve;
+  });
+  let markLoadStarted;
+  const loadStarted = new Promise((resolve) => {
+    markLoadStarted = resolve;
+  });
+  const table = {
+    metadata,
+    metadataLocation,
+    schema: metadata.schemas[0],
+    async *scanColumns() {},
+  };
+  const sqlCatalog = {
+    async listNamespaces() {
+      return [];
+    },
+    async listTables() {
+      return [];
+    },
+    async loadTable() {
+      markLoadStarted();
+      return await loading;
+    },
+  };
+  const catalog = {
+    name: 'slow-sql-test',
+    warehouse,
+    async listNamespaces() {
+      return [];
+    },
+  };
+  const server = createIcebergServer({
+    catalog,
+    sqlCatalog,
+    sql: {
+      timeoutMs: 50,
+      maxConcurrentRequests: 1,
+      maxQueuedRequests: 0,
+    },
+    authenticate: bearerToken(token),
+    logger: () => {},
+  });
+  const address = await server.listen(0, '127.0.0.1');
+  t.after(async () => {
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const sendQuery = () => fetch(`http://127.0.0.1:${address.port}/v1/sql`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      query: 'SELECT * FROM slow',
+      namespace: ['analytics'],
+    }),
+  });
+
+  const firstRequest = sendQuery();
+  await loadStarted;
+  const timedOut = await firstRequest;
+  assert.equal(timedOut.status, 504);
+  await timedOut.json();
+  const limited = await sendQuery();
+  assert.equal(limited.status, 429);
+  await limited.json();
+  let closed = false;
+  const closing = server.close().then(() => {
+    closed = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(closed, false);
+  releaseLoad(table);
+  await closing;
+  for (
+    let attempt = 0;
+    attempt < 50 && server.getMetrics().activeSqlRequests;
+    attempt += 1
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  assert.equal(server.getMetrics().activeSqlRequests, 0);
+});
+
 test('supports idempotent close and request metrics', async (t) => {
   const app = await startServer();
   await fetch(`${app.base}/health`);
@@ -497,4 +1600,113 @@ test('supports idempotent close and request metrics', async (t) => {
   assert.equal(app.server.getMetrics().activeRequests, 0);
   await rm(app.directory, { recursive: true, force: true });
   t.after(async () => rm(app.directory, { recursive: true, force: true }));
+});
+
+test('waits for active request handlers before closing the catalog', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-catalog-close-'));
+  let markStarted;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  let releasePending;
+  const pending = new Promise((resolve) => {
+    releasePending = resolve;
+  });
+  let closed = false;
+  const catalog = {
+    name: 'close-test',
+    warehouse: join(directory, 'warehouse'),
+    async listNamespaces() {
+      markStarted();
+      await pending;
+      return [];
+    },
+    async close() {
+      closed = true;
+    },
+  };
+  const server = createIcebergServer({
+    catalog,
+    authenticate: bearerToken(token),
+    logger: () => {},
+    closeCatalog: true,
+  });
+  const address = await server.listen(0, '127.0.0.1');
+  const request = fetch(`http://127.0.0.1:${address.port}/v1/namespaces`, {
+    headers: { authorization: `Bearer ${token}` },
+  }).catch(() => undefined);
+  t.after(async () => {
+    releasePending();
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  await started;
+  const closing = server.close();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(closed, false);
+  releasePending();
+  await Promise.all([closing, request]);
+  assert.equal(closed, true);
+});
+
+test('checks catalog readiness and times out REST requests', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-catalog-health-'));
+  let unavailable = true;
+  const catalog = {
+    name: 'health-test',
+    warehouse: join(directory, 'warehouse'),
+    async listNamespaces(_parent, { signal } = {}) {
+      if (unavailable) {
+        throw new Error('database unavailable');
+      }
+      return await new Promise((_resolve, reject) => {
+        const onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+    },
+  };
+  const sqlCatalog = {
+    listNamespaces: (...args) => catalog.listNamespaces(...args),
+    listTables: async () => [],
+    loadTable: async () => {
+      throw new Error('Unexpected table load');
+    },
+  };
+  const server = createIcebergServer({
+    catalog,
+    sqlCatalog,
+    sql: { timeoutMs: 5_000 },
+    authenticate: bearerToken(token),
+    logger: () => {},
+    requestTimeoutMs: 50,
+  });
+  const address = await server.listen(0, '127.0.0.1');
+  const base = `http://127.0.0.1:${address.port}`;
+  t.after(async () => {
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const health = await fetch(`${base}/health`);
+  assert.equal(health.status, 503);
+  assert.equal((await health.json()).error.type, 'ServiceUnavailableException');
+
+  unavailable = false;
+  const timedOut = await fetch(`${base}/v1/namespaces`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(timedOut.status, 504);
+  assert.equal((await timedOut.json()).error.type, 'RequestTimeoutException');
+
+  const timedOutSql = await fetch(`${base}/v1/sql`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ query: 'SHOW NAMESPACES' }),
+  });
+  assert.equal(timedOutSql.status, 504);
+  assert.equal((await timedOutSql.json()).error.code, 'LIMIT_EXCEEDED');
 });

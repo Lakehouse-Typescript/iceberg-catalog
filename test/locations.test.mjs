@@ -3,14 +3,22 @@ import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { isLocationWithin, tableLocationFor } from '../dist/locations.js';
+import {
+  isLocationWithin,
+  namespaceLocationFor,
+  tableLocationFor,
+} from '../dist/catalog/locations.js';
 
 test('resolves missing local path segments in order', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-location-'));
   try {
     const warehouse = join(directory, 'warehouse');
     assert.equal(
-      await isLocationWithin(warehouse, join(warehouse, 'namespace', 'table'), true),
+      await isLocationWithin(
+        warehouse,
+        join(warehouse, 'namespace', 'table'),
+        true,
+      ),
       true,
     );
   } finally {
@@ -40,9 +48,13 @@ test('blocks local symlinks that lead outside the warehouse', async () => {
 });
 
 test('encodes identifiers into local warehouse locations', () => {
-  const location = tableLocationFor('/warehouse', {
-    namespace: ['tenant one'],
-    name: 'events+daily',
-  });
-  assert.equal(location, 'file:///warehouse/tenant%20one/events+daily');
+  const namespaceLocation = namespaceLocationFor(
+    '/warehouse',
+    ['tenant one'],
+  );
+  const location = tableLocationFor(namespaceLocation, 'events+daily');
+  assert.equal(
+    location,
+    'file:///warehouse/tenant%20one/table-events+daily',
+  );
 });
