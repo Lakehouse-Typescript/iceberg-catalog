@@ -1,0 +1,34 @@
+import type { IncomingMessage } from 'node:http';
+import type { HttpResponseWriter } from '../../shared/http-utils.js';
+import type {
+  IcebergServerOptions,
+  ResourceAuthorizer,
+} from '../types.js';
+import type { TableMetadataValidator } from '../../metadata/guard.js';
+import type { PageSnapshotCache } from './pagination.js';
+import type {
+  CatalogIdempotencyContext,
+  PreparedIdempotencyRequest,
+} from './idempotency.js';
+
+export type CatalogServerRestHandler = (
+  request: Request,
+  authorize: ResourceAuthorizer,
+) => Promise<Response>;
+
+export interface NamespaceRouteContext {
+  request: IncomingMessage;
+  response: HttpResponseWriter;
+  options: IcebergServerOptions;
+  pageSnapshots: PageSnapshotCache;
+  url: URL;
+  path: string[];
+  maximumBytes: number;
+  signal: AbortSignal;
+  authorize: ResourceAuthorizer;
+  validateTable: TableMetadataValidator;
+  idempotency: CatalogIdempotencyContext | undefined;
+  idempotencyRequest: PreparedIdempotencyRequest | undefined;
+  serverRestHandler: CatalogServerRestHandler | undefined;
+  onError: (error: unknown) => void;
+}
