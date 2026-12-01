@@ -3,6 +3,11 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -10,6 +15,25 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22.15.0, 24]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: iceberg
+          POSTGRES_PASSWORD: iceberg
+          POSTGRES_DB: iceberg
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U iceberg -d iceberg"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,16 +41,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-typescript
+          ref: e24ee7193a225a51ea8b871cd0f9cd5fc6b572d4
           path: iceberg-typescript
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-sql
+          ref: 050a411f49c5219db570ef7fb08743176fab4948
           path: iceberg-sql
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node-version }}
           cache: npm
-          cache-dependency-path: iceberg-catalog/package-lock.json
+          cache-dependency-path: |
+            iceberg-catalog/package-lock.json
+            iceberg-typescript/package-lock.json
+            iceberg-sql/package-lock.json
       - run: npm ci
         working-directory: iceberg-typescript
       - run: npm run build
@@ -41,3 +70,105 @@ jobs:
         working-directory: iceberg-catalog
       - run: npm test
         working-directory: iceberg-catalog
+        env:
+          ICEBERG_TEST_POSTGRES_URL: postgres://iceberg:iceberg@localhost:5432/iceberg
+
+  rest-compatibility:
+    if: github.event_name == 'workflow_dispatch'
+    name: Apache Iceberg ${{ matrix.iceberg-version }} REST compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        iceberg-version: [apache-iceberg-1.11.0, apache-iceberg-1.12.0]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: iceberg-catalog
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-typescript
+          ref: e24ee7193a225a51ea8b871cd0f9cd5fc6b572d4
+          path: iceberg-typescript
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-sql
+          ref: 050a411f49c5219db570ef7fb08743176fab4948
+          path: iceberg-sql
+      - uses: actions/checkout@v4
+        with:
+          repository: apache/iceberg
+          ref: ${{ matrix.iceberg-version }}
+          path: apache-iceberg
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.15.0
+          cache: npm
+          cache-dependency-path: |
+            iceberg-catalog/package-lock.json
+            iceberg-typescript/package-lock.json
+            iceberg-sql/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: apache-iceberg/gradle/wrapper/gradle-wrapper.properties
+      - run: npm ci
+        working-directory: iceberg-typescript
+      - run: npm run build
+        working-directory: iceberg-typescript
+      - run: npm ci
+        working-directory: iceberg-sql
+      - run: npm run build
+        working-directory: iceberg-sql
+      - run: npm ci
+        working-directory: iceberg-catalog
+      - run: npm run build
+        working-directory: iceberg-catalog
+      - name: Run REST Compatibility Kit
+        working-directory: apache-iceberg
+        env:
+          ICEBERG_BEARER_TOKEN: iceberg-rck-ci-token
+          ICEBERG_DATABASE: ${{ runner.temp }}/iceberg-rck-catalog.sqlite
+          ICEBERG_WAREHOUSE: ${{ runner.temp }}/iceberg-rck-warehouse
+          ICEBERG_HOST: 127.0.0.1
+          ICEBERG_PORT: '8181'
+          CATALOG_URI: http://127.0.0.1:8181
+          CATALOG_WAREHOUSE: file://${{ runner.temp }}/iceberg-rck-warehouse
+          CATALOG_REST_AUTH_TYPE: oauth2
+          CATALOG_TOKEN: iceberg-rck-ci-token
+        run: |
+          set -euo pipefail
+          server_log="${RUNNER_TEMP}/iceberg-catalog-${{ matrix.iceberg-version }}.log"
+          mkdir -p "$ICEBERG_WAREHOUSE"
+          node ../iceberg-catalog/dist/cli.js >"$server_log" 2>&1 &
+          server_pid=$!
+          cleanup() {
+            kill "$server_pid" 2>/dev/null || true
+            wait "$server_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          ready=false
+          for attempt in {1..60}; do
+            if curl --fail --silent --max-time 2 \
+              -H "Authorization: Bearer ${CATALOG_TOKEN}" \
+              "${CATALOG_URI}/health" >/dev/null; then
+              ready=true
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != true ]]; then
+            cat "$server_log"
+            exit 1
+          fi
+          ./gradlew :iceberg-open-api:test --tests RESTCompatibilityKitSuite \
+            -Drck.local=false \
+            -Drck.requires-namespace-create=true \
+            -Drck.supports-serverside-retry=false \
+            --no-daemon
