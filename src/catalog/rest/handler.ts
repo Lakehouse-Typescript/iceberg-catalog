@@ -1,0 +1,143 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type {
+  CatalogPrincipal,
+  IcebergServerOptions,
+  ResourceAuthorizer,
+} from '../types.js';
+import type { TableMetadataValidator } from '../../metadata/guard.js';
+import { sendIcebergError } from '../../shared/http-utils.js';
+import {
+  createPageSnapshotCache,
+} from './pagination.js';
+import type { PageSnapshotCache } from './pagination.js';
+import type {
+  CatalogServerRestHandler,
+  NamespaceRouteContext,
+} from './context.js';
+import { namespaceRoute } from './namespace-route.js';
+import { renameTableRoute } from './rename-table.js';
+import { renameViewRoute } from './namespace-views.js';
+import { transactionsRoute } from './transactions.js';
+import { maintenanceManagementRoute } from './maintenance-management.js';
+import {
+  authorizationManagementRoute,
+} from './authorization-management.js';
+import { pathSegments, sendConfig, withPrefix } from './route-utils.js';
+import type {
+  CatalogIdempotencyContext,
+  PreparedIdempotencyRequest,
+} from './idempotency.js';
+
+export { createPageSnapshotCache };
+export type { PageSnapshotCache };
+
+export interface RestRequestContext {
+  options: IcebergServerOptions;
+  pageSnapshots: PageSnapshotCache;
+  signal: AbortSignal;
+  principal: CatalogPrincipal;
+  authorize: ResourceAuthorizer;
+  validateTable: TableMetadataValidator;
+  onError: (error: unknown) => void;
+  idempotency: CatalogIdempotencyContext | undefined;
+  idempotencyRequest: PreparedIdempotencyRequest | undefined;
+  serverRestHandler: CatalogServerRestHandler | undefined;
+}
+
+export async function handleRestRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  context: RestRequestContext,
+): Promise<boolean> {
+  try {
+    if (await authorizationManagementRoute({
+      request,
+      response,
+      options: context.options,
+      principal: context.principal,
+      authorize: context.authorize,
+      signal: context.signal,
+    })) {
+      return true;
+    }
+    if (await maintenanceManagementRoute({
+      request,
+      response,
+      options: context.options,
+      authorize: context.authorize,
+      signal: context.signal,
+    })) {
+      return true;
+    }
+    const parsed = pathSegments(request);
+    return await handleParsedRoute(
+      request,
+      response,
+      context,
+      parsed.path,
+      parsed.url,
+    );
+  } catch (error) {
+    context.onError(error);
+    sendIcebergError(response, error);
+    return true;
+  }
+}
+
+async function handleParsedRoute(
+  request: IncomingMessage,
+  response: ServerResponse,
+  context: RestRequestContext,
+  unprefixedPath: string[],
+  url: URL,
+): Promise<boolean> {
+  const { options } = context;
+  if (isConfigRoute(unprefixedPath, request)) {
+    await context.authorize('read', { kind: 'catalog' });
+    sendConfig(response, options);
+    return true;
+  }
+  const path = withPrefix(unprefixedPath, options.prefix);
+  const maximumBytes = options.maxRequestBytes ?? 4 * 1024 * 1024;
+  if (path[0] === 'sql' && request.method === 'POST') {
+    return false;
+  }
+  const routeContext: NamespaceRouteContext = {
+    request,
+    response,
+    options,
+    pageSnapshots: context.pageSnapshots,
+    url,
+    path,
+    maximumBytes,
+    signal: context.signal,
+    authorize: context.authorize,
+    validateTable: context.validateTable,
+    idempotency: context.idempotency,
+    idempotencyRequest: context.idempotencyRequest,
+    serverRestHandler: context.serverRestHandler,
+    onError: context.onError,
+  };
+  if (await transactionsRoute(routeContext)) {
+    return true;
+  }
+  if (await renameTableRoute(routeContext)) {
+    return true;
+  }
+  if (await renameViewRoute(routeContext)) {
+    return true;
+  }
+  if (path[0] === 'namespaces') {
+    await namespaceRoute(routeContext);
+    return true;
+  }
+  return false;
+}
+
+function isConfigRoute(
+  path: readonly string[],
+  request: IncomingMessage,
+): boolean {
+  return path.length === 1 && path[0] === 'config' &&
+    request.method === 'GET';
+}
