@@ -1,34 +1,13 @@
-import { applyTableCommit } from 'iceberg-typescript/rest';
 import type { TableMetadataCommitResult } from 'iceberg-typescript/sql';
-import {
-  parseMetadata,
-  stringifyIcebergJson,
-} from 'iceberg-typescript/metadata';
-import {
-  failInvalidPublication,
-  withCatalogLocationLock,
-  withUniqueTableLocation,
-} from '../security.js';
-import {
-  assertWritePathsWithin,
-  resolveWritePathProperties,
-} from '../../metadata/guard.js';
+import { withCatalogLocationLockRequests } from '../security.js';
 import {
   assertSafeIdentifier,
-  assertTableLocationWithinNamespace,
-  loadNamespaceLocation,
-  tableLocationLockKey,
+  tableLocationLockRequests,
 } from '../locations.js';
 import {
   HttpError,
-  readJson,
   sendJson,
 } from '../../shared/http-utils.js';
-import { isRecord } from '../../shared/value-utils.js';
-import {
-  parseCommitRequirements,
-  parseTableUpdates,
-} from './commit-request.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
   empty,
@@ -38,13 +17,14 @@ import {
   loadValidatedTable,
   matchesIfNoneMatch,
   noSuchResource,
-  tableEtag,
-  tableResponse,
 } from './route-utils.js';
-import type { CatalogTableHandle } from '../types.js';
+import { commitTable } from './namespace-table-commit.js';
+import type {
+  CatalogLocationLockRequest,
+  CatalogTableHandle,
+} from '../types.js';
 import { runIdempotentMutation } from './idempotency.js';
 import { tableResponseWithStorageCredentials } from './storage-vending.js';
-import { applyTableCreateCommit } from './create-table-commit.js';
 
 function metadataForSnapshotMode(
   url: URL,
@@ -149,225 +129,38 @@ async function getTable(
   await authorize('read', { kind: 'table', identifier: id });
   const table = await loadTableHandle(options.catalog, id, signal);
   const metadata = metadataForSnapshotMode(url, table.metadata);
-  const etag = tableEtag(table.metadataLocation, url);
-  response.setHeader('ETag', etag);
-  if (request.method === 'HEAD') {
-    empty(response);
-    return;
-  }
-  if (matchesIfNoneMatch(request.headers['if-none-match'], etag)) {
-    response.writeHead(304, { ETag: etag });
-    response.end();
-    return;
-  }
   await validateTable(
     id,
     metadata === table.metadata ? table : { ...table, metadata },
     { signal },
   );
-  sendJson(
-    response,
-    200,
-    tableResponse(metadata, table.metadataLocation),
-    true,
-  );
-}
-
-async function commitTable(
-  context: NamespaceRouteContext,
-  id: ReturnType<typeof identifier>,
-): Promise<void> {
-  const { request, maximumBytes, signal, authorize } = context;
-  await authorize('write', { kind: 'table', identifier: id });
-  const body = await readJson(request, maximumBytes, true, signal);
-  if (!isRecord(body) || !Array.isArray(body.requirements) ||
-    !Array.isArray(body.updates)) {
-    throw new HttpError(400, 'Commit requires requirements and updates');
-  }
-  const requirements = parseCommitRequirements(body.requirements);
-  const updates = parseTableUpdates(body.updates);
-  if (!requirements.some(({ type }) => type === 'assert-create')) {
-    await authorize('read', { kind: 'table', identifier: id });
-  }
-  await runIdempotentMutation(context, async (mutationContext) => {
-    const {
-      response,
-      options,
-      url,
-      signal,
-      validateTable,
-    } = mutationContext;
-    const catalog = options.catalog;
-    if (requirements.some(({ type }) => type === 'assert-create')) {
-      const committed = await commitCreatedTable(
-        mutationContext,
-        id,
-        requirements,
-        updates,
-      );
-      const responseBody = await tableResponseWithStorageCredentials(
-        mutationContext,
-        id,
-        committed.metadata,
-        committed.metadataLocation,
-      );
-      response.setHeader('ETag', tableEtag(committed.metadataLocation, url));
-      sendJson(
-        response,
-        200,
-        responseBody,
-        true,
-      );
-      return;
-    }
-    const table = await loadValidatedTable(catalog, id, signal, validateTable);
-    const base = parseMetadata(stringifyIcebergJson(table.metadata));
-    assertExpectedMetadataLocation(body, table.metadataLocation);
-    const metadata = applyTableCommit(base, requirements, updates);
-    if (!updates.length) {
-      const responseBody = await tableResponseWithStorageCredentials(
-        mutationContext,
-        id,
-        table.metadata,
-        table.metadataLocation,
-      );
-      response.setHeader('ETag', tableEtag(table.metadataLocation, url));
-      sendJson(
-        response,
-        200,
-        responseBody,
-        true,
-      );
-      return;
-    }
-    if (metadata.location !== base.location) {
-      throw new HttpError(
-        406,
-        'Changing table locations is not supported by this catalog',
-        'UnsupportedOperationException',
-      );
-    }
-    await assertWritePathsWithin(metadata.location, metadata.properties);
-    const properties = resolveWritePathProperties(
-      metadata.location,
-      metadata.properties,
-    );
-    if (properties !== undefined) {
-      metadata.properties = properties;
-    }
-    await validateTable(id, {
-      metadata,
-      metadataLocation: table.metadataLocation,
-    }, { signal });
-    const committed = await catalog.commitTableMetadata(
-      id,
-      table.metadataLocation,
-      metadata,
-      { signal },
-    );
-    const responseBody = await tableResponseWithStorageCredentials(
-      mutationContext,
-      id,
-      committed.metadata,
-      committed.metadataLocation,
-    );
-    response.setHeader('ETag', tableEtag(committed.metadataLocation, url));
-    sendJson(
-      response,
-      200,
-      responseBody,
-      true,
-    );
-  });
-}
-
-async function commitCreatedTable(
-  context: NamespaceRouteContext,
-  id: ReturnType<typeof identifier>,
-  requirements: ReturnType<typeof parseCommitRequirements>,
-  updates: ReturnType<typeof parseTableUpdates>,
-): Promise<CatalogTableHandle> {
-  const { options, signal, authorize, validateTable } = context;
-  const catalog = options.catalog;
-  const metadata = applyTableCreateCommit(requirements, updates);
-  await authorize('write', { kind: 'namespace', namespace: id.namespace });
-  const namespaceLocation = await loadNamespaceLocation(
-    catalog,
-    catalog.warehouse,
-    id.namespace,
-    signal,
-  );
-  await assertTableLocationWithinNamespace(
-    catalog.warehouse,
-    namespaceLocation,
-    metadata.location,
-  );
-  await assertWritePathsWithin(metadata.location, metadata.properties);
-  const properties = resolveWritePathProperties(
-    metadata.location,
-    metadata.properties,
-  );
-  if (properties !== undefined) {
-    metadata.properties = properties;
-  }
-  const commitTransaction = catalog.commitTableMetadataTransaction;
-  if (!commitTransaction) {
-    throw new HttpError(
-      406,
-      'Atomic table creation is not supported by this catalog backend',
-      'UnsupportedOperationException',
-    );
-  }
-  return await withUniqueTableLocation(
-    catalog,
+  const builtResponse = await tableResponseWithStorageCredentials(
+    context,
     id,
-    metadata.location,
-    signal,
-    async (location) => {
-      await assertTableLocationWithinNamespace(
-        catalog.warehouse,
-        namespaceLocation,
-        location,
-      );
-      await assertWritePathsWithin(location, metadata.properties);
-      await commitTransaction.call(
-        catalog,
-        [{ identifier: id, metadata }],
-        { signal },
-      );
-      const published = await catalog.loadTable(id, { signal });
-      try {
-        await validateTable(id, published, { signal });
-      } catch (error) {
-        return await failInvalidPublication(
-          catalog,
-          id,
-          published.metadataLocation,
-          error,
-        );
-      }
-      return published;
-    },
-    options.catalogLocationLock,
+    metadata,
+    table.metadataLocation,
+    request.method !== 'HEAD',
   );
+  if (request.method === 'HEAD') {
+    empty(response);
+    return;
+  }
+  if (
+    builtResponse.etag !== undefined &&
+    !builtResponse.hasVendedCredentials &&
+    matchesIfNoneMatch(
+      request.headers['if-none-match'],
+      builtResponse.etag,
+    )
+  ) {
+    response.writeHead(304, { ETag: builtResponse.etag });
+    response.end();
+    return;
+  }
+  sendJson(response, 200, builtResponse.body, true);
 }
 
-export function assertExpectedMetadataLocation(
-  body: Record<string, unknown>,
-  metadataLocation: string,
-): void {
-  const expected = body['expected-metadata-location'];
-  if (expected !== undefined && typeof expected !== 'string') {
-    throw new HttpError(400, 'expected-metadata-location must be a string');
-  }
-  if (typeof expected === 'string' && expected !== metadataLocation) {
-    throw new HttpError(
-      409,
-      'Table metadata changed',
-      'CommitFailedException',
-    );
-  }
-}
+export { assertExpectedMetadataLocation } from './namespace-table-commit.js';
 
 async function deleteTable(
   context: NamespaceRouteContext,
@@ -378,7 +171,44 @@ async function deleteTable(
   await runIdempotentMutation(context, async (mutationContext) => {
     const { response, options, url, signal } = mutationContext;
     const catalog = options.catalog;
-    const purge = url.searchParams.get('purgeRequested') === 'true';
+    const purgeValue = url.searchParams.get('purgeRequested') ?? 'false';
+    if (purgeValue !== 'true' && purgeValue !== 'false') {
+      throw new HttpError(400, 'Invalid purgeRequested value');
+    }
+    const purge = purgeValue === 'true';
+    const retentionMs = options.softDelete === false
+      ? undefined
+      : options.softDelete?.retentionMs ?? 7 * 24 * 60 * 60 * 1000;
+    const softDelete = catalog.softDeleteTabular;
+    if (
+      !purge && retentionMs !== undefined &&
+      (softDelete !== undefined || options.softDelete !== undefined)
+    ) {
+      if (!softDelete) {
+        throw new HttpError(
+          406,
+          'This catalog backend does not support recoverable table deletion',
+          'UnsupportedOperationException',
+        );
+      }
+      const expiresAt = Date.now() + retentionMs;
+      if (!Number.isSafeInteger(expiresAt)) {
+        throw new HttpError(400, 'Invalid deletion expiry');
+      }
+      signal.throwIfAborted();
+      const deleted = await softDelete.call(
+        catalog,
+        id,
+        'table',
+        expiresAt,
+      );
+      if (!deleted) {
+        throw new HttpError(404, 'Table not found', 'NoSuchTableException');
+      }
+      signal.throwIfAborted();
+      empty(response);
+      return;
+    }
     const purgeDetails = purge
       ? await preparePurge(mutationContext, id)
       : undefined;
@@ -397,7 +227,7 @@ interface PurgeDetails {
   purgeTable: NonNullable<
     NamespaceRouteContext['options']['catalog']['purgeTableScoped']
   >;
-  lockKey: string | undefined;
+  lockRequests: CatalogLocationLockRequest[];
 }
 
 async function preparePurge(
@@ -416,10 +246,10 @@ async function preparePurge(
   }
   const table = await loadValidatedTable(catalog, id, signal, validateTable);
   const location = table.metadata.location;
-  const lockKey = catalog.listTableLocations
-    ? await tableLocationLockKey(catalog.warehouse, location)
-    : undefined;
-  return { location, purgeTable, lockKey };
+  const lockRequests = catalog.listTableLocations
+    ? await tableLocationLockRequests(catalog.warehouse, location)
+    : [];
+  return { location, purgeTable, lockRequests };
 }
 
 async function purgeWithLocationLock(
@@ -428,7 +258,7 @@ async function purgeWithLocationLock(
   details: PurgeDetails,
 ): Promise<boolean> {
   const { options, signal } = context;
-  return withCatalogLocationLock(
+  return withCatalogLocationLockRequests(
     options.catalog,
     signal,
     async () => await details.purgeTable.call(
@@ -438,6 +268,7 @@ async function purgeWithLocationLock(
       { signal },
     ),
     options.catalogLocationLock,
-    details.lockKey,
+    options.catalogLocationLockSet,
+    details.lockRequests,
   );
 }

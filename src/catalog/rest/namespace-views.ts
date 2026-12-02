@@ -2,19 +2,20 @@ import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
 import {
   HttpError,
   readJson,
-  requiredString,
   sendJson,
 } from '../../shared/http-utils.js';
 import { isRecord } from '../../shared/value-utils.js';
 import { canAuthorize } from '../access-control.js';
 import {
-  assertLocationWithin,
   assertSafeIdentifier,
   resolveTableLocation,
   tableLocationLockKey,
 } from '../locations.js';
 import {
   assertNoOverlappingTable,
+  cacheCatalogViewStorageLocations,
+  forgetCatalogViewStorageLocations,
+  moveCatalogViewStorageLocations,
   withCatalogLocationLock,
 } from '../security.js';
 import { catalogViews } from '../view-capability.js';
@@ -27,8 +28,13 @@ import {
   identifierKey,
   noSuchResource,
 } from './route-utils.js';
-import { isTableIdentifier, paginated } from './pagination.js';
+import {
+  catalogPageContext,
+  isTableIdentifier,
+  paginated,
+} from './pagination.js';
 import { runIdempotentMutation } from './idempotency.js';
+import { registerView } from './namespace-view-registration.js';
 import {
   applyViewCommit,
   viewDefinition,
@@ -39,6 +45,7 @@ import {
   assertIdentifierVacant,
   assertViewLocation,
   assertViewLocations,
+  assertViewStorageLocations,
   loadViewHandle,
   namespaceLocation,
   sameIdentifier,
@@ -46,7 +53,7 @@ import {
   validatePublishedView,
   withViewLocationLock,
 } from './view-security.js';
-import { readViewMetadata, sendView } from './view-response.js';
+import { sendView } from './view-response.js';
 
 export async function namespaceViewsRoute(
   context: NamespaceRouteContext,
@@ -131,25 +138,27 @@ export async function renameViewRoute(
   await context.authorize('write', { kind: 'view', identifier: source });
   await context.authorize('write', { kind: 'view', identifier: destination });
   await runIdempotentMutation(context, async (mutationContext) => {
-    if (sameIdentifier(source, destination)) {
-      empty(mutationContext.response);
-      return;
-    }
     const view = await loadViewHandle(
       catalog,
       source,
       mutationContext.signal,
     );
-    const sourceLocation = await namespaceLocation(
-      mutationContext,
-      source.namespace,
-    );
-    await assertViewLocations(mutationContext, sourceLocation, view);
-    const destinationLocation = await namespaceLocation(
+    if (sameIdentifier(source, destination)) {
+      empty(mutationContext.response);
+      return;
+    }
+    await assertViewStorageLocations(mutationContext, view);
+    const destinationNamespaceLocation = await namespaceLocation(
       mutationContext,
       destination.namespace,
     );
-    await assertViewLocations(mutationContext, destinationLocation, view);
+    if (!sameNamespace(source.namespace, destination.namespace)) {
+      await assertViewLocations(
+        mutationContext,
+        destinationNamespaceLocation,
+        view,
+      );
+    }
     const lockKey = await tableLocationLockKey(
       mutationContext.options.catalog.warehouse,
       view.metadata.location,
@@ -160,6 +169,11 @@ export async function renameViewRoute(
       async () => {
         mutationContext.signal.throwIfAborted();
         await catalog.renameView(source, destination);
+        moveCatalogViewStorageLocations(
+          mutationContext.options.catalog,
+          source,
+          destination,
+        );
       },
       mutationContext.options.catalogLocationLock,
       lockKey,
@@ -191,7 +205,10 @@ async function listViews(
         noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
       }
     },
-    `views:${JSON.stringify(namespace)}`,
+    catalogPageContext(
+      options.catalog,
+      `views:${JSON.stringify(namespace)}`,
+    ),
     isTableIdentifier,
     identifierKey,
     {
@@ -214,6 +231,7 @@ async function listViews(
           }
         }
       : undefined,
+    options.limits?.rest,
   );
   sendJson(response, 200, {
     identifiers: page.values,
@@ -270,6 +288,11 @@ async function createView(
           view,
           namespaceRoot,
         );
+        cacheCatalogViewStorageLocations(
+          mutationContext.options.catalog,
+          id,
+          view,
+        );
         return view;
       },
     );
@@ -287,8 +310,7 @@ async function loadView(
   }
   await context.authorize('read', { kind: 'view', identifier: id });
   const view = await loadViewHandle(catalog, id, context.signal);
-  const namespaceRoot = await namespaceLocation(context, id.namespace);
-  await assertViewLocations(context, namespaceRoot, view);
+  await assertViewStorageLocations(context, view);
   if (context.request.method === 'HEAD') {
     empty(context.response);
     return;
@@ -305,6 +327,7 @@ async function commitView(
     throw new HttpError(404, 'Route not found', 'NotFoundException');
   }
   await context.authorize('write', { kind: 'view', identifier: id });
+  await context.authorize('read', { kind: 'view', identifier: id });
   const body = await readJson(
     context.request,
     context.maximumBytes,
@@ -322,7 +345,7 @@ async function commitView(
       mutationContext,
       id.namespace,
     );
-    await assertViewLocations(mutationContext, namespaceRoot, base);
+    await assertViewStorageLocations(mutationContext, base);
     await assertNoOverlappingTable(
       mutationContext.options.catalog,
       id,
@@ -347,7 +370,13 @@ async function commitView(
       sendView(mutationContext, 200, base);
       return;
     }
-    await assertViewLocation(mutationContext, namespaceRoot, metadata.location);
+    if (metadata.location !== base.metadata.location) {
+      await assertViewLocation(
+        mutationContext,
+        namespaceRoot,
+        metadata.location,
+      );
+    }
     const committed = await withViewLocationLock(
       mutationContext,
       metadata.location,
@@ -365,7 +394,12 @@ async function commitView(
           expectedMetadataLocation: base.metadataLocation,
           metadata,
         });
-        await assertViewLocations(mutationContext, namespaceRoot, result);
+        await assertViewStorageLocations(mutationContext, result);
+        cacheCatalogViewStorageLocations(
+          mutationContext.options.catalog,
+          id,
+          result,
+        );
         return result;
       },
     );
@@ -383,95 +417,51 @@ async function dropView(
   }
   await context.authorize('write', { kind: 'view', identifier: id });
   await runIdempotentMutation(context, async (mutationContext) => {
-    mutationContext.signal.throwIfAborted();
+    const { options, signal, response } = mutationContext;
+    const softDelete = options.catalog.softDeleteTabular;
+    const retentionMs = options.softDelete === false
+      ? undefined
+      : options.softDelete?.retentionMs ?? 7 * 24 * 60 * 60 * 1000;
+    if (
+      retentionMs !== undefined &&
+      (softDelete !== undefined || options.softDelete !== undefined)
+    ) {
+      if (!softDelete) {
+        throw new HttpError(
+          406,
+          'This catalog backend does not support recoverable view deletion',
+          'UnsupportedOperationException',
+        );
+      }
+      const expiresAt = Date.now() + retentionMs;
+      if (!Number.isSafeInteger(expiresAt)) {
+        throw new HttpError(400, 'Invalid deletion expiry');
+      }
+      signal.throwIfAborted();
+      const deleted = await softDelete.call(
+        options.catalog,
+        id,
+        'view',
+        expiresAt,
+      );
+      if (!deleted) {
+        throw new HttpError(404, 'View not found', 'NoSuchViewException');
+      }
+      signal.throwIfAborted();
+      forgetCatalogViewStorageLocations(options.catalog, id);
+      empty(response);
+      return;
+    }
+
+    signal.throwIfAborted();
     if (!await catalog.dropView(id)) {
       throw new HttpError(404, 'View not found', 'NoSuchViewException');
     }
-    empty(mutationContext.response);
-  });
-}
-
-async function registerView(
-  context: NamespaceRouteContext,
-  namespace: Namespace,
-): Promise<void> {
-  const catalog = catalogViews(context.options.catalog);
-  if (!catalog) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
-  await context.authorize('write', { kind: 'namespace', namespace });
-  const body = await readJson(
-    context.request,
-    context.maximumBytes,
-    true,
-    context.signal,
-  );
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a view registration request');
-  }
-  if (body.overwrite === true) {
-    throw new HttpError(406, 'View registration overwrite is not supported');
-  }
-  const id = identifier(namespace, body.name);
-  assertSafeIdentifier(id);
-  await context.authorize('write', { kind: 'view', identifier: id });
-  const requestedMetadataLocation = requiredString(
-    body['metadata-location'],
-    'metadata-location',
-  );
-  const metadataLocation = resolveTableLocation(
-    context.options.catalog.warehouse,
-    requestedMetadataLocation,
-  );
-  await runIdempotentMutation(context, async (mutationContext) => {
-    const namespaceRoot = await namespaceLocation(
-      mutationContext,
-      namespace,
+    forgetCatalogViewStorageLocations(
+      options.catalog,
+      id,
     );
-    await assertLocationWithin(
-      mutationContext.options.catalog.warehouse,
-      metadataLocation,
-      true,
-      'View metadata locations must be inside the configured warehouse',
-    );
-    await assertLocationWithin(
-      namespaceRoot,
-      metadataLocation,
-      true,
-      'View metadata locations must be inside their namespace location',
-    );
-    const metadata = await readViewMetadata(mutationContext, metadataLocation);
-    await assertViewLocation(mutationContext, namespaceRoot, metadata.location);
-    const registered = await withViewLocationLock(
-      mutationContext,
-      metadata.location,
-      async () => {
-        await assertIdentifierVacant(mutationContext, catalog, id);
-        await assertNoOverlappingTable(
-          mutationContext.options.catalog,
-          id,
-          metadata.location,
-          mutationContext.signal,
-        );
-        await assertNoOverlappingTable(
-          mutationContext.options.catalog,
-          id,
-          metadataLocation,
-          mutationContext.signal,
-        );
-        mutationContext.signal.throwIfAborted();
-        const result = await catalog.registerView(id, metadataLocation);
-        await validatePublishedView(
-          mutationContext,
-          catalog,
-          id,
-          result,
-          namespaceRoot,
-        );
-        return result;
-      },
-    );
-    sendView(mutationContext, 200, registered);
+    empty(response);
   });
 }
 

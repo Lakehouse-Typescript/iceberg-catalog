@@ -16,16 +16,31 @@ export async function namespaceChildRoutes(
 ): Promise<boolean> {
   const { path, request } = context;
   const method = request.method ?? 'GET';
-  if (isRegistrationPath(path, method)) {
-    await namespaceRegisterRoute(context, [...namespace]);
-    return true;
+  switch (path[2]) {
+    case 'register':
+      if (isRegistrationPath(path, method)) {
+        await namespaceRegisterRoute(context, [...namespace]);
+        return true;
+      }
+      return false;
+    case 'functions':
+      return await namespaceFunctionsRoute(context, [...namespace]);
+    case 'views':
+    case 'register-view':
+      return await namespaceViewsRoute(context, [...namespace]);
+    case 'tables':
+      return await tableChildRoutes(context, namespace, method);
+    default:
+      return false;
   }
-  if (await namespaceFunctionsRoute(context, [...namespace])) {
-    return true;
-  }
-  if (await namespaceViewsRoute(context, [...namespace])) {
-    return true;
-  }
+}
+
+async function tableChildRoutes(
+  context: NamespaceRouteContext,
+  namespace: Namespace,
+  method: string,
+): Promise<boolean> {
+  const { path } = context;
   if (isTableCollectionPath(path, method)) {
     await namespaceTablesRoute(context, [...namespace]);
     return true;
@@ -34,13 +49,16 @@ export async function namespaceChildRoutes(
     await namespaceTableRoute(context, [...namespace]);
     return true;
   }
-  if (await namespaceStorageAccessRoute(context, [...namespace])) {
+  if (isStorageAccessPath(context, path, method) &&
+    await namespaceStorageAccessRoute(context, [...namespace])) {
     return true;
   }
-  if (await namespaceStorageSigningRoute(context, [...namespace])) {
+  if (isStorageSigningPath(context, path, method) &&
+    await namespaceStorageSigningRoute(context, [...namespace])) {
     return true;
   }
-  if (await namespaceScanPlanningRoute(context, [...namespace])) {
+  if (isScanPlanningPath(context, path) &&
+    await namespaceScanPlanningRoute(context, [...namespace])) {
     return true;
   }
   if (isTableMetricsPath(path, method)) {
@@ -52,6 +70,36 @@ export async function namespaceChildRoutes(
     return true;
   }
   return false;
+}
+
+function isStorageAccessPath(
+  context: NamespaceRouteContext,
+  path: readonly string[],
+  method: string,
+): boolean {
+  const tableLoad = path.length === 4 && method === 'GET';
+  const credentialRefresh = path.length === 5 && path[4] === 'credentials' &&
+    method === 'GET';
+  const enabled = context.options.loadStorageCredentials !== undefined ||
+    (tableLoad && context.options.signStorageRequest !== undefined);
+  return enabled && (tableLoad || credentialRefresh);
+}
+
+function isStorageSigningPath(
+  context: NamespaceRouteContext,
+  path: readonly string[],
+  method: string,
+): boolean {
+  return context.options.signStorageRequest !== undefined &&
+    path.length === 5 && path[4] === 'sign' && method === 'POST';
+}
+
+function isScanPlanningPath(
+  context: NamespaceRouteContext,
+  path: readonly string[],
+): boolean {
+  return Boolean(context.options.scanPlanning) &&
+    (path[4] === 'plan' || path[4] === 'tasks');
 }
 
 function isRegistrationPath(path: readonly string[], method: string): boolean {

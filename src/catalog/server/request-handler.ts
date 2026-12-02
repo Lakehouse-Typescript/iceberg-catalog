@@ -11,89 +11,36 @@ import {
   sendJson,
 } from '../../shared/http-utils.js';
 import {
-  createPageSnapshotCache,
   handleRestRequest,
 } from '../rest/handler.js';
-import type { PageSnapshotCache } from '../rest/handler.js';
-import { handleSqlRequest } from '../sql/handler.js';
-import { sendSqlError } from '../sql/errors.js';
-import type { TableMetadataValidator } from '../../metadata/guard.js';
 import { startCatalogRequestMetrics } from './metrics.js';
 import { assertAllowedHost } from './host.js';
-import { acquireSqlRequest, releaseSqlRequest } from './state.js';
 import type { ServerRuntimeState } from './state.js';
 import { awaitWithSignal } from '../../shared/async-utils.js';
 import {
-  createIdempotencyContext,
   prepareIdempotencyRequest,
 } from '../rest/idempotency.js';
-import type { CatalogIdempotencyContext } from '../rest/idempotency.js';
+import { assertNoEmptyPathSegments } from '../rest/route-utils.js';
 import {
   validateWarehouseConfigSelection,
 } from './warehouse-routing.js';
-import type { WarehouseRouteContext } from './warehouse-routing.js';
 import { logError, logRequest } from './request-logging.js';
 import { runWithCatalogChangeEventContext } from './change-event-context.js';
+import { waitForResponseCompletion } from './response-lifecycle.js';
+
+import type { RequestContext } from './request-context.js';
+import { handleSqlRoute } from './sql-route.js';
 
 const healthProbeSuccessTtlMs = 1_000;
 const healthProbeFailureTtlMs = 250;
 const healthProbeTimeoutMs = 5_000;
 
-interface RequestContext {
-  options: IcebergServerOptions;
-  state: ServerRuntimeState;
-  validateTable: TableMetadataValidator;
-  pageSnapshots: PageSnapshotCache;
-  serverRestHandler: ((
-    request: Request,
-    authorize: ResourceAuthorizer,
-  ) => Promise<Response>) | undefined;
-  requestTimeoutMs: number;
-  idempotency: CatalogIdempotencyContext | undefined;
-  warehouseRoute: WarehouseRouteContext | undefined;
-}
-
 interface RequestLogContext {
   url: URL | undefined;
 }
 
-function createSqlWorkCounter(onIdle: () => void): {
-  track: <T>(work: Promise<T>) => Promise<T>;
-  finish: () => void;
-} {
-  let pending = 0;
-  let finished = false;
-  let released = false;
-  const releaseWhenIdle = () => {
-    if (finished && pending === 0 && !released) {
-      released = true;
-      onIdle();
-    }
-  };
-  return {
-    track<T>(work: Promise<T>): Promise<T> {
-      pending += 1;
-      void work.then(
-        () => {
-          pending -= 1;
-          releaseWhenIdle();
-        },
-        () => {
-          pending -= 1;
-          releaseWhenIdle();
-        },
-      );
-      return work;
-    },
-    finish() {
-      finished = true;
-      releaseWhenIdle();
-    },
-  };
-}
-
 async function healthCheck(
-  options: IcebergServerOptions,
+  catalogs: readonly IcebergServerOptions['catalog'][],
   state: ServerRuntimeState,
   response: ServerResponse,
   signal: AbortSignal,
@@ -109,24 +56,31 @@ async function healthCheck(
     state.healthProbePending = true;
     probe = (async () => {
       try {
-        if (options.catalog.listNamespacesPage) {
-          await awaitWithSignal(
-            Promise.resolve(options.catalog.listNamespacesPage([], {
-              pageSize: 1,
-              pageToken: '',
-              signal: controller.signal,
-            })),
-            controller.signal,
-          );
-        } else {
-          await awaitWithSignal(
-            Promise.resolve(options.catalog.listNamespaces([], {
-              signal: controller.signal,
-            })),
-            controller.signal,
-          );
-        }
-        return true;
+        const results = await Promise.all(catalogs.map(async (catalog) => {
+          try {
+            if (catalog.listNamespacesPage) {
+              await awaitWithSignal(
+                Promise.resolve(catalog.listNamespacesPage([], {
+                  pageSize: 1,
+                  pageToken: '',
+                  signal: controller.signal,
+                })),
+                controller.signal,
+              );
+            } else {
+              await awaitWithSignal(
+                Promise.resolve(catalog.listNamespaces([], {
+                  signal: controller.signal,
+                })),
+                controller.signal,
+              );
+            }
+            return true;
+          } catch {
+            return false;
+          }
+        }));
+        return results.every(Boolean);
       } catch {
         return false;
       } finally {
@@ -169,10 +123,13 @@ async function principal(
   if (identity) {
     return identity;
   }
+  request.pause();
   sendIcebergError(response, new HttpError(
     401,
     'Authentication is required',
     'NotAuthorizedException',
+    undefined,
+    true,
   ));
 }
 
@@ -182,7 +139,7 @@ function authorizer(
   request: IncomingMessage,
   signal: AbortSignal,
 ): ResourceAuthorizer {
-  return async (action, resource) => {
+  const authorize: ResourceAuthorizer = async (action, resource) => {
     const allowed = options.authorize
       ? await awaitWithSignal(
         Promise.resolve(options.authorize(identity, action, request, resource)),
@@ -197,6 +154,7 @@ function authorizer(
       );
     }
   };
+  return Object.assign(authorize, { principal: identity });
 }
 
 function sqlPath(url: URL, prefix: string | undefined): boolean {
@@ -210,73 +168,6 @@ function sqlPath(url: URL, prefix: string | undefined): boolean {
   return parts.length === 1 && parts[0] === 'sql';
 }
 
-async function handleSqlRoute(
-  request: IncomingMessage,
-  response: ServerResponse,
-  context: RequestContext,
-  signal: AbortSignal,
-  requestId: string,
-  authorize: ResourceAuthorizer,
-  logContext: RequestLogContext,
-): Promise<void> {
-  const { options, state, validateTable } = context;
-  if (options.sql?.enabled === false) {
-    throw new HttpError(404, 'SQL endpoint is disabled', 'NotFoundException');
-  }
-  if (!options.sqlCatalog) {
-    throw new HttpError(
-      503,
-      'A SQL-compatible catalog adapter is required',
-      'ServiceUnavailableException',
-    );
-  }
-  const maximumSqlRequests = options.sql?.maxConcurrentRequests ?? 8;
-  const maximumQueuedSqlRequests = options.sql?.maxQueuedRequests ?? 32;
-  const acquired = await acquireSqlRequest(
-    state,
-    maximumSqlRequests,
-    maximumQueuedSqlRequests,
-    signal,
-  );
-  if (!acquired) {
-    response.setHeader('Retry-After', '1');
-    sendSqlError(response, new HttpError(
-      429,
-      'The SQL request queue is full',
-      'TooManyRequestsException',
-    ));
-    return;
-  }
-  const sqlWork = createSqlWorkCounter(() => releaseSqlRequest(state));
-  const sqlOptions = { ...options.sql };
-  delete sqlOptions.maxQueuedRequests;
-  const inheritedRequestLimit = options.sql?.maxRequestBytes ??
-    options.maxRequestBytes;
-  const settings = {
-    ...sqlOptions,
-    timeoutMs: options.sql?.timeoutMs ?? 30_000,
-    maxConcurrentRequests: maximumSqlRequests,
-    ...(inheritedRequestLimit !== undefined && {
-      maxRequestBytes: inheritedRequestLimit,
-    }),
-  };
-  try {
-    await handleSqlRequest(request, response, {
-      catalog: options.sqlCatalog,
-      settings,
-      signal,
-      authorize,
-      backend: options.catalog,
-      validateTable,
-      catalogLocationLock: options.catalogLocationLock,
-      trackWork: sqlWork.track,
-      onError: (error) =>
-        logError(options, requestId, request, logContext.url, error),
-    });
-  } finally {
-    sqlWork.finish();
-  }
-}
 
 async function dispatchRequest(
   request: IncomingMessage,
@@ -296,11 +187,22 @@ async function dispatchRequest(
       'ServiceUnavailableException',
     );
   }
-  const url = new URL(request.url ?? '/', 'http://catalog.local');
+  let url: URL;
+  try {
+    url = new URL(request.url ?? '/', 'http://catalog.local');
+  } catch {
+    throw new HttpError(400, 'Invalid request URL');
+  }
   logContext.url = url;
+  assertNoEmptyPathSegments(url.pathname);
   assertAllowedHost(request, options);
   if (url.pathname === '/health' && request.method === 'GET') {
-    await healthCheck(options, context.state, response, controller.signal);
+    await healthCheck(
+      context.healthCatalogs,
+      context.state,
+      response,
+      controller.signal,
+    );
     return;
   }
   const identity = await principal(
@@ -310,6 +212,17 @@ async function dispatchRequest(
     controller.signal,
   );
   if (!identity) {
+    logError(
+      options,
+      requestId,
+      request,
+      logContext.url,
+      new HttpError(
+        401,
+        'Authentication is required',
+        'NotAuthorizedException',
+      ),
+    );
     return;
   }
   validateWarehouseConfigSelection(context.warehouseRoute, request, url);
@@ -341,6 +254,7 @@ async function dispatchRequest(
     }
     const handled = await handleRestRequest(request, response, {
       options,
+      url,
       pageSnapshots: context.pageSnapshots,
       signal: controller.signal,
       principal: identity,
@@ -351,8 +265,9 @@ async function dispatchRequest(
       idempotencyRequest: await prepareIdempotencyRequest(
         request,
         context.idempotency,
-        options.maxRequestBytes ?? 4 * 1024 * 1024,
+        options.limits?.http?.maxRequestBodyBytes ?? 4 * 1024 * 1024,
         controller.signal,
+        identity.subject,
       ),
       onError: (error) => logError(options, requestId, request, url, error),
     });
@@ -370,11 +285,21 @@ async function handleCatalogRequest(
   const { options, state, requestTimeoutMs } = context;
   const shuttingDown = state.closingOrClosed;
   const controller = new AbortController();
-  const requestTimeout = setTimeout(() => controller.abort(new HttpError(
-    504,
-    'Request exceeded its time limit',
-    'RequestTimeoutException',
-  )), requestTimeoutMs);
+  let responseTimeout: NodeJS.Timeout | undefined;
+  const requestTimeout = setTimeout(() => {
+    const error = new HttpError(
+      504,
+      'Request exceeded its time limit',
+      'RequestTimeoutException',
+    );
+    controller.abort(error);
+    responseTimeout = setTimeout(() => {
+      if (!response.writableFinished && !response.destroyed) {
+        response.destroy(error);
+      }
+    }, 1_000);
+    responseTimeout.unref();
+  }, requestTimeoutMs);
   requestTimeout.unref();
   state.activeRequests.add(controller);
   state.requestCount += 1;
@@ -438,7 +363,11 @@ async function handleCatalogRequest(
       response.destroy(error instanceof Error ? error : undefined);
     }
   } finally {
+    await waitForResponseCompletion(response);
     clearTimeout(requestTimeout);
+    if (responseTimeout) {
+      clearTimeout(responseTimeout);
+    }
     state.activeRequests.delete(controller);
     request.off('close', onRequestClose);
     response.off('close', onResponseClose);
@@ -450,28 +379,4 @@ export function createRequestHandler(
 ): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
   return (request, response) =>
     handleCatalogRequest(request, response, context);
-}
-
-export function createRequestContext(
-  options: IcebergServerOptions,
-  state: ServerRuntimeState,
-  requestTimeoutMs: number,
-  validateTable: RequestContext['validateTable'],
-  serverRestHandler?: RequestContext['serverRestHandler'],
-  warehouseRoute?: RequestContext['warehouseRoute'],
-  pageSnapshots: PageSnapshotCache = createPageSnapshotCache(),
-): RequestContext {
-  return {
-    options,
-    state,
-    requestTimeoutMs,
-    validateTable,
-    pageSnapshots,
-    serverRestHandler,
-    warehouseRoute,
-    idempotency: createIdempotencyContext(
-      options.catalog.warehouse,
-      options.idempotency,
-    ),
-  };
 }

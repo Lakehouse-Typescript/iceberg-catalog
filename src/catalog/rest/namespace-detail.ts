@@ -14,11 +14,11 @@ import {
   assertLocationWithin,
   isLocationWithin,
   namespaceLocationFor,
-  tableLocationLockKey,
+  tableLocationLockRequests,
 } from '../locations.js';
 import {
   assertNamespaceLocationAvailable,
-  withCatalogLocationLocks,
+  withCatalogLocationLockRequests,
 } from '../security.js';
 import { empty, noSuchResource } from './route-utils.js';
 import type { NamespaceRouteContext } from './context.js';
@@ -171,11 +171,11 @@ async function updateNamespacePropertiesSafely(
   }
   const requestedLocation = requestedProperties.location ??
     namespaceLocationFor(catalog.warehouse, namespace);
-  const lockKeys = await Promise.all([
-    tableLocationLockKey(catalog.warehouse, initialLocation),
-    tableLocationLockKey(catalog.warehouse, requestedLocation),
-  ]);
-  return await withCatalogLocationLocks(
+  const lockRequests = [
+    ...await tableLocationLockRequests(catalog.warehouse, initialLocation),
+    ...await tableLocationLockRequests(catalog.warehouse, requestedLocation),
+  ];
+  return await withCatalogLocationLockRequests(
     catalog,
     signal,
     async () => {
@@ -247,6 +247,7 @@ async function updateNamespacePropertiesSafely(
       );
     },
     options.catalogLocationLock,
-    lockKeys,
+    options.catalogLocationLockSet,
+    lockRequests,
   );
 }

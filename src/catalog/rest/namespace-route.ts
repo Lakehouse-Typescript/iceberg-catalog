@@ -16,14 +16,21 @@ import { namespaceSegment } from './route-utils.js';
 export async function namespaceRoute(
   context: NamespaceRouteContext,
 ): Promise<void> {
-  if (await namespaceCollectionRoute(context)) {
+  const { path, request } = context;
+  const method = request.method ?? 'GET';
+  if (path.length === 1 && path[0] === 'namespaces' &&
+    (method === 'GET' || method === 'POST') &&
+    await namespaceCollectionRoute(context)) {
     return;
   }
   const namespace = namespaceFromPath(context);
-  if (await namespaceDetailRoute(context, namespace)) {
+  if (path.length === 2 &&
+    (method === 'GET' || method === 'HEAD' || method === 'DELETE') &&
+    await namespaceDetailRoute(context, namespace)) {
     return;
   }
-  if (await namespacePropertiesRoute(context, namespace)) {
+  if (path.length === 3 && path[2] === 'properties' && method === 'POST' &&
+    await namespacePropertiesRoute(context, namespace)) {
     return;
   }
   if (await namespaceChildRoutes(context, namespace)) {

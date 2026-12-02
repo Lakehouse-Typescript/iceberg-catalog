@@ -1,8 +1,21 @@
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  randomBytes,
+} from 'node:crypto';
 import { compareKeyParts } from '../../shared/key-order.js';
 import { LruMap } from '../../shared/lru-map.js';
 import { filterAuthorized } from '../access-control.js';
+import { IcebergError } from 'iceberg-typescript';
 import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
-import type { CatalogPage, CatalogPageRequest } from '../types.js';
+import type {
+  CatalogPage,
+  CatalogPageRequest,
+  CatalogRestLimits,
+  IcebergCatalogBackend,
+} from '../types.js';
+import { canonicalStorageLocation } from '../locations.js';
 import { HttpError } from '../../shared/http-utils.js';
 import { isRecord, isStringArray } from '../../shared/value-utils.js';
 
@@ -10,6 +23,11 @@ const maximumPageSnapshots = 64;
 const maximumCachedPageEntries = 100_000;
 const maximumCachedPageBytes = 16 * 1024 * 1024;
 const pageSnapshotLifetimeMs = 5 * 60_000;
+const pageTokenVersion = 'v1';
+const pageTokenAad = Buffer.from('iceberg-catalog-page-token:v1');
+const processPageTokenKey = randomBytes(32);
+const defaultPageSize = 100;
+const maximumPageSize = 1000;
 
 interface PageSnapshot {
   context: string;
@@ -48,6 +66,18 @@ interface PageResult<T> {
 }
 
 export type PageSnapshotCache = LruMap<string, PageSnapshot>;
+const pageTokenKeys = new WeakMap<PageSnapshotCache, Buffer>();
+
+export function catalogPageContext(
+  catalog: Pick<IcebergCatalogBackend, 'name' | 'warehouse'>,
+  listing: string,
+): string {
+  return JSON.stringify([
+    catalog.name,
+    canonicalStorageLocation(catalog.warehouse),
+    listing,
+  ]);
+}
 
 function estimatedStringArrayBytes(values: readonly string[]): number {
   return 32 + values.length * 8 + values.reduce(
@@ -75,14 +105,35 @@ function estimatedPageSnapshotBytes(
   return bytes;
 }
 
-export function createPageSnapshotCache(): PageSnapshotCache {
-  return new LruMap(
+export function createPageSnapshotCache(
+  encryptionKey?: string,
+): PageSnapshotCache {
+  if (
+    encryptionKey !== undefined &&
+    (typeof encryptionKey !== 'string' || Buffer.byteLength(encryptionKey) < 32)
+  ) {
+    throw new TypeError(
+      'pageTokenEncryptionKey must contain at least 32 bytes',
+    );
+  }
+  const cache = new LruMap(
     maximumPageSnapshots,
     maximumCachedPageEntries,
     (snapshot) => snapshot.values.length,
     maximumCachedPageBytes,
     estimatedPageSnapshotBytes,
   );
+  pageTokenKeys.set(
+    cache,
+    encryptionKey === undefined
+      ? processPageTokenKey
+      : createHash('sha256').update(encryptionKey).digest(),
+  );
+  return cache;
+}
+
+function tokenKey(pageSnapshots: PageSnapshotCache): Buffer {
+  return pageTokenKeys.get(pageSnapshots) ?? processPageTokenKey;
 }
 
 export function isNamespace(candidate: unknown): candidate is Namespace {
@@ -132,18 +183,25 @@ function isPageValueArray<T>(
   return values.every(isValue);
 }
 
-function pageSize(rawPageSize: string | null): number {
+function pageSize(
+  rawPageSize: string | null,
+  limits: CatalogRestLimits | undefined,
+): number {
+  const maximum = limits?.maxPageSize ?? maximumPageSize;
   if (rawPageSize === null) {
-    return 100;
+    return Math.min(limits?.defaultPageSize ?? defaultPageSize, maximum);
   }
   const parsedPageSize = Number(rawPageSize);
   if (!Number.isSafeInteger(parsedPageSize) || parsedPageSize < 1) {
     throw new HttpError(400, 'page-size must be a positive safe integer');
   }
-  return Math.min(parsedPageSize, 1000);
+  return Math.min(parsedPageSize, maximum);
 }
 
-function readPageRequest(url: URL): PageRequest | undefined {
+function readPageRequest(
+  url: URL,
+  limits: CatalogRestLimits | undefined,
+): PageRequest | undefined {
   const hasToken = url.searchParams.has('pageToken') ||
     url.searchParams.has('page-token');
   const hasSize = url.searchParams.has('pageSize') ||
@@ -153,20 +211,69 @@ function readPageRequest(url: URL): PageRequest | undefined {
     : url.searchParams.get('page-size');
   if (!hasToken) {
     if (hasSize) {
-      pageSize(sizeValue);
+      pageSize(sizeValue, limits);
     }
     return;
   }
   const token = url.searchParams.has('pageToken')
     ? url.searchParams.get('pageToken')
     : url.searchParams.get('page-token');
-  return { token, size: pageSize(sizeValue) };
+  return { token, size: pageSize(sizeValue, limits) };
 }
 
-function parsePageToken(token: string, context: string): PageCursor {
+function encryptPageToken(value: unknown, key: Buffer): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(pageTokenAad);
+  const ciphertext = Buffer.concat([
+    cipher.update(JSON.stringify(value), 'utf8'),
+    cipher.final(),
+  ]);
+  return [
+    pageTokenVersion,
+    iv.toString('base64url'),
+    cipher.getAuthTag().toString('base64url'),
+    ciphertext.toString('base64url'),
+  ].join('.');
+}
+
+function decryptPageToken(token: string, key: Buffer): unknown {
+  const [version, encodedIv, encodedTag, encodedCiphertext, extra] =
+    token.split('.');
+  if (
+    version !== pageTokenVersion || !encodedIv || !encodedTag ||
+    !encodedCiphertext || extra !== undefined
+  ) {
+    throw new HttpError(400, 'Invalid page-token');
+  }
+  try {
+    const iv = Buffer.from(encodedIv, 'base64url');
+    const tag = Buffer.from(encodedTag, 'base64url');
+    const ciphertext = Buffer.from(encodedCiphertext, 'base64url');
+    if (iv.byteLength !== 12 || tag.byteLength !== 16 || !ciphertext.length) {
+      throw new IcebergError('INVALID_ARGUMENT', 'Invalid page-token encoding');
+    }
+    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAAD(pageTokenAad);
+    decipher.setAuthTag(tag);
+    const plaintext = Buffer.concat([
+      decipher.update(ciphertext),
+      decipher.final(),
+    ]).toString('utf8');
+    return JSON.parse(plaintext);
+  } catch {
+    throw new HttpError(400, 'Invalid page-token');
+  }
+}
+
+function parsePageToken(
+  token: string,
+  context: string,
+  encryptionKey: Buffer,
+): PageCursor {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(Buffer.from(token, 'base64url').toString('utf8'));
+    parsed = decryptPageToken(token, encryptionKey);
   } catch {
     throw new HttpError(400, 'Invalid page-token');
   }
@@ -194,20 +301,25 @@ function parsePageToken(token: string, context: string): PageCursor {
 function pageToken(
   context: string,
   key: readonly string[],
-  snapshotId?: string,
+  snapshotId: string | undefined,
+  encryptionKey: Buffer,
 ): string {
-  return Buffer.from(JSON.stringify({
+  return encryptPageToken({
     context,
     key,
     ...(snapshotId && { snapshotId }),
-  }), 'utf8').toString('base64url');
+  }, encryptionKey);
 }
 
-function backendPageToken(context: string, token: string): string {
-  return Buffer.from(JSON.stringify({
+function backendPageToken(
+  context: string,
+  token: string,
+  encryptionKey: Buffer,
+): string {
+  return encryptPageToken({
     context,
     backendPageToken: token,
-  }), 'utf8').toString('base64url');
+  }, encryptionKey);
 }
 
 function sortedSnapshot<T>(
@@ -250,7 +362,7 @@ function firstAfter<T>(
 
 async function allValues<T>(
   loadValues: () => Promise<readonly T[]>,
-  access?: PageAccess<T>,
+  access: PageAccess<T> | undefined,
 ): Promise<PageResult<T>> {
   const values = await loadValues();
   const visible = access
@@ -269,11 +381,16 @@ async function pageValues<T>(
   loadValues: () => Promise<readonly T[]>,
   isValue: (candidate: unknown) => candidate is T,
   keyOf: (item: T) => readonly string[],
-  access?: PageAccess<T>,
+  access: PageAccess<T> | undefined,
+  encryptionKey: Buffer,
 ): Promise<PageResult<T>> {
   const parsedCursor = request.token === null || request.token === ''
     ? undefined
-    : parsePageToken(request.token, context);
+    : parsePageToken(
+      request.token,
+      context,
+      encryptionKey,
+    );
   if (parsedCursor && 'backendPageToken' in parsedCursor) {
     throw new HttpError(400, 'Invalid page-token');
   }
@@ -285,12 +402,28 @@ async function pageValues<T>(
     isValue,
   );
   const snapshot = cached ?? sortedSnapshot(await loadValues(), keyOf);
+  let snapshotId = cached ? cursor?.snapshotId : undefined;
+  if (!cached) {
+    snapshotId = cursor?.snapshotId ??
+      randomBytes(16).toString('base64url');
+    pageSnapshots.set(snapshotId, {
+      context,
+      values: [...snapshot],
+      expiresAt: Date.now() + pageSnapshotLifetimeMs,
+    });
+    if (!pageSnapshots.has(snapshotId)) {
+      snapshotId = undefined;
+    }
+  }
   const start = cursor ? firstAfter(snapshot, cursor.key, keyOf) : 0;
   const candidates = snapshot.slice(start, start + request.size);
   const authorized = access
     ? await filterAuthorized(candidates, access.isAllowed)
     : candidates;
-  if (access && !cursor && !authorized.length) {
+  if (
+    access && !cursor && !authorized.length &&
+    start + candidates.length === snapshot.length
+  ) {
     await access.onEmpty();
   }
   const lastCandidate = candidates.at(-1);
@@ -298,7 +431,7 @@ async function pageValues<T>(
   return {
     values: [...authorized],
     nextPageToken: hasNextPage && lastCandidate !== undefined
-      ? pageToken(context, keyOf(lastCandidate))
+      ? pageToken(context, keyOf(lastCandidate), snapshotId, encryptionKey)
       : null,
   };
 }
@@ -309,7 +442,8 @@ async function backendPageValues<T>(
   cursor: string,
   loadPage: PageLoader<T>,
   isValue: (candidate: unknown) => candidate is T,
-  access?: PageAccess<T>,
+  access: PageAccess<T> | undefined,
+  encryptionKey: Buffer,
 ): Promise<PageResult<T>> {
   const page = await loadPage({
     pageToken: cursor,
@@ -321,14 +455,14 @@ async function backendPageValues<T>(
   const values = access
     ? await filterAuthorized(page.values, access.isAllowed)
     : [...page.values];
-  if (access && !values.length && page.nextPageToken === null) {
+  if (access && !cursor && !values.length && page.nextPageToken === null) {
     await access.onEmpty();
   }
   return {
     values,
     nextPageToken: page.nextPageToken === null
       ? null
-      : backendPageToken(context, page.nextPageToken),
+      : backendPageToken(context, page.nextPageToken, encryptionKey),
   };
 }
 
@@ -341,15 +475,17 @@ export async function paginated<T>(
   keyOf: (item: T) => readonly string[],
   access?: PageAccess<T>,
   loadPage?: PageLoader<T>,
+  limits?: CatalogRestLimits,
 ): Promise<PageResult<T>> {
-  const request = readPageRequest(url);
+  const request = readPageRequest(url, limits);
   if (!request) {
     return allValues(loadValues, access);
   }
+  const encryptionKey = tokenKey(pageSnapshots);
   if (loadPage) {
     const cursor = request.token === null || request.token === ''
       ? undefined
-      : parsePageToken(request.token, context);
+      : parsePageToken(request.token, context, encryptionKey);
     if (!cursor || 'backendPageToken' in cursor) {
       return backendPageValues(
         context,
@@ -358,6 +494,7 @@ export async function paginated<T>(
         loadPage,
         isValue,
         access,
+        encryptionKey,
       );
     }
   }
@@ -369,5 +506,6 @@ export async function paginated<T>(
     isValue,
     keyOf,
     access,
+    encryptionKey,
   );
 }

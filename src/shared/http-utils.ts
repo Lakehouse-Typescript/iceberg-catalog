@@ -38,6 +38,7 @@ export class HttpError extends Error {
     readonly errorType?: string,
     readonly icebergCode?: IcebergErrorCode,
     closeConnection = false,
+    readonly sqlMessage?: string,
   ) {
     super(message);
     this.name = 'HttpError';
@@ -57,17 +58,15 @@ export function getIcebergErrorCode(error: unknown): string | undefined {
   return readIcebergErrorCode(error);
 }
 
-function drainRequest(request: IncomingMessage): void {
-  const cleanup = () => {
-    request.off('error', onError);
-    request.off('end', cleanup);
-    request.off('close', cleanup);
-  };
-  const onError = () => cleanup();
-  request.once('error', onError);
-  request.once('end', cleanup);
-  request.once('close', cleanup);
-  request.resume();
+export function isSQLiteBusy(error: unknown): boolean {
+  if (
+    !error || typeof error !== 'object' || !('errcode' in error) ||
+    typeof error.errcode !== 'number'
+  ) {
+    return false;
+  }
+  const code = error.errcode & 0xff;
+  return code === 5 || code === 6;
 }
 
 function oversizedRequestError(): HttpError {
@@ -212,11 +211,13 @@ export async function readJson(
     contentType !== 'application/json' &&
     !(contentType?.startsWith('application/') && contentType.endsWith('+json'))
   ) {
-    drainRequest(request);
+    request.pause();
     throw new HttpError(
       415,
       'Request body must use an application/json content type',
       'UnsupportedMediaTypeException',
+      undefined,
+      true,
     );
   }
   const body = await readBody(request, maximumBytes, signal);
@@ -244,16 +245,20 @@ export function sendJson(
   const body = icebergNumbers
     ? stringifyIcebergJson(payload)
     : JSON.stringify(payload);
+  const encodedBody = Buffer.from(body);
   response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(body),
+    'content-length': encodedBody.byteLength,
   });
-  response.end(body);
+  response.end(encodedBody);
 }
 
 export function icebergStatus(error: unknown): number {
   if (error instanceof HttpError) {
     return error.status;
+  }
+  if (isSQLiteBusy(error)) {
+    return 503;
   }
   switch (getIcebergErrorCode(error)) {
     case 'INVALID_ARGUMENT':
@@ -293,6 +298,11 @@ export function sendIcebergError(
     message = error.message;
   } else if (status >= 500) {
     message = 'Internal server error';
+  } else if (
+    getIcebergErrorCode(error) !== undefined && error instanceof Error &&
+    error.message.trim()
+  ) {
+    message = error.message;
   } else {
     switch (status) {
       case 404:

@@ -1,4 +1,5 @@
 export const maximumSqlDecimalScale = 38;
+export const maximumSqlDecimalPrecision = 38;
 
 export function hasExactKeys(
   record: Record<string, unknown>,

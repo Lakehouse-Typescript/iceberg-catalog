@@ -4,6 +4,7 @@ import type { SqlErrorCode } from 'iceberg-sql';
 import {
   getIcebergErrorCode,
   HttpError,
+  isSQLiteBusy,
   sendJson,
 } from '../../shared/http-utils.js';
 
@@ -11,7 +12,19 @@ export function sqlStatus(error: unknown): number {
   if (error instanceof HttpError) {
     return error.status;
   }
+  if (isSQLiteBusy(error)) {
+    return 503;
+  }
   const icebergCode = getIcebergErrorCode(error);
+  if (icebergCode === 'FILE_NOT_FOUND') {
+    return 404;
+  }
+  if (icebergCode === 'THROTTLED') {
+    return 503;
+  }
+  if (icebergCode === 'SERVICE_UNAVAILABLE') {
+    return 503;
+  }
   if (icebergCode === 'COMMIT_CONFLICT' ||
     icebergCode === 'COMMIT_BASE_REPLACED') {
     return 409;
@@ -64,18 +77,11 @@ function sqlLimitName(error: unknown): string | undefined {
   return error.limitName;
 }
 
-export function sqlErrorMessage(error: unknown): string {
-  const status = sqlStatus(error);
-  const code = sqlErrorCode(error);
-  if (status === 408 || status === 504) {
-    return 'SQL request timed out';
-  }
-  if (status === 501) {
-    return 'The requested SQL feature is not supported';
-  }
-  if (status >= 500) {
-    return 'Internal server error';
-  }
+function sqlErrorMessageForCode(
+  code: SqlErrorCode,
+  error: unknown,
+  status: number,
+): string {
   switch (code) {
     case 'ACCESS_DENIED':
       return 'Access denied';
@@ -121,6 +127,26 @@ export function sqlErrorMessage(error: unknown): string {
   }
 }
 
+export function sqlErrorMessage(error: unknown): string {
+  const status = sqlStatus(error);
+  if (status === 408 || status === 504) {
+    return 'SQL request timed out';
+  }
+  if (status === 501) {
+    return 'The requested SQL feature is not supported';
+  }
+  if (status === 503) {
+    return 'Service unavailable';
+  }
+  if (status >= 500) {
+    return 'Internal server error';
+  }
+  if (error instanceof HttpError && error.sqlMessage !== undefined) {
+    return error.sqlMessage;
+  }
+  return sqlErrorMessageForCode(sqlErrorCode(error), error, status);
+}
+
 function sqlCodeForHttpStatus(status: number): SqlErrorCode | undefined {
   switch (status) {
     case 400:
@@ -162,6 +188,12 @@ function sqlCodeForIcebergError(error: unknown): SqlErrorCode | undefined {
       return 'INVALID_OPERATION';
     case 'UNSUPPORTED_FEATURE':
       return 'UNSUPPORTED_FEATURE';
+    case 'FILE_NOT_FOUND':
+      return 'TABLE_NOT_FOUND';
+    case 'THROTTLED':
+      return 'LIMIT_EXCEEDED';
+    case 'SERVICE_UNAVAILABLE':
+      return 'INTERNAL_ERROR';
     case 'CATALOG_ALREADY_EXISTS':
     case 'COMMIT_BASE_REPLACED':
     case 'COMMIT_CONFLICT':
@@ -186,6 +218,17 @@ export function sqlErrorCode(error: unknown): SqlErrorCode {
 export function sqlErrorType(error: unknown): string {
   if (error instanceof HttpError && error.errorType) {
     return error.errorType;
+  }
+  if (isSQLiteBusy(error)) {
+    return 'ServiceUnavailableException';
+  }
+  switch (getIcebergErrorCode(error)) {
+    case 'FILE_NOT_FOUND':
+      return 'NoSuchTableException';
+    case 'THROTTLED':
+      return 'TooManyRequestsException';
+    case 'SERVICE_UNAVAILABLE':
+      return 'ServiceUnavailableException';
   }
   switch (sqlErrorCode(error)) {
     case 'ACCESS_DENIED':

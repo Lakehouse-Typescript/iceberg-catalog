@@ -4,12 +4,13 @@ import type { CatalogTableHandle } from '../types.js';
 import { localFileIO } from 'iceberg-typescript/storage';
 import {
   assertNamespaceLocationAvailable,
-  failInvalidPublication,
   withUniqueTableLocation,
 } from '../security.js';
 import {
   assertLocationWithin,
   assertSafeIdentifier,
+  assertTableLocationWithinNamespace,
+  loadNamespaceLocation,
   resolveTableLocation,
 } from '../locations.js';
 import {
@@ -22,11 +23,13 @@ import { isRecord } from '../../shared/value-utils.js';
 import {
   identifier,
   noSuchResource,
-  tableEtag,
 } from './route-utils.js';
 import type { NamespaceRouteContext } from './context.js';
 import { runIdempotentMutation } from './idempotency.js';
-import { tableResponseWithStorageCredentials } from './storage-vending.js';
+import {
+  commitStateUnknownError,
+  tableResponseWithStorageCredentials,
+} from './storage-vending.js';
 
 export async function namespaceRegisterRoute(
   context: NamespaceRouteContext,
@@ -35,7 +38,6 @@ export async function namespaceRegisterRoute(
   const {
     request,
     options,
-    url,
     path,
     maximumBytes,
     authorize,
@@ -74,10 +76,21 @@ export async function namespaceRegisterRoute(
   await runIdempotentMutation(context, async (mutationContext) => {
     const mutationCatalog = mutationContext.options.catalog;
     const fileIO = mutationContext.options.fileIO ?? localFileIO;
+    const namespaceLocation = await loadNamespaceLocation(
+      mutationCatalog,
+      mutationCatalog.warehouse,
+      namespace,
+      mutationContext.signal,
+    );
     const metadata = await readRegistrationMetadata(
       fileIO,
       metadataLocation,
       mutationContext.signal,
+    );
+    await assertTableLocationWithinNamespace(
+      mutationCatalog.warehouse,
+      namespaceLocation,
+      metadata.location,
     );
     await mutationContext.validateTable(
       id,
@@ -90,6 +103,17 @@ export async function namespaceRegisterRoute(
       metadata.location,
       mutationContext.signal,
       async () => {
+        const currentNamespaceLocation = await loadNamespaceLocation(
+          mutationCatalog,
+          mutationCatalog.warehouse,
+          namespace,
+          mutationContext.signal,
+        );
+        await assertTableLocationWithinNamespace(
+          mutationCatalog.warehouse,
+          currentNamespaceLocation,
+          metadata.location,
+        );
         await assertNamespaceLocationIsolated(
           mutationCatalog,
           namespace,
@@ -104,24 +128,33 @@ export async function namespaceRegisterRoute(
         );
       },
       mutationContext.options.catalogLocationLock,
+      false,
+      metadata.location,
+      mutationContext.options.catalogLocationLockSet,
     );
+    await sendRegisteredTableResponse(mutationContext, id, table);
+  });
+}
+
+async function sendRegisteredTableResponse(
+  context: NamespaceRouteContext,
+  id: ReturnType<typeof identifier>,
+  table: CatalogTableHandle,
+): Promise<void> {
+  try {
     const responseBody = await tableResponseWithStorageCredentials(
-      mutationContext,
+      context,
       id,
       table.metadata,
       table.metadataLocation,
-    );
-    mutationContext.response.setHeader(
-      'ETag',
-      tableEtag(table.metadataLocation, url),
-    );
-    sendJson(
-      mutationContext.response,
-      200,
-      responseBody,
       true,
+      true,
+      'read-write',
     );
-  });
+    sendJson(context.response, 200, responseBody.body, true);
+  } catch {
+    throw commitStateUnknownError();
+  }
 }
 
 async function assertNamespaceLocationIsolated(
@@ -175,19 +208,18 @@ async function registerAndValidateTable(
 ): Promise<CatalogTableHandle> {
   let registered: CatalogTableHandle;
   try {
-    registered = await catalog.registerTable(id, metadataLocation, { signal });
+    registered = await catalog.registerTable(id, metadataLocation, {
+      signal,
+      validate: async (metadata, publishedLocation) => {
+        await validateTable(
+          id,
+          { metadata, metadataLocation: publishedLocation },
+          { signal },
+        );
+      },
+    });
   } catch (error) {
     noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
-  }
-  try {
-    await validateTable(id, registered, { signal });
-  } catch (error) {
-    return await failInvalidPublication(
-      catalog,
-      id,
-      registered.metadataLocation,
-      error,
-    );
   }
   return registered;
 }

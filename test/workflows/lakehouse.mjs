@@ -1,0 +1,321 @@
+// Shared harness for the end-to-end data engineering workflows.
+//
+// Each workflow starts a real catalog server on a loopback port, then drives
+// it the way a data platform would: the Iceberg REST API over HTTP, the
+// server-side SQL endpoint, the `iceberg-typescript` REST client, and an
+// in-process `iceberg-sql` session attached to that client.
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseIcebergJson, stringifyIcebergJson } from 'iceberg-typescript';
+import { RestCatalog } from 'iceberg-typescript/rest';
+import { SqlSession, icebergRestCatalog } from 'iceberg-sql';
+import { encodeSqlValue } from '../../dist/catalog/sql/codec-encode.js';
+import {
+  bearerToken,
+  createSQLiteCatalogServer,
+} from '../../dist/index.js';
+
+export const engineerToken = 'workflow-data-engineer-token';
+
+/** Deterministic PRNG so every workflow run builds the same data set. */
+export function seededRandom(seed) {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = state;
+    mixed = Math.imul(mixed ^ (mixed >>> 15), mixed | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+  };
+  return {
+    next,
+    integer: (minimum, maximum) =>
+      minimum + Math.floor(next() * (maximum - minimum + 1)),
+    pick: (values) => values[Math.floor(next() * values.length)],
+    chance: (probability) => next() < probability,
+  };
+}
+
+/** Formats integer cents as an exact decimal string with two places. */
+export function money(cents) {
+  const value = BigInt(cents);
+  const sign = value < 0n ? '-' : '';
+  const absolute = value < 0n ? -value : value;
+  const whole = absolute / 100n;
+  const fraction = String(absolute % 100n).padStart(2, '0');
+  return `${sign}${whole}.${fraction}`;
+}
+
+/** Parses an exact decimal string into integer units at the given scale. */
+export function units(text, scale = 2) {
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/u.exec(text);
+  assert.ok(match, `Expected a decimal string, got ${text}`);
+  const fraction = (match[3] ?? '').padEnd(scale, '0');
+  assert.equal(fraction.length, scale, `Unexpected scale in ${text}`);
+  const value = BigInt(match[2] + fraction);
+  return match[1] === '-' ? -value : value;
+}
+
+export function isoDate(epochDay) {
+  return new Date(epochDay * 86_400_000).toISOString().slice(0, 10);
+}
+
+export function epochDay(text) {
+  return Math.floor(Date.parse(`${text}T00:00:00Z`) / 86_400_000);
+}
+
+export function sqlDate(value) {
+  return { $type: 'date', value };
+}
+
+export function sqlTimestamp(value) {
+  return { $type: 'timestamp', value, withTimeZone: true };
+}
+
+function encodeParameter(value) {
+  return typeof value === 'bigint'
+    ? { $type: 'bigint', value: value.toString() }
+    : value;
+}
+
+/**
+ * Decodes the HTTP SQL wire format into plain values: bigints stay exact,
+ * decimals, dates, and timestamps stay as their canonical strings.
+ */
+export function decodeSqlValue(value) {
+  if (Array.isArray(value)) {
+    return value.map(decodeSqlValue);
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  switch (value.$type) {
+    case 'bigint':
+      return BigInt(value.value);
+    case 'decimal':
+    case 'date':
+    case 'timestamp':
+      return value.value;
+    case 'double':
+      return Number(value.value);
+    case undefined:
+      return Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [key, decodeSqlValue(item)]),
+      );
+    default:
+      return value;
+  }
+}
+
+/** Normalizes in-process `iceberg-sql` rows to the HTTP SQL representation. */
+export function normalizeSqlRows(rows) {
+  return decodeSqlValue(encodeSqlValue(rows));
+}
+
+export async function collect(iterable) {
+  const rows = [];
+  for await (const row of iterable) {
+    rows.push(row);
+  }
+  return rows;
+}
+
+export async function mapLimit(values, limit, work) {
+  const results = new Array(values.length);
+  let index = 0;
+  const workers = Array.from({ length: Math.min(limit, values.length) },
+    async () => {
+      while (index < values.length) {
+        const current = index;
+        index += 1;
+        results[current] = await work(values[current], current);
+      }
+    });
+  await Promise.all(workers);
+  return results;
+}
+
+export function namespacePath(namespace) {
+  return namespace.map(encodeURIComponent).join('%1F');
+}
+
+class Lakehouse {
+  constructor(base, directory, warehouse, server, serverErrors) {
+    this.base = base;
+    this.directory = directory;
+    this.warehouse = warehouse;
+    this.server = server;
+    this.serverErrors = serverErrors;
+  }
+
+  headers(token = engineerToken, extra = {}) {
+    return {
+      ...(token !== undefined && { authorization: `Bearer ${token}` }),
+      'content-type': 'application/json',
+      ...extra,
+    };
+  }
+
+  /** Sends an Iceberg REST request and parses 64-bit IDs exactly. */
+  async rest(method, path, body, options = {}) {
+    const response = await fetch(`${this.base}${path}`, {
+      method,
+      headers: this.headers(options.token ?? engineerToken, options.headers),
+      ...(body !== undefined && { body: stringifyIcebergJson(body) }),
+    });
+    const text = await response.text();
+    return {
+      status: response.status,
+      headers: response.headers,
+      body: text ? parseIcebergJson(text) : undefined,
+    };
+  }
+
+  async sqlRequest(query, options = {}) {
+    const prefix = options.prefix ? `/${options.prefix}` : '';
+    const response = await fetch(`${this.base}/v1${prefix}/sql`, {
+      method: 'POST',
+      headers: this.headers(options.token ?? engineerToken, {
+        ...(options.accept && { accept: options.accept }),
+      }),
+      body: JSON.stringify({
+        query,
+        mode: options.mode ?? 'query',
+        namespace: options.namespace ?? ['default'],
+        parameters: (options.parameters ?? []).map(encodeParameter),
+      }),
+    });
+    return response;
+  }
+
+  /** Runs a read query through `POST /v1/sql` and returns decoded rows. */
+  async query(query, options = {}) {
+    const response = await this.sqlRequest(query, options);
+    const body = await response.json();
+    assert.equal(
+      response.status,
+      200,
+      `SQL query failed: ${query}\n${JSON.stringify(body)}`,
+    );
+    return {
+      columns: body.columns.map(({ name }) => name),
+      types: body.columns.map(({ icebergType, type }) => icebergType ?? type),
+      rows: decodeSqlValue(body.rows),
+    };
+  }
+
+  async rows(query, options = {}) {
+    return (await this.query(query, options)).rows;
+  }
+
+  /** Runs a mutation through `POST /v1/sql` in execute mode. */
+  async execute(query, options = {}) {
+    const response = await this.sqlRequest(query, {
+      ...options,
+      mode: 'execute',
+    });
+    const body = await response.json();
+    assert.equal(
+      response.status,
+      200,
+      `SQL statement failed: ${query}\n${JSON.stringify(body)}`,
+    );
+    return decodeSqlValue(body);
+  }
+
+  /** Returns the HTTP status and decoded error body of a rejected SQL call. */
+  async sqlFailure(query, options = {}) {
+    const response = await this.sqlRequest(query, options);
+    const body = await response.json();
+    assert.notEqual(response.status, 200, `Expected ${query} to fail`);
+    return { status: response.status, error: body.error };
+  }
+
+  /** Streams a query as NDJSON frames. */
+  async stream(query, options = {}) {
+    const response = await this.sqlRequest(query, {
+      ...options,
+      accept: 'application/x-ndjson',
+    });
+    assert.equal(response.status, 200);
+    assert.match(
+      response.headers.get('content-type') ?? '',
+      /^application\/x-ndjson/u,
+    );
+    const frames = (await response.text())
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => decodeSqlValue(JSON.parse(line)));
+    return frames;
+  }
+
+  /** Connects an `iceberg-typescript` REST client to this catalog. */
+  connect(options = {}) {
+    return RestCatalog.connect(this.base, {
+      token: engineerToken,
+      allowLocalFileIO: true,
+      ...options,
+    });
+  }
+
+  /** Attaches an in-process `iceberg-sql` session to a REST client. */
+  clientSql(catalog, namespace) {
+    return new SqlSession().attachCatalog(
+      'lake',
+      icebergRestCatalog(catalog),
+      namespace,
+    );
+  }
+
+  /** Removes and returns server error log entries captured so far. */
+  takeServerErrors() {
+    return this.serverErrors.splice(0);
+  }
+
+  assertNoServerErrors() {
+    const errors = this.takeServerErrors();
+    assert.deepEqual(
+      errors.map(({ path, status, message }) => ({ path, status, message })),
+      [],
+      'The catalog logged unexpected server errors',
+    );
+  }
+}
+
+/**
+ * Starts a SQLite-backed catalog server for one workflow and registers its
+ * shutdown with the test context.
+ */
+export async function startLakehouse(t, options = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-workflow-'));
+  const warehouse = join(directory, 'warehouse');
+  const serverErrors = [];
+  const { createServer = createSQLiteCatalogServer, ...serverOptions } =
+    options;
+  const server = await createServer({
+    database: join(directory, 'catalog.sqlite'),
+    warehouse,
+    authenticate: bearerToken(engineerToken),
+    logger: (entry) => {
+      if (entry.level === 'error') {
+        serverErrors.push(entry);
+      }
+    },
+    sql: { writeEnabled: true },
+    ...serverOptions,
+  });
+  t.after(async () => {
+    await server.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const address = await server.listen(0, '127.0.0.1');
+  return new Lakehouse(
+    `http://127.0.0.1:${address.port}`,
+    directory,
+    warehouse,
+    server,
+    serverErrors,
+  );
+}

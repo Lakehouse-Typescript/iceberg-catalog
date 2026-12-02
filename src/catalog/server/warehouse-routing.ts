@@ -1,13 +1,35 @@
 import type { IncomingMessage } from 'node:http';
 import { HttpError } from '../../shared/http-utils.js';
-import { decodeSegment } from '../rest/route-utils.js';
+import {
+  assertNoEmptyPathSegments,
+  decodeSegment,
+} from '../rest/route-utils.js';
+
+const unprefixedRestRoutes = new Set([
+  'config',
+  'namespaces',
+  'tables',
+  'transactions',
+  'views',
+  'oauth',
+]);
 
 export function routeIdForRequest(
   request: IncomingMessage,
   defaultWarehouse: string,
   catalogNames: ReadonlyMap<string, string>,
 ): string {
-  const url = new URL(request.url ?? '/', 'http://catalog.local');
+  let url: URL;
+  try {
+    url = new URL(request.url ?? '/', 'http://catalog.local');
+  } catch {
+    throw new HttpError(
+      400,
+      'Invalid request URL',
+      'BadRequestException',
+    );
+  }
+  assertNoEmptyPathSegments(url.pathname);
   const segments = url.pathname.split('/').filter(Boolean);
   return configWarehouseId(request, url, segments, defaultWarehouse) ??
     managementWarehouseId(url, segments, catalogNames, defaultWarehouse) ??
@@ -17,6 +39,7 @@ export function routeIdForRequest(
 export interface WarehouseRouteContext {
   readonly id: string;
   readonly defaultId: string;
+  readonly registryManaged?: boolean;
 }
 
 export function isValidWarehouseRouteId(value: string): boolean {
@@ -45,8 +68,58 @@ export function validateWarehouseConfigSelection(
     );
   }
   const requestedWarehouse = references[0] ?? route.defaultId;
+  if (route.registryManaged) {
+    return;
+  }
   if (requestedWarehouse !== route.id) {
     throw new HttpError(404, 'Warehouse not found', 'NotFoundException');
+  }
+}
+
+export function warehouseReferenceForRequest(
+  request: IncomingMessage,
+): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(request.url ?? '/', 'http://catalog.local');
+  } catch {
+    return;
+  }
+  const segments = url.pathname.split('/').filter(Boolean);
+  if (
+    request.method === 'GET' && segments.length === 2 &&
+    segments[0] === 'v1' && segments[1] === 'config'
+  ) {
+    const references = url.searchParams.getAll('warehouse');
+    return references.length === 1 && references[0]
+      ? references[0]
+      : undefined;
+  }
+  if (segments[0] === 'v1' && segments.length >= 3 && segments[1]) {
+    if (!unprefixedRestRoutes.has(segments[1])) {
+      return decodeReference(segments[1]);
+    }
+    return;
+  }
+  if (
+    segments[0] !== 'management' || segments[1] !== 'v1'
+  ) {
+    return;
+  }
+  if (segments[2] === 'catalog' && segments[3] && segments.length >= 5) {
+    return decodeReference(segments[3]);
+  }
+  if (segments[2] === 'audit-events') {
+    const references = url.searchParams.getAll('catalogId');
+    return references.length === 1 && references[0]
+      ? references[0]
+      : undefined;
+  }
+  if (
+    segments[2] === 'warehouse' && segments[3] && segments.length >= 5 &&
+    !['rename', 'activate', 'deactivate'].includes(segments[4] ?? '')
+  ) {
+    return decodeReference(segments[3]);
   }
 }
 
@@ -115,4 +188,12 @@ function restWarehouseId(
   return segments[0] === 'v1' && segments[1]
     ? segments[1]
     : defaultWarehouse;
+}
+
+function decodeReference(value: string): string | undefined {
+  try {
+    return decodeSegment(value);
+  } catch {
+    return;
+  }
 }

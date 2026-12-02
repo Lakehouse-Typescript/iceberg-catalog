@@ -1,219 +1,44 @@
 import { createServer } from 'node:http';
-import {
-  IcebergError,
-  parseIcebergJson,
-  stringifyIcebergJson,
-} from 'iceberg-typescript';
 import { localFileIO } from 'iceberg-typescript/storage';
-import { createIcebergRestHandler } from 'iceberg-typescript/server';
-import type {
-  IcebergRestAuthorizationContext,
-  IcebergRestServerCatalog,
-  IcebergRestServerOptions,
+import {
+  createIcebergRestHandler,
+  type IcebergRestAuthorizationContext,
+  type IcebergRestServerOptions,
 } from 'iceberg-typescript/server';
 import { createTableMetadataValidator } from '../../metadata/guard.js';
 import type {
-  CatalogAction,
-  IcebergCatalogBackend,
   IcebergCatalogServer,
   IcebergServerOptions,
   ResourceAuthorizer,
 } from '../types.js';
 import type {
   IcebergMultiWarehouseServerOptions,
+  IcebergWarehouseRuntimeResolution,
 } from '../multi-warehouse-types.js';
-import type { TableMetadataValidator } from '../../metadata/guard.js';
-import { HttpError } from '../../shared/http-utils.js';
-import { isRecord } from '../../shared/value-utils.js';
-import { authorizeReadOrWrite } from '../access-control.js';
+import { HttpError, sendIcebergError } from '../../shared/http-utils.js';
+import { locationsOverlap } from '../locations.js';
 import { validateServerOptions } from './config.js';
-import { createServerLifecycle } from './lifecycle.js';
 import {
-  createRequestContext,
-  createRequestHandler,
-} from './request-handler.js';
+  delegatedAuthorization,
+  enrichTableLocation,
+  validatedRestCatalog,
+} from './delegated-rest.js';
+import { createServerLifecycle } from './lifecycle.js';
+import { createRequestContext } from './request-context.js';
+import { createRequestHandler } from './request-handler.js';
 import {
   isValidWarehouseRouteId,
   routeIdForRequest,
+  warehouseReferenceForRequest,
 } from './warehouse-routing.js';
 import {
+  createSqlAdmissionCoordinator,
   createServerRuntimeState,
   trackHandler,
 } from './state.js';
 import type { ServerRuntimeState } from './state.js';
 
 export type { ResourceAuthorizer } from '../types.js';
-
-const requiredRestCatalogMethods = [
-  'listNamespaces',
-  'createNamespace',
-  'loadNamespace',
-  'updateNamespaceProperties',
-  'dropNamespace',
-  'listTables',
-  'tableOrViewExists',
-  'loadTable',
-  'createTable',
-  'prepareTableMetadata',
-  'commitTableMetadata',
-  'commitTableMetadataTransaction',
-  'renameTable',
-  'dropTable',
-  'registerTable',
-];
-
-const optionalRestCatalogMethods = new Set([
-  'unregisterTable',
-  'listViews',
-  'loadView',
-  'createView',
-  'registerView',
-  'commitViewMetadata',
-  'renameView',
-  'dropView',
-  'listFunctions',
-  'loadFunction',
-]);
-
-function supportsRestCatalog(
-  catalog: IcebergCatalogBackend,
-): catalog is IcebergCatalogBackend & IcebergRestServerCatalog {
-  return requiredRestCatalogMethods.every((method) =>
-    typeof Reflect.get(catalog, method) === 'function');
-}
-
-function validatedRestCatalog(
-  catalog: IcebergCatalogBackend,
-  validateTable: TableMetadataValidator,
-): IcebergRestServerCatalog {
-  if (!supportsRestCatalog(catalog)) {
-    throw new IcebergError(
-      'UNSUPPORTED_FEATURE',
-      'This catalog backend does not support the requested REST features',
-    );
-  }
-  const target = catalog;
-  return new Proxy(target, {
-    get(source, property): unknown {
-      if (property === 'loadTable') {
-        return async (
-          identifier: Parameters<
-            IcebergRestServerCatalog['loadTable']
-          >[0],
-          loadOptions?: Parameters<
-            IcebergRestServerCatalog['loadTable']
-          >[1],
-        ) => {
-          const table = await source.loadTable(identifier, loadOptions);
-          try {
-            await validateTable(
-              identifier,
-              table,
-              { signal: loadOptions?.signal },
-            );
-          } catch (error) {
-            if (error instanceof HttpError && error.status === 413) {
-              throw new IcebergError(
-                'DATA_SIZE_LIMIT',
-                error.message,
-                { cause: error },
-              );
-            }
-            throw error;
-          }
-          return table;
-        };
-      }
-      const value: unknown = Reflect.get(source, property, source);
-      if (typeof value !== 'function') {
-        if (
-          typeof property === 'string' &&
-          optionalRestCatalogMethods.has(property)
-        ) {
-          return () => {
-            throw new IcebergError(
-              'UNSUPPORTED_FEATURE',
-              `The catalog does not implement REST method ${property}`,
-            );
-          };
-        }
-        return value;
-      }
-      const bound: unknown = value.bind(source);
-      return bound;
-    },
-  });
-}
-
-function delegatedCatalogAction(action: string): CatalogAction {
-  return action === 'table.data.write' || action === 'table.scan.cancel'
-    ? 'write'
-    : 'read';
-}
-
-async function delegatedAuthorization(
-  authorize: ResourceAuthorizer,
-  context: IcebergRestAuthorizationContext,
-): Promise<boolean> {
-  const identifier = context.identifier;
-  if (!identifier) {
-    return false;
-  }
-  if (context.action === 'table.sign') {
-    return await authorizeReadOrWrite(authorize, identifier);
-  }
-  try {
-    await authorize(delegatedCatalogAction(context.action), {
-      kind: 'table',
-      identifier,
-    });
-    return true;
-  } catch (error) {
-    if (error instanceof HttpError && error.status === 403) {
-      return false;
-    }
-    throw error;
-  }
-}
-
-function isTableLoadRequest(request: Request): boolean {
-  if (request.method !== 'GET') {
-    return false;
-  }
-  const segments = new URL(request.url).pathname.split('/').filter(Boolean);
-  return segments.length >= 4 && segments.at(-4) === 'namespaces' &&
-    segments.at(-2) === 'tables';
-}
-
-async function enrichTableLocation(
-  request: Request,
-  response: Response,
-): Promise<Response> {
-  if (response.status !== 200 || !isTableLoadRequest(request)) {
-    return response;
-  }
-  let payload: unknown;
-  try {
-    payload = parseIcebergJson(await response.clone().text());
-  } catch {
-    return response;
-  }
-  if (!isRecord(payload) || !isRecord(payload.metadata) ||
-    typeof payload.metadata.location !== 'string') {
-    return response;
-  }
-  const config = isRecord(payload.config) ? payload.config : {};
-  const headers = new Headers(response.headers);
-  headers.delete('content-length');
-  return new Response(stringifyIcebergJson({
-    ...payload,
-    config: { ...config, 'table-location': payload.metadata.location },
-  }), {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-}
 
 interface PreparedCatalogRuntime {
   options: IcebergServerOptions;
@@ -224,17 +49,26 @@ interface PreparedCatalogRuntime {
 }
 
 function prepareCatalogRuntime(
-  options: IcebergServerOptions,
+  suppliedOptions: IcebergServerOptions,
   state: ServerRuntimeState,
-  warehouseRoute?: { readonly id: string; readonly defaultId: string },
+  warehouseRoute?: {
+    readonly id: string;
+    readonly defaultId: string;
+    readonly registryManaged?: boolean;
+  },
+  healthCatalogs: readonly IcebergServerOptions['catalog'][] = [
+    suppliedOptions.catalog,
+  ],
 ): PreparedCatalogRuntime {
-  validateServerOptions(options);
-  const requestTimeoutMs = options.requestTimeoutMs ?? 120_000;
+  validateServerOptions(suppliedOptions);
+  const options = suppliedOptions;
+  const requestTimeoutMs = options.limits?.http?.requestTimeoutMs ??
+    120_000;
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 30_000;
   const validateTable = createTableMetadataValidator(
     options.catalog.warehouse,
     options.fileIO ?? localFileIO,
-    options.maxValidatedSnapshots,
+    options.limits?.metadata?.maxValidatedSnapshots,
     options.snapshotValidationCache,
     options.catalog,
   );
@@ -242,17 +76,27 @@ function prepareCatalogRuntime(
   const signStorageRequest = options.signStorageRequest;
   const restFeaturesEnabled = scanPlanning !== undefined ||
     options.loadStorageCredentials !== undefined ||
-    signStorageRequest !== undefined ||
-    options.loadTableEnrichment !== undefined;
+    signStorageRequest !== undefined;
   const restCatalog = restFeaturesEnabled
-    ? validatedRestCatalog(options.catalog, validateTable)
+    ? validatedRestCatalog(options.delegatedRestCatalog, validateTable)
     : undefined;
   const serverRestHandler = restCatalog
     ? async (request: Request, authorize: ResourceAuthorizer) => {
+        const restAuthorizer = (context: IcebergRestAuthorizationContext) =>
+          delegatedAuthorization(authorize, context);
         const restOptions: IcebergRestServerOptions = {
           ...(options.prefix && { prefix: options.prefix }),
+          maxRequestBytes: options.limits?.http?.maxRequestBodyBytes ??
+            4 * 1024 * 1024,
+          authorize: restAuthorizer,
+          resolvePrincipal: () => ({
+            id: authorize.principal?.subject ?? 'anonymous',
+          }),
           ...(options.loadStorageCredentials && {
             loadStorageCredentials: options.loadStorageCredentials,
+          }),
+          ...(options.loadTableEnrichment && {
+            loadTableEnrichment: options.loadTableEnrichment,
           }),
           ...(signStorageRequest && {
             signStorageRequest: (context) =>
@@ -278,17 +122,6 @@ function prepareCatalogRuntime(
             },
           }),
         };
-        Reflect.set(restOptions, 'allowUnauthenticated', true);
-        if (options.loadTableEnrichment) {
-          Reflect.set(
-            restOptions,
-            'loadTableEnrichment',
-            options.loadTableEnrichment,
-          );
-        }
-        const restAuthorizer = (context: IcebergRestAuthorizationContext) =>
-          delegatedAuthorization(authorize, context);
-        Reflect.set(restOptions, 'authorize', restAuthorizer);
         const handler = createIcebergRestHandler(restCatalog, restOptions);
         return await enrichTableLocation(request, await handler(request));
       }
@@ -300,6 +133,7 @@ function prepareCatalogRuntime(
     validateTable,
     serverRestHandler,
     warehouseRoute,
+    healthCatalogs,
   );
   return {
     options,
@@ -370,11 +204,53 @@ async function closeWarehouseResources(
   }
 }
 
-export function createIcebergMultiWarehouseServer(
+
+interface PreparedMultiWarehouseRuntimes {
+  defaultWarehouse: string;
+  defaultRuntime: PreparedCatalogRuntime;
+  runtimes: PreparedCatalogRuntime[];
+  runtimeById: Map<string, PreparedCatalogRuntime>;
+  warehouseNames: Map<string, string>;
+}
+
+function prepareMultiWarehouseRuntimes(
   options: IcebergMultiWarehouseServerOptions,
-): IcebergCatalogServer {
-  if (!options || typeof options !== 'object' ||
-    !options.warehouses || typeof options.warehouses !== 'object') {
+): PreparedMultiWarehouseRuntimes {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError(
+      'Multi-warehouse options must include a warehouses object',
+    );
+  }
+  const allowedOptions = new Set([
+    'warehouses',
+    'defaultWarehouse',
+    'resolveWarehouse',
+  ]);
+  const renamedOptions: Readonly<Record<string, string>> = {
+    requestTimeoutMs: 'warehouses.<id>.limits.http.requestTimeoutMs',
+    maxRequestBytes: 'warehouses.<id>.limits.http.maxRequestBodyBytes',
+    maxConcurrentRequests:
+      'warehouses.<id>.limits.sql.maxConcurrentRequests',
+    maxQueuedRequests: 'warehouses.<id>.limits.sql.maxQueuedRequests',
+    maxValidatedSnapshots:
+      'warehouses.<id>.limits.metadata.maxValidatedSnapshots',
+  };
+  for (const name of Object.keys(options)) {
+    if (allowedOptions.has(name)) {
+      continue;
+    }
+    const replacement = renamedOptions[name];
+    throw new TypeError(
+      replacement === undefined
+        ? `Unknown multi-warehouse server option "${name}"`
+        : `Unknown multi-warehouse server option "${name}"; use ` +
+          `"${replacement}"`,
+    );
+  }
+  if (
+    !options.warehouses || typeof options.warehouses !== 'object' ||
+    Array.isArray(options.warehouses)
+  ) {
     throw new TypeError('warehouses must be a non-empty object');
   }
   const entries = Object.entries(options.warehouses);
@@ -390,34 +266,37 @@ export function createIcebergMultiWarehouseServer(
   const warehouseNames = new Map<string, string>();
   const runtimes: PreparedCatalogRuntime[] = [];
   const runtimeById = new Map<string, PreparedCatalogRuntime>();
+  const healthCatalogs = entries.map(([, serverOptions]) =>
+    serverOptions.catalog);
+  const maximumSqlRequests = Math.min(
+    ...entries.map(([, serverOptions]) =>
+      serverOptions.limits?.sql?.maxConcurrentRequests ?? 8),
+  );
+  const sqlAdmission = createSqlAdmissionCoordinator(maximumSqlRequests);
   for (const [id, serverOptions] of entries) {
     if (!isValidWarehouseRouteId(id)) {
       throw new TypeError(`Invalid warehouse route ID: ${id}`);
     }
-    if (typeof serverOptions.catalog.name !== 'string' ||
-      !serverOptions.catalog.name.trim()) {
+    const catalogName = serverOptions.catalog.name;
+    if (typeof catalogName !== 'string' || !catalogName.trim()) {
       throw new TypeError(`Warehouse ${id} must have a catalog name`);
     }
-    if (warehouseNames.has(serverOptions.catalog.name)) {
+    if (warehouseNames.has(catalogName)) {
       throw new TypeError('Warehouse catalog names must be unique');
     }
     const routeOptions: IcebergServerOptions = {
       ...serverOptions,
       prefix: id,
     };
-    const state = createServerRuntimeState();
-    const runtime = prepareCatalogRuntime(routeOptions, state, {
-      id,
-      defaultId: defaultWarehouse,
-    });
+    const runtime = prepareCatalogRuntime(
+      routeOptions,
+      createServerRuntimeState(sqlAdmission),
+      { id, defaultId: defaultWarehouse },
+      healthCatalogs,
+    );
     runtimes.push(runtime);
     runtimeById.set(id, runtime);
-    warehouseNames.set(serverOptions.catalog.name, id);
-  }
-  if (!runtimeById.has(defaultWarehouse)) {
-    throw new TypeError(
-      'defaultWarehouse must identify a configured warehouse',
-    );
+    warehouseNames.set(catalogName, id);
   }
   const defaultRuntime = runtimeById.get(defaultWarehouse);
   if (!defaultRuntime) {
@@ -425,15 +304,96 @@ export function createIcebergMultiWarehouseServer(
       'defaultWarehouse must identify a configured warehouse',
     );
   }
+  return {
+    defaultWarehouse,
+    defaultRuntime,
+    runtimes,
+    runtimeById,
+    warehouseNames,
+  };
+}
+
+async function validateWarehouseRoots(
+  runtimes: readonly PreparedCatalogRuntime[],
+): Promise<void> {
+  for (let leftIndex = 0; leftIndex < runtimes.length; leftIndex += 1) {
+    const left = runtimes[leftIndex];
+    if (!left) {
+      continue;
+    }
+    for (
+      let rightIndex = leftIndex + 1;
+      rightIndex < runtimes.length;
+      rightIndex += 1
+    ) {
+      const right = runtimes[rightIndex];
+      if (
+        right &&
+        await locationsOverlap(
+          left.options.catalog.warehouse,
+          right.options.catalog.warehouse,
+        )
+      ) {
+        throw new TypeError(
+          `Warehouse storage roots for "${left.options.prefix}" and ` +
+            `"${right.options.prefix}" overlap`,
+        );
+      }
+    }
+  }
+}
+
+export function createIcebergMultiWarehouseServer(
+  options: IcebergMultiWarehouseServerOptions,
+): IcebergCatalogServer {
+  const {
+    defaultWarehouse,
+    defaultRuntime,
+    runtimes,
+    runtimeById,
+    warehouseNames,
+  } = prepareMultiWarehouseRuntimes(options);
   const states = runtimes.map((runtime) => runtime.state);
+  const dynamicRuntimes = new Map<string, PreparedCatalogRuntime>();
+  const dynamicLoads = new Map<string, Promise<PreparedCatalogRuntime>>();
   const server = createServer((request, response) => {
-    const routeId = routeIdForRequest(
-      request,
-      defaultWarehouse,
-      warehouseNames,
-    );
-    const runtime = runtimeById.get(routeId) ?? defaultRuntime;
-    trackHandler(runtime.state, runtime.handler(request, response));
+    const dispatch = async (): Promise<void> => {
+      try {
+        const routeId = routeIdForRequest(
+          request,
+          defaultWarehouse,
+          warehouseNames,
+        );
+        let runtime = runtimeById.get(routeId);
+        const reference = warehouseReferenceForRequest(request) ??
+          (dynamicRuntimes.has(routeId) ? routeId : undefined);
+        const referenceSelectsConfiguredWarehouse = reference !== undefined &&
+          (runtimeById.has(reference) || warehouseNames.has(reference));
+        if (
+          reference !== undefined && options.resolveWarehouse &&
+          (dynamicRuntimes.has(routeId) ||
+            !referenceSelectsConfiguredWarehouse)
+        ) {
+          const resolved = await options.resolveWarehouse(reference);
+          runtime = resolved
+            ? await loadDynamicRuntime(
+              resolved,
+              dynamicRuntimes,
+              dynamicLoads,
+              runtimeById,
+              warehouseNames,
+              runtimes,
+              defaultRuntime,
+              defaultWarehouse,
+            )
+            : undefined;
+        }
+        await (runtime ?? defaultRuntime).handler(request, response);
+      } catch (error) {
+        sendIcebergError(response, error);
+      }
+    };
+    trackHandler(defaultRuntime.state, dispatch());
   });
   const lifecycleOptions: IcebergServerOptions = {
     ...defaultRuntime.options,
@@ -449,7 +409,14 @@ export function createIcebergMultiWarehouseServer(
     lifecycleOptions,
     shutdownTimeoutMs,
     states.filter((state) => state !== defaultRuntime.state),
-    () => closeWarehouseResources(runtimes),
+    () => closeWarehouseResources([
+      ...runtimes,
+      ...dynamicRuntimes.values(),
+    ]),
+    () => validateWarehouseRoots([
+      ...runtimes,
+      ...dynamicRuntimes.values(),
+    ]),
   );
   return {
     ...lifecycle,
@@ -474,4 +441,132 @@ export function createIcebergMultiWarehouseServer(
       };
     },
   };
+}
+
+async function loadDynamicRuntime(
+  resolution: IcebergWarehouseRuntimeResolution,
+  dynamicRuntimes: Map<string, PreparedCatalogRuntime>,
+  dynamicLoads: Map<string, Promise<PreparedCatalogRuntime>>,
+  runtimeById: Map<string, PreparedCatalogRuntime>,
+  warehouseNames: Map<string, string>,
+  configuredRuntimes: readonly PreparedCatalogRuntime[],
+  defaultRuntime: PreparedCatalogRuntime,
+  defaultWarehouse: string,
+): Promise<PreparedCatalogRuntime> {
+  if (!isValidWarehouseRouteId(resolution.id)) {
+    throw new HttpError(
+      400,
+      'Warehouse registry returned an invalid warehouse ID',
+      'BadRequestException',
+    );
+  }
+  if (runtimeById.has(resolution.id) && !dynamicRuntimes.has(resolution.id)) {
+    throw new HttpError(
+      409,
+      'Warehouse ID conflicts with a configured warehouse',
+      'ConflictException',
+    );
+  }
+  const existing = dynamicRuntimes.get(resolution.id);
+  if (existing) {
+    return existing;
+  }
+  const pending = dynamicLoads.get(resolution.id);
+  if (pending) {
+    return await pending;
+  }
+  const loading = (async () => {
+    const serverOptions = await resolution.load();
+    try {
+      for (const configured of configuredRuntimes) {
+        if (await locationsOverlap(
+          configured.options.catalog.warehouse,
+          serverOptions.catalog.warehouse,
+        )) {
+          throw new HttpError(
+            400,
+            'Warehouse storage root overlaps a configured warehouse',
+            'BadRequestException',
+          );
+        }
+      }
+      for (const dynamic of dynamicRuntimes.values()) {
+        if (await locationsOverlap(
+          dynamic.options.catalog.warehouse,
+          serverOptions.catalog.warehouse,
+        )) {
+          throw new HttpError(
+            400,
+            'Warehouse storage root overlaps another warehouse',
+            'BadRequestException',
+          );
+        }
+      }
+      const catalogName = serverOptions.catalog.name;
+      const existingCatalogRoute = warehouseNames.get(catalogName);
+      if (existingCatalogRoute && existingCatalogRoute !== resolution.id) {
+        throw new HttpError(
+          409,
+          'Warehouse catalog name is already in use',
+          'ConflictException',
+        );
+      }
+      const runtime = prepareCatalogRuntime(
+        { ...serverOptions, prefix: resolution.id },
+        defaultRuntime.state,
+        {
+          id: resolution.id,
+          defaultId: defaultWarehouse,
+          registryManaged: true,
+        },
+        [
+          ...configuredRuntimes.map((runtime) => runtime.options.catalog),
+          serverOptions.catalog,
+        ],
+      );
+      dynamicRuntimes.set(resolution.id, runtime);
+      runtimeById.set(resolution.id, runtime);
+      warehouseNames.set(catalogName, resolution.id);
+      return runtime;
+    } catch (error) {
+      try {
+        await closeUnpreparedWarehouse(serverOptions);
+      } catch (closeError) {
+        throw new AggregateError(
+          [error, closeError],
+          'Dynamic warehouse setup and cleanup failed',
+        );
+      }
+      throw error;
+    }
+  })();
+  dynamicLoads.set(resolution.id, loading);
+  try {
+    return await loading;
+  } finally {
+    if (dynamicLoads.get(resolution.id) === loading) {
+      dynamicLoads.delete(resolution.id);
+    }
+  }
+}
+
+async function closeUnpreparedWarehouse(
+  options: Omit<IcebergServerOptions, 'prefix'>,
+): Promise<void> {
+  const errors: unknown[] = [];
+  if (options.closeCatalog) {
+    try {
+      await options.catalog.close?.();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  try {
+    await options.snapshotValidationCache?.close?.();
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length > 0) {
+    throw new AggregateError(errors, 'Failed to clean up warehouse setup');
+  }
 }

@@ -17,7 +17,11 @@ import {
   assertNamespaceLocationAvailable,
   withCatalogLocationLock,
 } from '../security.js';
-import { isNamespace, paginated } from './pagination.js';
+import {
+  catalogPageContext,
+  isNamespace,
+  paginated,
+} from './pagination.js';
 import { runIdempotentMutation } from './idempotency.js';
 import {
   namespaceBody,
@@ -46,7 +50,7 @@ export async function namespaceCollectionRoute(
 async function listNamespaces(context: NamespaceRouteContext): Promise<void> {
   const { options, pageSnapshots, url, signal, authorize, response } = context;
   const parent = namespaceQuery(url.searchParams.get('parent'));
-  if (parent.length) {
+  if (parent.length && options.authorize) {
     await authorize('read', { kind: 'namespace', namespace: parent });
   }
   const listNamespacesPage = options.catalog.listNamespacesPage?.bind(
@@ -65,18 +69,23 @@ async function listNamespaces(context: NamespaceRouteContext): Promise<void> {
         throw error;
       }
     },
-    `namespaces:${JSON.stringify(parent)}`,
+    catalogPageContext(
+      options.catalog,
+      `namespaces:${JSON.stringify(parent)}`,
+    ),
     isNamespace,
     (namespace) => namespace,
-    {
-      isAllowed: (namespace) => canAuthorize(authorize, {
-        kind: 'namespace',
-        namespace,
-      }),
-      onEmpty: () => parent.length
-        ? Promise.resolve()
-        : authorize('read', { kind: 'catalog' }),
-    },
+    options.authorize
+      ? {
+          isAllowed: (namespace) => canAuthorize(authorize, {
+            kind: 'namespace',
+            namespace,
+          }),
+          onEmpty: () => parent.length
+            ? Promise.resolve()
+            : authorize('read', { kind: 'catalog' }),
+        }
+      : undefined,
     listNamespacesPage
       ? async (pageRequest) => {
           try {
@@ -92,6 +101,7 @@ async function listNamespaces(context: NamespaceRouteContext): Promise<void> {
           }
         }
       : undefined,
+    options.limits?.rest,
   );
   sendJson(response, 200, {
     namespaces: page.values,

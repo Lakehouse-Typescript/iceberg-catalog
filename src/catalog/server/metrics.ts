@@ -1,50 +1,77 @@
 import type { IncomingMessage } from 'node:http';
 import { TLSSocket } from 'node:tls';
 import { metrics } from '@opentelemetry/api';
+import type { Counter, Histogram, UpDownCounter } from '@opentelemetry/api';
 
-const meter = metrics.getMeter('iceberg-catalog');
-const requestDuration = meter.createHistogram(
-  'http.server.request.duration',
-  {
-    unit: 's',
-    description: 'Duration of HTTP server requests.',
-  },
-);
-const activeRequests = meter.createUpDownCounter(
-  'http.server.active_requests',
-  {
-    unit: '{request}',
-    description: 'Number of active HTTP server requests.',
-  },
-);
-const failedRequests = meter.createCounter(
-  'iceberg.catalog.server.failed_requests',
-  {
-    unit: '{request}',
-    description: 'HTTP requests with a server error or interrupted response.',
-  },
-);
-const activeSqlRequests = meter.createUpDownCounter(
-  'iceberg.catalog.sql.active_requests',
-  {
-    unit: '{request}',
-    description: 'SQL requests currently executing.',
-  },
-);
-const queuedSqlRequests = meter.createUpDownCounter(
-  'iceberg.catalog.sql.queued_requests',
-  {
-    unit: '{request}',
-    description: 'SQL requests waiting for an execution slot.',
-  },
-);
-const rejectedSqlRequests = meter.createCounter(
-  'iceberg.catalog.sql.queue_rejections',
-  {
-    unit: '{request}',
-    description: 'SQL requests rejected because the queue is full.',
-  },
-);
+interface CatalogMetricInstruments {
+  requestDuration: Histogram;
+  activeRequests: UpDownCounter;
+  failedRequests: Counter;
+  activeSqlRequests: UpDownCounter;
+  queuedSqlRequests: UpDownCounter;
+  rejectedSqlRequests: Counter;
+}
+
+type MeterProvider = ReturnType<typeof metrics.getMeterProvider>;
+const instrumentsByProvider = new WeakMap<
+  MeterProvider,
+  CatalogMetricInstruments
+>();
+
+function catalogMetricInstruments(): CatalogMetricInstruments {
+  const provider = metrics.getMeterProvider();
+  const existing = instrumentsByProvider.get(provider);
+  if (existing) {
+    return existing;
+  }
+  const meter = provider.getMeter('iceberg-catalog');
+  const instruments: CatalogMetricInstruments = {
+    requestDuration: meter.createHistogram(
+      'http.server.request.duration',
+      {
+        unit: 's',
+        description: 'Duration of HTTP server requests.',
+      },
+    ),
+    activeRequests: meter.createUpDownCounter(
+      'http.server.active_requests',
+      {
+        unit: '{request}',
+        description: 'Number of active HTTP server requests.',
+      },
+    ),
+    failedRequests: meter.createCounter(
+      'iceberg.catalog.server.failed_requests',
+      {
+        unit: '{request}',
+        description: 'Server errors and interrupted HTTP responses.',
+      },
+    ),
+    activeSqlRequests: meter.createUpDownCounter(
+      'iceberg.catalog.sql.active_requests',
+      {
+        unit: '{request}',
+        description: 'SQL requests currently executing.',
+      },
+    ),
+    queuedSqlRequests: meter.createUpDownCounter(
+      'iceberg.catalog.sql.queued_requests',
+      {
+        unit: '{request}',
+        description: 'SQL requests waiting for an execution slot.',
+      },
+    ),
+    rejectedSqlRequests: meter.createCounter(
+      'iceberg.catalog.sql.queue_rejections',
+      {
+        unit: '{request}',
+        description: 'SQL requests rejected because the queue is full.',
+      },
+    ),
+  };
+  instrumentsByProvider.set(provider, instruments);
+  return instruments;
+}
 
 const knownHttpMethods = new Set([
   'CONNECT',
@@ -65,40 +92,41 @@ export function startCatalogRequestMetrics(
   durationMs: number,
   failed: boolean,
 ) => void {
+  const instruments = catalogMetricInstruments();
   const attributes = {
     'http.request.method': httpMethod(request.method),
     'url.scheme': request.socket instanceof TLSSocket ? 'https' : 'http',
   };
-  activeRequests.add(1, attributes);
+  instruments.activeRequests.add(1, attributes);
   let recorded = false;
   return (statusCode, durationMs, failed) => {
     if (recorded) {
       return;
     }
     recorded = true;
-    requestDuration.record(Math.max(0, durationMs) / 1000, {
+    instruments.requestDuration.record(Math.max(0, durationMs) / 1000, {
       ...attributes,
       ...(statusCode !== undefined && {
         'http.response.status_code': statusCode,
       }),
     });
-    activeRequests.add(-1, attributes);
+    instruments.activeRequests.add(-1, attributes);
     if (failed) {
-      failedRequests.add(1, attributes);
+      instruments.failedRequests.add(1, attributes);
     }
   };
 }
 
 export function adjustCatalogSqlActiveRequests(delta: number): void {
-  activeSqlRequests.add(delta);
+  catalogMetricInstruments().activeSqlRequests.add(delta);
 }
 
 export function adjustCatalogSqlQueuedRequests(delta: number): void {
-  queuedSqlRequests.add(delta);
+  catalogMetricInstruments().queuedSqlRequests.add(delta);
 }
 
 export function recordCatalogSqlQueueRejection(): void {
-  rejectedSqlRequests.add(1);
+  catalogMetricInstruments().rejectedSqlRequests.add(1);
 }
 
 function httpMethod(value: string | undefined): string {

@@ -1,6 +1,7 @@
-import type { DeepReadonly } from 'iceberg-typescript';
-import type { TableMetadata } from 'iceberg-typescript/metadata';
-import type { RestLabels } from 'iceberg-typescript/rest';
+import type {
+  IcebergRestTableEnrichment,
+  IcebergRestTableResponseContext,
+} from 'iceberg-typescript/server';
 import type {
   Namespace,
   TableIdentifier,
@@ -258,18 +259,9 @@ export interface CatalogAuthorizationManagementOptions {
   resolveAuditPrincipal?: CatalogAuditPrincipalResolver;
 }
 
-export interface CatalogTableResponseContext {
-  request: Request;
-  identifier: TableIdentifier;
-  metadata: DeepReadonly<TableMetadata>;
-  metadataLocation?: string | URL;
-}
+export type CatalogTableResponseContext = IcebergRestTableResponseContext;
 
-export interface CatalogTableEnrichment {
-  config?: Readonly<Record<string, string>>;
-  readRestrictions?: unknown;
-  labels?: RestLabels;
-}
+export type CatalogTableEnrichment = IcebergRestTableEnrichment;
 
 export type CatalogTableEnrichmentLoader = (
   context: CatalogTableResponseContext,

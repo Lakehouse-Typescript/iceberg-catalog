@@ -9,22 +9,29 @@ interface CatalogChangeEventContextRunner {
   <Value>(context: CatalogChangeEventContext, action: () => Value): Value;
 }
 
+const safeRequestMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
+
 function isCatalogChangeEventContextRunner(
   candidate: unknown,
 ): candidate is CatalogChangeEventContextRunner {
   return typeof candidate === 'function';
 }
 
-export async function runWithCatalogChangeEventContext<Value>(
+const candidate: unknown = Reflect.get(
+  icebergSql,
+  'runWithCatalogChangeEventContext',
+);
+const catalogChangeEventContextRunner =
+  isCatalogChangeEventContextRunner(candidate) ? candidate : undefined;
+
+export function runWithCatalogChangeEventContext<Value>(
   eventContext: CatalogChangeEventContext,
   action: () => Promise<Value>,
 ): Promise<Value> {
-  const runner: unknown = Reflect.get(
-    icebergSql,
-    'runWithCatalogChangeEventContext',
-  );
-  if (isCatalogChangeEventContextRunner(runner)) {
-    return await runner(eventContext, action);
+  if (safeRequestMethods.has(eventContext.request.method)) {
+    return action();
   }
-  return await action();
+  return catalogChangeEventContextRunner
+    ? Promise.resolve(catalogChangeEventContextRunner(eventContext, action))
+    : action();
 }

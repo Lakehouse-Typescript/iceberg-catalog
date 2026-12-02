@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http';
 import { IcebergError } from 'iceberg-typescript';
+import {
+  parseMetadata,
+  stringifyIcebergJson,
+} from 'iceberg-typescript/metadata';
+import type { TableIdentifier } from 'iceberg-typescript/sql';
 import type {
   CatalogIdempotencyOptions,
   CatalogRestIdempotencyStore,
@@ -12,7 +17,13 @@ import {
   readBody,
   sendIcebergError,
 } from '../../shared/http-utils.js';
+import { isRecord, isStringArray } from '../../shared/value-utils.js';
 import type { NamespaceRouteContext } from './context.js';
+import {
+  commitStateUnknownError,
+  internalIdempotencyCredentialHeader,
+  tableResponseWithStorageCredentials,
+} from './storage-vending.js';
 
 const uuidV7Pattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -88,6 +99,7 @@ export async function prepareIdempotencyRequest(
   context: CatalogIdempotencyContext | undefined,
   maximumBytes: number,
   signal: AbortSignal,
+  principalSubject: string,
 ): Promise<PreparedIdempotencyRequest | undefined> {
   if (
     !context || !['POST', 'DELETE'].includes(
@@ -113,16 +125,22 @@ export async function prepareIdempotencyRequest(
 
   const url = new URL(request.url ?? '/', 'http://catalog.local');
   const contentType = request.headers['content-type'];
+  const delegation = request.headers['x-iceberg-access-delegation'];
   const headers = contentType === undefined
     ? []
     : [['content-type', contentType]];
+  const delegationHeader = Array.isArray(delegation)
+    ? delegation.join(',')
+    : delegation ?? null;
   const hash = createHash('sha256');
   hash.update(JSON.stringify([
     context.scope,
+    principalSubject,
     (request.method ?? 'GET').toUpperCase(),
     url.pathname,
     url.search,
     headers,
+    delegationHeader,
   ]));
   hash.update('\0');
   hash.update(body);
@@ -146,7 +164,11 @@ export async function runIdempotentMutation(
   }, async () => {
     const capture = createResponseCapture();
     try {
-      await action({ ...context, response: capture.response });
+      await action({
+        ...context,
+        response: capture.response,
+        signal: context.signal,
+      });
       if (!capture.ended) {
         throw new IcebergError(
           'INTERNAL_ERROR',
@@ -154,6 +176,9 @@ export async function runIdempotentMutation(
         );
       }
     } catch (error) {
+      if (context.signal.aborted) {
+        throw error;
+      }
       context.onError(error);
       if (!capture.ended) {
         sendIcebergError(capture.response, error);
@@ -161,7 +186,10 @@ export async function runIdempotentMutation(
     }
     return capture.toResponse();
   });
-  await writeResponse(context.response, response);
+  await writeResponse(
+    context.response,
+    await refreshVendedCredentials(context, response),
+  );
 }
 
 interface ResponseCapture {
@@ -228,7 +256,26 @@ function createResponseCapture(): ResponseCapture {
       for (const [name, value] of headers) {
         responseHeaders.append(name, value);
       }
-      const body = Buffer.concat(chunks);
+      let body = Buffer.concat(chunks);
+      if (headers.has(internalIdempotencyCredentialHeader)) {
+        try {
+          const payload: unknown = JSON.parse(body.toString('utf8'));
+          if (!isRecord(payload)) {
+            throw new IcebergError(
+              'INVALID_METADATA',
+              'Unexpected credential response body',
+            );
+          }
+          delete payload['storage-credentials'];
+          body = Buffer.from(stringifyIcebergJson(payload));
+        } catch {
+          throw new IcebergError(
+            'INTERNAL_ERROR',
+            'Unable to safely store a vended-credential response',
+          );
+        }
+      }
+      responseHeaders.set('content-length', String(body.byteLength));
       const bodyAllowed = statusCode !== 204 && statusCode !== 205 &&
         statusCode !== 304;
       return new Response(bodyAllowed && body.byteLength ? body : null, {
@@ -237,6 +284,119 @@ function createResponseCapture(): ResponseCapture {
       });
     },
   };
+}
+
+async function refreshVendedCredentials(
+  context: NamespaceRouteContext,
+  stored: Response,
+): Promise<Response> {
+  const encodedIdentifier = stored.headers.get(
+    internalIdempotencyCredentialHeader,
+  );
+  if (!encodedIdentifier) {
+    return stored;
+  }
+  let credentialRequest: unknown;
+  try {
+    credentialRequest = JSON.parse(
+      Buffer.from(encodedIdentifier, 'base64url').toString('utf8'),
+    );
+  } catch {
+    throw new IcebergError(
+      'INTERNAL_ERROR',
+      'Stored credential response has an invalid table identifier',
+    );
+  }
+  const identifier = isRecord(credentialRequest)
+    ? credentialRequest.identifier
+    : undefined;
+  const access = isRecord(credentialRequest)
+    ? credentialRequest.access
+    : undefined;
+  if (
+    !isRecord(identifier) || !isStringArray(identifier.namespace) ||
+    typeof identifier.name !== 'string' ||
+    (access !== 'read-only' && access !== 'read-write')
+  ) {
+    throw new IcebergError(
+      'INTERNAL_ERROR',
+      'Stored credential response has an invalid table identifier',
+    );
+  }
+  const tableIdentifier: TableIdentifier = {
+    namespace: identifier.namespace,
+    name: identifier.name,
+  };
+  let storedBody: unknown;
+  try {
+    storedBody = JSON.parse(await stored.clone().text());
+  } catch {
+    throw new IcebergError(
+      'INTERNAL_ERROR',
+      'Stored credential response has invalid JSON',
+    );
+  }
+  if (!isRecord(storedBody) || !isRecord(storedBody.metadata)) {
+    throw new IcebergError(
+      'INTERNAL_ERROR',
+      'Stored credential response has invalid table metadata',
+    );
+  }
+  const metadata = parseMetadata(stringifyIcebergJson(storedBody.metadata));
+  const metadataLocation = typeof storedBody['metadata-location'] === 'string'
+    ? storedBody['metadata-location']
+    : undefined;
+  let responseBody: Awaited<
+    ReturnType<typeof tableResponseWithStorageCredentials>
+  >;
+  try {
+    responseBody = await tableResponseWithStorageCredentials(
+      context,
+      tableIdentifier,
+      metadata,
+      metadataLocation,
+      true,
+      false,
+      access,
+    );
+  } catch {
+    throw commitStateUnknownError();
+  }
+  const refreshedConfig = isRecord(responseBody.body.config)
+    ? responseBody.body.config
+    : {};
+  const storedConfig = isRecord(storedBody.config)
+    ? { ...storedBody.config }
+    : {};
+  for (const key of [
+    'client.refresh-credentials-endpoint',
+    's3.client.refresh-credentials-endpoint',
+    'gcs.oauth2.refresh-credentials-endpoint',
+    'adls.refresh-credentials-endpoint',
+  ]) {
+    if (typeof refreshedConfig[key] === 'string') {
+      storedConfig[key] = refreshedConfig[key];
+    }
+  }
+  const replayBody = {
+    ...storedBody,
+    config: storedConfig,
+    ...(responseBody.body['storage-credentials'] !== undefined && {
+      'storage-credentials': responseBody.body['storage-credentials'],
+    }),
+  };
+  const headers = new Headers(stored.headers);
+  headers.delete(internalIdempotencyCredentialHeader);
+  headers.delete('content-length');
+  if (responseBody.hasVendedCredentials) {
+    headers.set('cache-control', 'no-store');
+  }
+  if (responseBody.etag !== undefined) {
+    headers.set('etag', responseBody.etag);
+  }
+  const body = Buffer.from(stringifyIcebergJson(replayBody));
+  headers.set('content-length', String(body.byteLength));
+  return new Response(body, { status: stored.status, headers });
 }
 
 async function writeResponse(

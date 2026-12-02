@@ -117,12 +117,13 @@ function encodeMapValue(map: Map<unknown, unknown>): unknown {
 }
 
 function encodeRecordValue(record: Record<string, unknown>): unknown {
-  return Object.fromEntries(
-    Object.entries(record).map(([key, propertyValue]) => [
-      key,
-      encodeSqlValue(propertyValue),
-    ]),
-  );
+  const entries: [string, unknown][] = Object.entries(record).map(([
+    key,
+    propertyValue,
+  ]) => [key, encodeSqlValue(propertyValue)]);
+  return Object.hasOwn(record, '$type')
+    ? { $type: 'record', entries }
+    : Object.fromEntries(entries);
 }
 
 export function encodeSqlValue(runtimeValue: unknown): unknown {

@@ -38,12 +38,15 @@ import {
   identifier,
   identifierKey,
   noSuchResource,
-  tableEtag,
 } from './route-utils.js';
-import { isTableIdentifier, paginated } from './pagination.js';
+import {
+  catalogPageContext,
+  isTableIdentifier,
+  paginated,
+} from './pagination.js';
 import { runIdempotentMutation } from './idempotency.js';
 import {
-  requestedVendedCredentials,
+  commitStateUnknownError,
   tableResponseWithStorageCredentials,
 } from './storage-vending.js';
 
@@ -65,7 +68,9 @@ async function listNamespaceTables(
   namespace: string[],
 ): Promise<void> {
   const { options, pageSnapshots, url, signal, authorize, response } = context;
-  await authorize('read', { kind: 'namespace', namespace });
+  if (options.authorize) {
+    await authorize('read', { kind: 'namespace', namespace });
+  }
   const listTablesPage = options.catalog.listTablesPage?.bind(
     options.catalog,
   );
@@ -79,16 +84,21 @@ async function listNamespaceTables(
         noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
       }
     },
-    `tables:${JSON.stringify(namespace)}`,
+    catalogPageContext(
+      options.catalog,
+      `tables:${JSON.stringify(namespace)}`,
+    ),
     isTableIdentifier,
     identifierKey,
-    {
-      isAllowed: (table) => canAuthorize(authorize, {
-        kind: 'table',
-        identifier: table,
-      }),
-      onEmpty: () => Promise.resolve(),
-    },
+    options.authorize
+      ? {
+          isAllowed: (table) => canAuthorize(authorize, {
+            kind: 'table',
+            identifier: table,
+          }),
+          onEmpty: () => Promise.resolve(),
+        }
+      : undefined,
     listTablesPage
       ? async (pageRequest) => {
           try {
@@ -101,6 +111,7 @@ async function listNamespaceTables(
           }
         }
       : undefined,
+    options.limits?.rest,
   );
   sendJson(response, 200, {
     identifiers: page.values,
@@ -138,24 +149,25 @@ async function createStagedNamespaceTable(
   request: TableCreationRequest,
 ): Promise<void> {
   const { options, signal, response } = context;
-  if (
-    options.loadStorageCredentials &&
-    requestedVendedCredentials(context) &&
-    !options.catalog.loadStagedTableMetadata
-  ) {
-    throw new HttpError(
-      406,
-      'Staged table credential refresh requires staged metadata lookup',
-      'UnsupportedOperationException',
-    );
-  }
   const reserveTableLocation = options.catalog.reserveTableLocation;
   const releaseTableLocationReservation =
     options.catalog.releaseTableLocationReservation;
+  const loadStagedTableMetadata =
+    options.catalog.loadStagedTableMetadata;
   if (!options.catalog.commitTableMetadataTransaction) {
     throw new HttpError(
       406,
       'Staged table creation is not supported by this catalog backend',
+      'UnsupportedOperationException',
+    );
+  }
+  if (
+    !reserveTableLocation || !releaseTableLocationReservation ||
+    !loadStagedTableMetadata
+  ) {
+    throw new HttpError(
+      406,
+      'Staged table creation requires reservation lookup and release support',
       'UnsupportedOperationException',
     );
   }
@@ -199,23 +211,36 @@ async function createStagedNamespaceTable(
         request.schema,
         createOptions,
       );
-      await reserveTableLocation?.call(options.catalog, request.id, metadata);
+      await releaseStagedTableLocationReservation(
+        options.catalog,
+        request.id,
+      );
+      await reserveTableLocation.call(options.catalog, request.id, metadata);
       return metadata;
     },
     options.catalogLocationLock,
     !request.hasCustomLocation,
     request.namespaceLocation,
+    options.catalogLocationLockSet,
   );
   try {
     sendJson(
       response,
       200,
-      await tableResponseWithStorageCredentials(context, request.id, metadata),
+      (await tableResponseWithStorageCredentials(
+        context,
+        request.id,
+        metadata,
+        undefined,
+        true,
+        true,
+        'read-write',
+      )).body,
       true,
     );
   } catch (error) {
     try {
-      await releaseTableLocationReservation?.call(
+      await releaseTableLocationReservation.call(
         options.catalog,
         request.id,
         metadata.location,
@@ -231,7 +256,7 @@ async function createPublishedNamespaceTable(
   context: NamespaceRouteContext,
   request: TableCreationRequest,
 ): Promise<void> {
-  const { options, signal, response, url } = context;
+  const { options, signal, response } = context;
   const table = await withUniqueTableLocation(
     options.catalog,
     request.id,
@@ -239,20 +264,50 @@ async function createPublishedNamespaceTable(
     signal,
     async (selectedLocation) => {
       await assertNamespaceLocationUnchanged(context, request);
-      return await publishCreatedTable(context, request, selectedLocation);
+      return await publishCreatedTable(
+        context,
+        request,
+        selectedLocation,
+      );
     },
     options.catalogLocationLock,
     !request.hasCustomLocation,
     request.namespaceLocation,
+    options.catalogLocationLockSet,
   );
-  const responseBody = await tableResponseWithStorageCredentials(
-    context,
-    request.id,
-    table.metadata,
-    table.metadataLocation,
-  );
-  response.setHeader('ETag', tableEtag(table.metadataLocation, url));
-  sendJson(response, 200, responseBody, true);
+  try {
+    const responseBody = await tableResponseWithStorageCredentials(
+      context,
+      request.id,
+      table.metadata,
+      table.metadataLocation,
+      true,
+      true,
+      'read-write',
+    );
+    sendJson(response, 200, responseBody.body, true);
+  } catch {
+    throw commitStateUnknownError();
+  }
+}
+
+async function releaseStagedTableLocationReservation(
+  catalog: NamespaceRouteContext['options']['catalog'],
+  id: TableCreationRequest['id'],
+): Promise<void> {
+  const stagedMetadata = await catalog.loadStagedTableMetadata?.(id);
+  if (!stagedMetadata) {
+    return;
+  }
+  const release = catalog.releaseTableLocationReservation;
+  if (!release) {
+    throw new HttpError(
+      406,
+      'Replacing a staged table requires reservation release support',
+      'UnsupportedOperationException',
+    );
+  }
+  await release.call(catalog, id, stagedMetadata.location);
 }
 
 async function assertNamespaceLocationUnchanged(
@@ -315,8 +370,12 @@ async function parseTableCreationRequest(
   } catch (error) {
     noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
   }
+  const defaultNamespaceLocation = namespaceLocationFor(
+    catalog.warehouse,
+    namespace,
+  );
   const namespaceLocation = namespaceProperties.location ??
-    namespaceLocationFor(catalog.warehouse, namespace);
+    defaultNamespaceLocation;
   if (body.location != null && typeof body.location !== 'string') {
     throw new HttpError(400, 'location must be a string');
   }
@@ -332,7 +391,8 @@ async function parseTableCreationRequest(
   return {
     id,
     namespaceLocation,
-    hasCustomNamespaceLocation: namespaceProperties.location !== undefined,
+    hasCustomNamespaceLocation: namespaceProperties.location !== undefined &&
+      namespaceProperties.location !== defaultNamespaceLocation,
     schema,
     options: createOptions,
     location,
@@ -373,6 +433,7 @@ async function publishCreatedTable(
     ...request.options,
     ...(properties !== undefined && { properties }),
   };
+  await releaseStagedTableLocationReservation(catalog, request.id);
   let created: CatalogTableHandle;
   try {
     created = await catalog.createTable(request.id, request.schema, {

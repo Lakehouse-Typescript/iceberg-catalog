@@ -1,9 +1,7 @@
-import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import type { CatalogTableHandle, IcebergServerOptions } from '../types.js';
 import type { TableMetadataValidator } from '../../metadata/guard.js';
-import { compareKeyParts } from '../../shared/key-order.js';
 import {
   getIcebergErrorCode,
   HttpError,
@@ -16,6 +14,34 @@ import { catalogFunctions } from '../function-capability.js';
 import { catalogViews } from '../view-capability.js';
 
 export const defaultNamespaceSeparator = '\x1f';
+
+export function matchesIfNoneMatch(
+  header: string | readonly string[] | undefined,
+  etag: string,
+): boolean {
+  if (header === undefined) {
+    return false;
+  }
+  const value = typeof header === 'string' ? header : header.join(',');
+  let start = 0;
+  let quoted = false;
+  for (let index = 0; index <= value.length; index += 1) {
+    if (index < value.length && value[index] === '"') {
+      quoted = !quoted;
+    }
+    if (index === value.length || (value[index] === ',' && !quoted)) {
+      const candidate = value.slice(start, index).trim();
+      const comparable = candidate.startsWith('W/')
+        ? candidate.slice(2).trim()
+        : candidate;
+      if (candidate === '*' || comparable === etag) {
+        return true;
+      }
+      start = index + 1;
+    }
+  }
+  return false;
+}
 
 const baseRestEndpoints = [
   'GET /v1/{prefix}/namespaces',
@@ -98,7 +124,7 @@ function restEndpoints(options: IcebergServerOptions): string[] {
 
 export function decodeSegment(encodedSegment: string): string {
   try {
-    return decodeURIComponent(encodedSegment.replaceAll('+', '%20'));
+    return decodeURIComponent(encodedSegment);
   } catch {
     throw new HttpError(400, 'Invalid URL path encoding');
   }
@@ -120,23 +146,6 @@ export function namespaceBody(bodyValue: unknown): string[] {
     throw new HttpError(400, 'namespace must be a non-empty string array');
   }
   return bodyValue;
-}
-
-export function tableResponse(
-  metadata: { readonly location: string },
-  metadataLocation?: string,
-): {
-  'metadata-location'?: string;
-  metadata: unknown;
-  config: { 'table-location': string };
-} {
-  return {
-    ...(metadataLocation !== undefined && {
-      'metadata-location': metadataLocation,
-    }),
-    metadata,
-    config: { 'table-location': metadata.location },
-  };
 }
 
 export function identifierKey(identifier: {
@@ -183,16 +192,27 @@ export async function loadTableHandle(
   }
 }
 
-export function pathSegments(request: IncomingMessage): {
+export function pathSegments(request: IncomingMessage, parsedUrl?: URL): {
   url: URL;
   path: string[];
 } {
-  const url = new URL(request.url ?? '/', 'http://catalog.local');
+  const url = parsedUrl ?? new URL(request.url ?? '/', 'http://catalog.local');
+  assertNoEmptyPathSegments(url.pathname);
   const path = url.pathname.split('/').filter(Boolean);
   if (path.shift() !== 'v1') {
     throw new HttpError(404, 'Route not found', 'NotFoundException');
   }
   return { url, path };
+}
+
+export function assertNoEmptyPathSegments(pathname: string): void {
+  if (pathname.includes('//')) {
+    throw new HttpError(
+      400,
+      'URL paths cannot contain empty segments',
+      'BadRequestException',
+    );
+  }
 }
 
 export function withPrefix(
@@ -230,62 +250,21 @@ export function empty(response: HttpResponseWriter, status = 204): void {
   response.end();
 }
 
-export function tableEtag(metadataLocation: string, url: URL): string {
-  const query = [...url.searchParams.entries()].sort((left, right) =>
-    compareKeyParts(left, right));
-  const opaqueTag = createHash('sha256')
-    .update(metadataLocation)
-    .update('\0')
-    .update(JSON.stringify(query))
-    .digest('base64url');
-  return `"${opaqueTag}"`;
-}
-
-function etagMatches(headerValue: string, etag: string): boolean {
-  const candidate = headerValue.trim();
-  if (candidate === '*') {
-    return true;
-  }
-  const comparable = candidate.startsWith('W/')
-    ? candidate.slice(2).trim()
-    : candidate;
-  return comparable === etag;
-}
-
-export function matchesIfNoneMatch(
-  header: string | undefined,
-  etag: string,
-): boolean {
-  if (header === undefined) {
-    return false;
-  }
-  let start = 0;
-  let quoted = false;
-  for (let index = 0; index <= header.length; index += 1) {
-    if (index < header.length && header[index] === '"') {
-      quoted = !quoted;
-    }
-    if (index === header.length || (header[index] === ',' && !quoted)) {
-      if (etagMatches(header.slice(start, index), etag)) {
-        return true;
-      }
-      start = index + 1;
-    }
-  }
-  return false;
-}
-
 export function sendConfig(
   response: HttpResponseWriter,
   options: IcebergServerOptions,
 ): void {
   sendJson(response, 200, {
-    ...(options.prefix && { overrides: { prefix: options.prefix } }),
+    overrides: options.prefix ? { prefix: options.prefix } : {},
     ...(options.idempotency && {
       'idempotency-key-lifetime': options.idempotency.keyLifetime ?? 'PT30M',
     }),
     defaults: {
       'namespace-separator': encodeURIComponent(defaultNamespaceSeparator),
+      'rest-page-size': String(Math.min(
+        options.limits?.rest?.defaultPageSize ?? 100,
+        options.limits?.rest?.maxPageSize ?? 1000,
+      )),
       ...(options.scanPlanning && {
         'rest-scan-planning.start-snapshot-inclusive': String(
           options.scanPlanning.startSnapshotInclusive ?? true,

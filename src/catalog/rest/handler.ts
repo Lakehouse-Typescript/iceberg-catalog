@@ -19,6 +19,8 @@ import { renameTableRoute } from './rename-table.js';
 import { renameViewRoute } from './namespace-views.js';
 import { transactionsRoute } from './transactions.js';
 import { maintenanceManagementRoute } from './maintenance-management.js';
+import { deletedTabularManagementRoute } from
+  './deleted-tabular-management.js';
 import {
   authorizationManagementRoute,
 } from './authorization-management.js';
@@ -33,6 +35,7 @@ export type { PageSnapshotCache };
 
 export interface RestRequestContext {
   options: IcebergServerOptions;
+  url: URL;
   pageSnapshots: PageSnapshotCache;
   signal: AbortSignal;
   principal: CatalogPrincipal;
@@ -50,26 +53,36 @@ export async function handleRestRequest(
   context: RestRequestContext,
 ): Promise<boolean> {
   try {
-    if (await authorizationManagementRoute({
-      request,
-      response,
-      options: context.options,
-      principal: context.principal,
-      authorize: context.authorize,
-      signal: context.signal,
-    })) {
-      return true;
+    if (context.options.authorizationManagement) {
+      if (await authorizationManagementRoute({
+        request,
+        response,
+        url: context.url,
+        options: context.options,
+        principal: context.principal,
+        authorize: context.authorize,
+        signal: context.signal,
+      })) {
+        return true;
+      }
     }
-    if (await maintenanceManagementRoute({
-      request,
-      response,
-      options: context.options,
-      authorize: context.authorize,
-      signal: context.signal,
-    })) {
-      return true;
+    if (context.url.pathname.startsWith('/management/v1/warehouse')) {
+      const managementContext = {
+        request,
+        response,
+        url: context.url,
+        options: context.options,
+        authorize: context.authorize,
+        signal: context.signal,
+      };
+      if (await deletedTabularManagementRoute(managementContext)) {
+        return true;
+      }
+      if (await maintenanceManagementRoute(managementContext)) {
+        return true;
+      }
     }
-    const parsed = pathSegments(request);
+    const parsed = pathSegments(request, context.url);
     return await handleParsedRoute(
       request,
       response,
@@ -93,12 +106,15 @@ async function handleParsedRoute(
 ): Promise<boolean> {
   const { options } = context;
   if (isConfigRoute(unprefixedPath, request)) {
-    await context.authorize('read', { kind: 'catalog' });
+    if (options.authorize) {
+      await context.authorize('read', { kind: 'catalog' });
+    }
     sendConfig(response, options);
     return true;
   }
   const path = withPrefix(unprefixedPath, options.prefix);
-  const maximumBytes = options.maxRequestBytes ?? 4 * 1024 * 1024;
+  const maximumBytes = options.limits?.http?.maxRequestBodyBytes ??
+    4 * 1024 * 1024;
   if (path[0] === 'sql' && request.method === 'POST') {
     return false;
   }

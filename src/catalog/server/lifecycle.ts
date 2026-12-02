@@ -1,4 +1,5 @@
 import type { Server } from 'node:http';
+import type { Socket } from 'node:net';
 import { IcebergError } from 'iceberg-typescript';
 import type { IcebergCatalogServer, IcebergServerOptions } from '../types.js';
 import type { ServerAddress, ServerRuntimeState } from './state.js';
@@ -9,41 +10,51 @@ function listenHttpServer(
   state: ServerRuntimeState,
   port: number,
   host: string,
+  beforeListen?: () => Promise<void>,
 ): Promise<ServerAddress> {
-  const pending = new Promise<ServerAddress>((resolve, reject) => {
-    const cleanup = () => {
-      server.off('error', onError);
-      server.off('listening', onListening);
-    };
-    const onError = (error: Error) => {
-      cleanup();
-      reject(error);
-    };
-    const onListening = () => {
-      cleanup();
-      const address = server.address();
-      if (!address || typeof address === 'string') {
-        reject(new IcebergError(
-          'INTERNAL_ERROR',
-          'The HTTP server has no network address',
-        ));
-        return;
-      }
-      resolve({
-        address: address.address,
-        family: address.family,
-        port: address.port,
-      });
-    };
-    server.once('error', onError);
-    server.once('listening', onListening);
-    try {
-      server.listen(port, host);
-    } catch (error) {
-      cleanup();
-      reject(error);
+  const pending = (async () => {
+    await beforeListen?.();
+    if (state.closingOrClosed) {
+      throw new IcebergError(
+        'INVALID_OPERATION',
+        'Catalog server cannot listen after it has closed',
+      );
     }
-  });
+    return await new Promise<ServerAddress>((resolve, reject) => {
+      const cleanup = () => {
+        server.off('error', onError);
+        server.off('listening', onListening);
+      };
+      const onError = (error: Error) => {
+        cleanup();
+        reject(error);
+      };
+      const onListening = () => {
+        cleanup();
+        const address = server.address();
+        if (!address || typeof address === 'string') {
+          reject(new IcebergError(
+            'INTERNAL_ERROR',
+            'The HTTP server has no network address',
+          ));
+          return;
+        }
+        resolve({
+          address: address.address,
+          family: address.family,
+          port: address.port,
+        });
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      try {
+        server.listen(port, host);
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
+    });
+  })();
   const tracked = pending.then(
     (address) => address,
     (error: unknown) => {
@@ -94,6 +105,7 @@ async function waitForDrain(
 async function forceCloseRequests(
   server: Server,
   states: readonly ServerRuntimeState[],
+  timeoutMs: number,
 ): Promise<void> {
   for (const state of states) {
     for (const controller of state.activeRequests) {
@@ -109,7 +121,7 @@ async function forceCloseRequests(
     await Promise.race([
       waitForHandlers(states),
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 5_000);
+        timer = setTimeout(resolve, timeoutMs);
       }),
     ]);
   } finally {
@@ -142,13 +154,65 @@ async function stopHttpServer(
   const stopped = new Promise<void>((resolve, reject) => {
     server.close((error) => error ? reject(error) : resolve());
   });
-  if (!await waitForDrain(states, shutdownTimeoutMs)) {
-    await forceCloseRequests(server, states);
+  const closeResult = stopped.then(
+    () => true,
+    (error: unknown) => {
+      errors.push(error);
+      return true;
+    },
+  );
+  const deadline = Date.now() + shutdownTimeoutMs;
+  const remainingTime = () => Math.max(0, deadline - Date.now());
+  const forceCloseGraceMs = Math.min(5_000, shutdownTimeoutMs);
+  server.closeIdleConnections();
+  const drained = await waitForDrain(
+    states,
+    Math.max(0, shutdownTimeoutMs - forceCloseGraceMs),
+  );
+  if (!drained) {
+    await forceCloseRequests(
+      server,
+      states,
+      forceCloseGraceMs,
+    );
+    await waitForHandlers(states);
   }
-  try {
-    await stopped;
-  } catch (error) {
-    errors.push(error);
+  const waitForClose = async (): Promise<boolean> => {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        closeResult,
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), remainingTime());
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  };
+  let closed = await waitForClose();
+  if (!closed) {
+    await forceCloseRequests(
+      server,
+      states,
+      forceCloseGraceMs,
+    );
+    server.closeAllConnections();
+    for (const state of states) {
+      for (const socket of state.sockets) {
+        socket.destroy();
+      }
+    }
+    await waitForHandlers(states);
+    closed = await waitForClose();
+    if (!closed) {
+      errors.push(new IcebergError(
+        'TIMEOUT',
+        'HTTP connections did not close before the shutdown deadline',
+      ));
+    }
   }
   return errors;
 }
@@ -193,6 +257,7 @@ function listen(
   state: ServerRuntimeState,
   port = 8181,
   host = '127.0.0.1',
+  beforeListen?: () => Promise<void>,
 ): Promise<ServerAddress> {
   if (state.closingOrClosed) {
     return Promise.reject(new IcebergError(
@@ -206,7 +271,7 @@ function listen(
       'Catalog server is already starting or listening',
     ));
   }
-  return listenHttpServer(server, state, port, host);
+  return listenHttpServer(server, state, port, host, beforeListen);
 }
 
 function close(
@@ -241,9 +306,21 @@ export function createServerLifecycle(
   shutdownTimeoutMs: number,
   additionalStates: readonly ServerRuntimeState[] = [],
   closeAdditionalResources?: () => Promise<void>,
+  beforeListen?: () => Promise<void>,
 ): Pick<IcebergCatalogServer, 'listen' | 'close'> {
+  server.on('connection', (socket: Socket) => {
+    state.sockets.add(socket);
+    socket.once('close', () => state.sockets.delete(socket));
+    if (
+      state.closingOrClosed ||
+      additionalStates.some((additionalState) =>
+        additionalState.closingOrClosed)
+    ) {
+      socket.destroy();
+    }
+  });
   return {
-    listen: (port, host) => listen(server, state, port, host),
+    listen: (port, host) => listen(server, state, port, host, beforeListen),
     close: () => close(
       server,
       state,

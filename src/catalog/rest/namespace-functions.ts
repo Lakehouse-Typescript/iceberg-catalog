@@ -13,7 +13,11 @@ import {
   noSuchResource,
 } from './route-utils.js';
 import { assertSafeIdentifier } from '../locations.js';
-import { isTableIdentifier, paginated } from './pagination.js';
+import {
+  catalogPageContext,
+  isTableIdentifier,
+  paginated,
+} from './pagination.js';
 
 export async function namespaceFunctionsRoute(
   context: NamespaceRouteContext,
@@ -52,7 +56,7 @@ async function listNamespaceFunctions(
   namespace: Namespace,
   functions: NonNullable<ReturnType<typeof catalogFunctions>>,
 ): Promise<void> {
-  const { pageSnapshots, url, signal, authorize, response } = context;
+  const { options, pageSnapshots, url, signal, authorize, response } = context;
   await authorize('read', { kind: 'namespace', namespace });
   const listFunctionsPage = functions.listFunctionsPage?.bind(functions);
   const page = await paginated(
@@ -66,7 +70,10 @@ async function listNamespaceFunctions(
         noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
       }
     },
-    `functions:${JSON.stringify(namespace)}`,
+    catalogPageContext(
+      options.catalog,
+      `functions:${JSON.stringify(namespace)}`,
+    ),
     isTableIdentifier,
     identifierKey,
     {
@@ -89,6 +96,7 @@ async function listNamespaceFunctions(
           }
         }
       : undefined,
+    context.options.limits?.rest,
   );
   signal.throwIfAborted();
   sendJson(response, 200, {

@@ -13,78 +13,21 @@ import type {
   ViewRequirement,
   ViewUpdate,
 } from 'iceberg-typescript/rest';
+import { sameViewVersion } from './view-version.js';
 import { stringMap } from '../../shared/http-utils.js';
+import { isUnknownArray } from '../../shared/value-utils.js';
 import {
-  isRecord,
-  isStringArray,
-  isUnknownArray,
-} from '../../shared/value-utils.js';
+  integer,
+  invalid,
+  longValue,
+  record,
+  stringArray,
+  text,
+} from './view-commit-values.js';
 
 interface ViewCommitState {
   lastAddedSchema?: number;
   lastAddedVersion?: number;
-}
-
-function invalid(message: string): never {
-  throw new IcebergError('INVALID_ARGUMENT', message);
-}
-
-function record(value: unknown, label: string): Record<string, unknown> {
-  if (!isRecord(value)) {
-    return invalid(`${label} must be an object`);
-  }
-  return value;
-}
-
-function text(value: unknown, label: string): string {
-  if (typeof value !== 'string' || !value.trim()) {
-    return invalid(`${label} must be a non-empty string`);
-  }
-  return value;
-}
-
-function integer(
-  value: unknown,
-  label: string,
-  allowLastAdded = false,
-): number {
-  if (
-    typeof value !== 'number' || !Number.isSafeInteger(value) ||
-    (allowLastAdded && value === -1)
-  ) {
-    if (allowLastAdded && value === -1) {
-      return -1;
-    }
-    return invalid(`${label} must be an integer`);
-  }
-  if (value < 0 || value > 2_147_483_647) {
-    return invalid(`${label} is out of range`);
-  }
-  return value;
-}
-
-function longValue(value: unknown, label: string): bigint {
-  if (typeof value === 'bigint') {
-    return value;
-  }
-  if (typeof value === 'number' && Number.isSafeInteger(value)) {
-    return BigInt(value);
-  }
-  if (typeof value === 'string' && /^-?\d+$/u.test(value)) {
-    try {
-      return BigInt(value);
-    } catch {
-      return invalid(`${label} must be an integer`);
-    }
-  }
-  return invalid(`${label} must be an integer`);
-}
-
-function stringArray(value: unknown, label: string): string[] {
-  if (!isStringArray(value) || value.some((part) => !part.trim())) {
-    return invalid(`${label} must be an array of non-empty strings`);
-  }
-  return [...value];
 }
 
 function schema(value: unknown): Schema {
@@ -274,10 +217,7 @@ export function viewUpdates(value: unknown): ViewUpdate[] {
           ),
         };
       default:
-        throw new IcebergError(
-          'UNSUPPORTED_FEATURE',
-          `Unsupported view update ${String(update.action)}`,
-        );
+        return invalid(`Unsupported view update ${String(update.action)}`);
     }
   });
 }
@@ -384,6 +324,18 @@ function addSchema(
   state: ViewCommitState,
 ): boolean {
   const schema = structuredClone(schemaValue);
+  const normalizedSchema = stringifyIcebergJson({
+    ...schema,
+    'schema-id': 0,
+  });
+  const existing = metadata.schemas.find((candidate) =>
+    stringifyIcebergJson({ ...candidate, 'schema-id': 0 }) ===
+      normalizedSchema
+  );
+  if (existing) {
+    state.lastAddedSchema = existing['schema-id'];
+    return false;
+  }
   const nextSchemaId = metadata.schemas.reduce(
     (max, item) => Math.max(max, item['schema-id']),
     -1,
@@ -408,11 +360,20 @@ function addVersion(
     conflict('Cannot set the last added schema: no schema was added');
   }
   version['schema-id'] = schemaId;
-  if (metadata.versions.some((item) => item['version-id'] === versionId)) {
-    conflict(`View version ID already exists: ${versionId}`);
-  }
   if (!metadata.schemas.some((item) => item['schema-id'] === schemaId)) {
     conflict(`View schema ID does not exist: ${schemaId}`);
+  }
+  const existingId = metadata.versions.find(
+    (item) => item['version-id'] === versionId,
+  );
+  if (existingId && !sameViewVersion(existingId, version)) {
+    conflict(`View version ID already exists: ${versionId}`);
+  }
+  const equivalent = existingId ?? metadata.versions.find((item) =>
+    item['schema-id'] === schemaId && sameViewVersion(item, version));
+  if (equivalent) {
+    state.lastAddedVersion = equivalent['version-id'];
+    return false;
   }
   metadata.versions.push(version);
   state.lastAddedVersion = versionId;

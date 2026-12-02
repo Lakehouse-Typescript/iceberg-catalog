@@ -2,9 +2,9 @@ import { HttpError } from '../../shared/http-utils.js';
 import {
   isRecord,
   isUnknownArray,
-  unknownEntries,
 } from '../../shared/value-utils.js';
 import {
+  maximumSqlDecimalPrecision,
   hasExactKeys,
   maximumSqlDecimalScale,
 } from './codec-common.js';
@@ -17,12 +17,47 @@ import {
   type SqlRow,
   type SqlValue,
 } from 'iceberg-sql';
+import { sqlRecordValue } from './codec-records.js';
 
 const maximumSqlValueDepth = 64;
 
+function decimalDigits(value: string | bigint): number {
+  const digits = String(value).replace(/^[+-]/u, '').replace(/^0+/u, '');
+  return digits.length || 1;
+}
+
+function assertBoundedDecimalText(value: string): void {
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/iu.exec(value);
+  if (!match || !(match[2] || match[3])) {
+    return;
+  }
+  const fraction = match[3] ?? '';
+  const exponent = Number(match[4] ?? 0);
+  const scale = fraction.length - exponent;
+  const significantDigits = `${match[2]}${fraction}`
+    .replace(/^0+/u, '').length;
+  const precision = significantDigits === 0
+    ? 1
+    : significantDigits + Math.max(0, -scale);
+  if (
+    !Number.isSafeInteger(scale) || scale > maximumSqlDecimalScale ||
+    precision > maximumSqlDecimalPrecision
+  ) {
+    throw new HttpError(400, 'Invalid decimal SQL parameter');
+  }
+}
+
 function checkedDecimal(value: string | bigint, scale?: number) {
+  if (typeof value === 'string') {
+    assertBoundedDecimalText(value);
+  } else if (decimalDigits(value) > maximumSqlDecimalPrecision) {
+    throw new HttpError(400, 'Invalid decimal SQL parameter');
+  }
   const decoded = scale === undefined ? decimal(value) : decimal(value, scale);
-  if (decoded.scale > maximumSqlDecimalScale) {
+  if (
+    decoded.scale > maximumSqlDecimalScale ||
+    decimalDigits(decoded.coefficient) > maximumSqlDecimalPrecision
+  ) {
     throw new HttpError(400, 'Invalid decimal SQL parameter');
   }
   return decoded;
@@ -48,6 +83,17 @@ interface DecodedValue {
 }
 
 const noDecodedValue: DecodedValue = { matched: false };
+const supportedSqlParameterTags = new Set([
+  'bigint',
+  'binary',
+  'date',
+  'decimal',
+  'double',
+  'map',
+  'record',
+  'time',
+  'timestamp',
+]);
 
 function decodeBigintTag(tag: Record<string, unknown>): DecodedValue {
   if (tag.$type !== 'bigint') {
@@ -66,25 +112,34 @@ function decodeBigintTag(tag: Record<string, unknown>): DecodedValue {
 }
 
 function decodeBinaryTag(tag: Record<string, unknown>): DecodedValue {
-  if (tag.$type !== 'binary' || typeof tag.base64 !== 'string' ||
-    !hasExactKeys(tag, ['$type', 'base64'])) {
+  if (tag.$type !== 'binary') {
     return noDecodedValue;
+  }
+  if (typeof tag.base64 !== 'string' ||
+    !hasExactKeys(tag, ['$type', 'base64'])) {
+    throw new HttpError(400, 'Invalid binary SQL parameter');
   }
   return { matched: true, value: binary(decodeBase64(tag.base64)) };
 }
 
 function decodeDateTag(tag: Record<string, unknown>): DecodedValue {
-  if (tag.$type !== 'date' || typeof tag.value !== 'string' ||
-    !hasExactKeys(tag, ['$type', 'value'])) {
+  if (tag.$type !== 'date') {
     return noDecodedValue;
+  }
+  if (typeof tag.value !== 'string' ||
+    !hasExactKeys(tag, ['$type', 'value'])) {
+    throw new HttpError(400, 'Invalid date SQL parameter');
   }
   return { matched: true, value: date(tag.value) };
 }
 
 function decodeDecimalTag(tag: Record<string, unknown>): DecodedValue {
-  if (tag.$type !== 'decimal' || typeof tag.value !== 'string' ||
-    !hasExactKeys(tag, ['$type', 'value'])) {
+  if (tag.$type !== 'decimal') {
     return noDecodedValue;
+  }
+  if (typeof tag.value !== 'string' ||
+    !hasExactKeys(tag, ['$type', 'value'])) {
+    throw new HttpError(400, 'Invalid decimal SQL parameter');
   }
   try {
     return { matched: true, value: checkedDecimal(tag.value) };
@@ -110,10 +165,13 @@ function decodeTimeTag(tag: Record<string, unknown>): DecodedValue {
 }
 
 function decodeTimestampTag(tag: Record<string, unknown>): DecodedValue {
-  if (tag.$type !== 'timestamp' || typeof tag.value !== 'string' ||
+  if (tag.$type !== 'timestamp') {
+    return noDecodedValue;
+  }
+  if (typeof tag.value !== 'string' ||
     !hasExactKeys(tag, ['$type', 'value', 'withTimeZone']) ||
     typeof tag.withTimeZone !== 'boolean') {
-    return noDecodedValue;
+    throw new HttpError(400, 'Invalid timestamp SQL parameter');
   }
   return {
     matched: true,
@@ -122,9 +180,12 @@ function decodeTimestampTag(tag: Record<string, unknown>): DecodedValue {
 }
 
 function decodeDoubleTag(tag: Record<string, unknown>): DecodedValue {
-  if (tag.$type !== 'double' || typeof tag.value !== 'string' ||
-    !hasExactKeys(tag, ['$type', 'value'])) {
+  if (tag.$type !== 'double') {
     return noDecodedValue;
+  }
+  if (typeof tag.value !== 'string' ||
+    !hasExactKeys(tag, ['$type', 'value'])) {
+    throw new HttpError(400, 'Invalid double SQL parameter');
   }
   switch (tag.value) {
     case 'NaN':
@@ -162,11 +223,12 @@ function decodeMapTag(
   tag: Record<string, unknown>,
   depth: number,
 ): DecodedValue {
-  if (
-    tag.$type !== 'map' || !isUnknownArray(tag.entries) ||
-    !hasExactKeys(tag, ['$type', 'entries'])
-  ) {
+  if (tag.$type !== 'map') {
     return noDecodedValue;
+  }
+  if (!isUnknownArray(tag.entries) ||
+    !hasExactKeys(tag, ['$type', 'entries'])) {
+    throw new HttpError(400, 'Invalid map SQL parameter');
   }
   const entries: [unknown, unknown][] = [];
   for (const pair of tag.entries) {
@@ -181,12 +243,48 @@ function decodeMapTag(
   return { matched: true, value: new Map(entries) };
 }
 
+function decodeRecordTag(
+  tag: Record<string, unknown>,
+  depth: number,
+): DecodedValue {
+  if (tag.$type !== 'record') {
+    return noDecodedValue;
+  }
+  if (!isUnknownArray(tag.entries) ||
+    !hasExactKeys(tag, ['$type', 'entries'])) {
+    throw new HttpError(400, 'Invalid record SQL parameter');
+  }
+  const entries: [string, unknown][] = [];
+  for (const pair of tag.entries) {
+    if (!isUnknownArray(pair) || pair.length !== 2 ||
+      typeof pair[0] !== 'string') {
+      throw new HttpError(400, 'Invalid record SQL parameter');
+    }
+    entries.push([
+      pair[0],
+      decodeSqlValueAtDepth(pair[1], depth + 1),
+    ]);
+  }
+  return { matched: true, value: Object.fromEntries(entries) };
+}
+
 function decodeTaggedValue(
   tag: Record<string, unknown>,
   depth: number,
 ): DecodedValue {
+  if (
+    Object.hasOwn(tag, '$type') &&
+    (typeof tag.$type !== 'string' ||
+      !supportedSqlParameterTags.has(tag.$type))
+  ) {
+    throw new HttpError(400, 'Unknown SQL parameter type');
+  }
   const scalar = decodeScalarTag(tag);
-  return scalar.matched ? scalar : decodeMapTag(tag, depth);
+  if (scalar.matched) {
+    return scalar;
+  }
+  const map = decodeMapTag(tag, depth);
+  return map.matched ? map : decodeRecordTag(tag, depth);
 }
 
 function decodeSqlValueAtDepth(
@@ -230,137 +328,6 @@ function sqlMapValue(map: Map<unknown, unknown>, depth: number): SqlValue {
   return { kind: 'map', entries };
 }
 
-function sqlMapEntries(encodedEntries: unknown[], depth: number): SqlValue {
-  const entries: [SqlValue, SqlValue][] = [];
-  for (const pair of encodedEntries) {
-    if (!isUnknownArray(pair) || pair.length !== 2) {
-      throw new HttpError(400, 'Invalid map SQL parameter');
-    }
-    entries.push([
-      toSqlValue(pair[0], depth + 1),
-      toSqlValue(pair[1], depth + 1),
-    ]);
-  }
-  return { kind: 'map', entries };
-}
-
-function sqlRecordDecimal(record: Record<string, unknown>): SqlValue {
-  if (!(typeof record.coefficient === 'bigint' ||
-      (typeof record.coefficient === 'string' &&
-        /^-?\d+$/u.test(record.coefficient))) ||
-    typeof record.scale !== 'number' ||
-    !Number.isSafeInteger(record.scale) || record.scale < 0 ||
-    record.scale > maximumSqlDecimalScale) {
-    throw new HttpError(400, 'Invalid decimal SQL parameter');
-  }
-  try {
-    return checkedDecimal(BigInt(record.coefficient), record.scale);
-  } catch {
-    throw new HttpError(400, 'Invalid decimal SQL parameter');
-  }
-}
-
-function sqlRecordVariant(
-  record: Record<string, unknown>,
-  depth: number,
-): SqlValue | undefined {
-  switch (record.kind) {
-    case 'date': {
-      if (typeof record.day !== 'number') {
-        return;
-      }
-      if (!Number.isSafeInteger(record.day) ||
-        Math.abs(record.day) > 100_000_000) {
-        throw new HttpError(400, 'Invalid date SQL parameter');
-      }
-      return { kind: 'date', day: record.day };
-    }
-    case 'decimal':
-      return sqlRecordDecimal(record);
-    case 'time':
-      if (
-        typeof record.microseconds === 'bigint' ||
-        (typeof record.microseconds === 'string' &&
-          /^-?\d+$/u.test(record.microseconds))
-      ) {
-        try {
-          return time(BigInt(record.microseconds));
-        } catch {
-          throw new HttpError(400, 'Invalid time SQL parameter');
-        }
-      }
-      return;
-    case 'binary':
-      return record.bytes instanceof Uint8Array
-        ? { kind: 'binary', bytes: record.bytes }
-        : undefined;
-    case 'variant':
-      if (record.metadata instanceof Uint8Array &&
-        record.value instanceof Uint8Array) {
-        return {
-          kind: 'variant',
-          metadata: record.metadata,
-          value: record.value,
-        };
-      }
-      return;
-    case 'timestamp':
-      if (typeof record.epochNanoseconds === 'bigint' &&
-        typeof record.withTimeZone === 'boolean') {
-        return {
-          kind: 'timestamp',
-          epochNanoseconds: record.epochNanoseconds,
-          withTimeZone: record.withTimeZone,
-        };
-      }
-      return;
-    case 'struct':
-      if (isRecord(record.fields)) {
-        return {
-          kind: 'struct',
-          fields: Object.fromEntries(unknownEntries(record.fields).map(
-            ([fieldName, fieldValue]) => [
-              fieldName,
-              toSqlValue(fieldValue, depth + 1),
-            ],
-          )),
-        };
-      }
-      return;
-    case 'list':
-      return isUnknownArray(record.elements)
-        ? {
-          kind: 'list',
-          elements: record.elements.map((item) =>
-            toSqlValue(item, depth + 1)),
-        }
-        : undefined;
-    case 'map':
-      return isUnknownArray(record.entries)
-        ? sqlMapEntries(record.entries, depth)
-        : undefined;
-  }
-}
-
-function sqlRecordValue(
-  record: Record<string, unknown>,
-  depth: number,
-): SqlValue {
-  const variant = sqlRecordVariant(record, depth);
-  if (variant !== undefined) {
-    return variant;
-  }
-  return {
-    kind: 'struct',
-    fields: Object.fromEntries(unknownEntries(record).map(
-      ([fieldName, fieldValue]) => [
-        fieldName,
-        toSqlValue(fieldValue, depth + 1),
-      ],
-    )),
-  };
-}
-
 function toSqlValue(candidate: unknown, depth = 0): SqlValue {
   if (depth > maximumSqlValueDepth) {
     throw new HttpError(
@@ -385,7 +352,7 @@ function toSqlValue(candidate: unknown, depth = 0): SqlValue {
   if (!isRecord(candidate)) {
     throw new HttpError(400, 'Unsupported SQL parameter value');
   }
-  return sqlRecordValue(candidate, depth);
+    return sqlRecordValue(candidate, depth, toSqlValue, checkedDecimal);
 }
 
 export function decodeSqlParameters(

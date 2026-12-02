@@ -1,11 +1,11 @@
 import {
-  withCatalogLocationLock,
+  withCatalogLocationLockRequests,
 } from '../security.js';
 import {
-  isLocationWithin,
+  assertTableLocationWithinNamespace,
   loadNamespaceLocation,
   assertSafeIdentifier,
-  tableLocationLockKey,
+  tableLocationLockRequests,
 } from '../locations.js';
 import { compareKeyParts } from '../../shared/key-order.js';
 import { HttpError, readJson } from '../../shared/http-utils.js';
@@ -14,7 +14,9 @@ import type { NamespaceRouteContext } from './context.js';
 import {
   bodyIdentifier,
   empty,
+  loadTableHandle,
   loadValidatedTable,
+  noSuchResource,
 } from './route-utils.js';
 import { runIdempotentMutation } from './idempotency.js';
 
@@ -22,7 +24,7 @@ export async function renameTableRoute(
   context: NamespaceRouteContext,
 ): Promise<boolean> {
   const { path, request, maximumBytes, signal, authorize } = context;
-  if (path[0] !== 'tables' || path[1] !== 'rename' ||
+  if (path.length !== 2 || path[0] !== 'tables' || path[1] !== 'rename' ||
     request.method !== 'POST') {
     return false;
   }
@@ -49,39 +51,77 @@ export async function renameTableRoute(
       signal,
       validateTable,
     );
-    if (compareKeyParts(source.namespace, destination.namespace) !== 0) {
-      const destinationLocation = await loadNamespaceLocation(
+    let destinationNamespaceLocation: string;
+    try {
+      destinationNamespaceLocation = await loadNamespaceLocation(
         options.catalog,
         options.catalog.warehouse,
         destination.namespace,
         signal,
       );
-      if (!await isLocationWithin(
-        destinationLocation,
-        sourceTable.metadata.location,
-        true,
-      )) {
-        throw new HttpError(
-          409,
-          'Table location is outside the destination namespace',
-        );
-      }
+    } catch (error) {
+      noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
     }
-    const lockKey = options.catalog.listTableLocations
-      ? await tableLocationLockKey(
+    const lockRequests = [
+      ...await tableLocationLockRequests(
         options.catalog.warehouse,
         sourceTable.metadata.location,
-      )
-      : undefined;
-    await withCatalogLocationLock(options.catalog, signal, async () => {
-      await loadValidatedTable(
-        options.catalog,
-        source,
-        signal,
-        validateTable,
-      );
-      await options.catalog.renameTable(source, destination, { signal });
-    }, options.catalogLocationLock, lockKey);
+      ),
+      ...await tableLocationLockRequests(
+        options.catalog.warehouse,
+        destinationNamespaceLocation,
+        'shared',
+      ),
+    ];
+    await withCatalogLocationLockRequests(
+      options.catalog,
+      signal,
+      async () => {
+        const currentTable = await loadTableHandle(
+          options.catalog,
+          source,
+          signal,
+        );
+        if (
+          currentTable.metadata['table-uuid'] !==
+            sourceTable.metadata['table-uuid'] ||
+          currentTable.metadata.location !== sourceTable.metadata.location
+        ) {
+          throw new HttpError(
+            409,
+            'Table changed before rename',
+            'CommitFailedException',
+          );
+        }
+        let currentDestinationLocation: string;
+        try {
+          currentDestinationLocation = await loadNamespaceLocation(
+            options.catalog,
+            options.catalog.warehouse,
+            destination.namespace,
+            signal,
+          );
+        } catch (error) {
+          noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
+        }
+        if (currentDestinationLocation !== destinationNamespaceLocation) {
+          throw new HttpError(
+            409,
+            'Destination namespace location changed before rename',
+            'CommitFailedException',
+          );
+        }
+        await assertTableLocationWithinNamespace(
+          options.catalog.warehouse,
+          currentDestinationLocation,
+          currentTable.metadata.location,
+        );
+        await options.catalog.renameTable(source, destination, { signal });
+      },
+      options.catalogLocationLock,
+      options.catalogLocationLockSet,
+      lockRequests,
+    );
     empty(response);
   });
   return true;

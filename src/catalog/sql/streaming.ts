@@ -1,6 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import type { SqlRow, SqlSession } from 'iceberg-sql';
 import { encodeSqlValue } from './codec.js';
+import { HttpError } from '../../shared/http-utils.js';
 
 type TrackWork = <T>(work: Promise<T>) => Promise<T>;
 type SqlStreamResult = Awaited<ReturnType<SqlSession['stream']>>;
@@ -65,6 +66,9 @@ function destroyAbortedResponse(
   signal: AbortSignal,
 ): void {
   if (signal.aborted && !response.destroyed && !response.writableEnded) {
+    if (signal.reason instanceof HttpError && signal.reason.status === 504) {
+      throw signal.reason;
+    }
     response.destroy(
       signal.reason instanceof Error ? signal.reason : undefined,
     );

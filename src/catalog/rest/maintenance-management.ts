@@ -22,6 +22,7 @@ const defaultMaintenancePolicyPageSize = 100;
 interface MaintenanceManagementContext {
   request: IncomingMessage;
   response: ServerResponse;
+  url: URL;
   options: IcebergServerOptions;
   authorize: ResourceAuthorizer;
   signal: AbortSignal;
@@ -30,7 +31,7 @@ interface MaintenanceManagementContext {
 export async function maintenanceManagementRoute(
   context: MaintenanceManagementContext,
 ): Promise<boolean> {
-  const url = new URL(context.request.url ?? '/', 'http://catalog.local');
+  const url = context.url;
   const path = url.pathname.split('/').filter(Boolean).map(decodeSegment);
   if (
     path[0] !== 'management' || path[1] !== 'v1' ||
@@ -114,7 +115,8 @@ async function putMaintenancePolicy(
   await context.authorize('write', { kind: 'catalog' });
   const body = await readJson(
     context.request,
-    context.options.maxRequestBytes ?? 4 * 1024 * 1024,
+    context.options.limits?.http?.maxRequestBodyBytes ??
+      4 * 1024 * 1024,
     false,
     context.signal,
   );
@@ -144,7 +146,8 @@ async function deleteMaintenancePolicy(
   await context.authorize('write', { kind: 'catalog' });
   const body = await readJson(
     context.request,
-    context.options.maxRequestBytes ?? 4 * 1024 * 1024,
+    context.options.limits?.http?.maxRequestBodyBytes ??
+      4 * 1024 * 1024,
     false,
     context.signal,
   );
@@ -175,7 +178,8 @@ async function resolveMaintenancePolicies(
   await context.authorize('read', { kind: 'catalog' });
   const body = await readJson(
     context.request,
-    context.options.maxRequestBytes ?? 4 * 1024 * 1024,
+    context.options.limits?.http?.maxRequestBodyBytes ??
+      4 * 1024 * 1024,
     false,
     context.signal,
   );
@@ -211,7 +215,11 @@ function policyType(value: unknown): CatalogMaintenancePolicyType {
   if (
     value === 'system.snapshot-expiry' ||
     value === 'system.orphan-file-removal' ||
-    value === 'system.data-compaction'
+    value === 'system.data-compaction' ||
+    value === 'system.manifest-rewrite' ||
+    value === 'system.position-delete-rewrite' ||
+    value === 'system.equality-delete-conversion' ||
+    value === 'system.dangling-delete-removal'
   ) {
     return value;
   }

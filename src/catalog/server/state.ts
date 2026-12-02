@@ -1,4 +1,5 @@
 import type { IcebergCatalogServer } from '../types.js';
+import type { Socket } from 'node:net';
 import { HttpError } from '../../shared/http-utils.js';
 import {
   adjustCatalogSqlActiveRequests,
@@ -9,16 +10,26 @@ import {
 export type ServerAddress = Awaited<ReturnType<IcebergCatalogServer['listen']>>;
 
 interface SqlAdmissionWaiter {
+  state: ServerRuntimeState;
+  maximumActive: number;
   signal: AbortSignal;
   onAbort: () => void;
   resolve: () => void;
   reject: (reason: unknown) => void;
 }
 
+export interface SqlAdmissionCoordinator {
+  readonly maximumActive: number;
+  readonly queue: SqlAdmissionWaiter[];
+  activeSqlRequests: number;
+}
+
 export interface ServerRuntimeState {
+  readonly sockets: Set<Socket>;
   readonly activeRequests: Set<AbortController>;
   readonly sqlWorkWaiters: Set<() => void>;
   readonly sqlAdmissionQueue: SqlAdmissionWaiter[];
+  readonly sqlAdmission: SqlAdmissionCoordinator;
   readonly activeHandlers: Set<Promise<void>>;
   activeSqlRequests: number;
   requestCount: number;
@@ -31,11 +42,25 @@ export interface ServerRuntimeState {
   listenPromise: Promise<ServerAddress> | undefined;
 }
 
-export function createServerRuntimeState(): ServerRuntimeState {
+export function createSqlAdmissionCoordinator(
+  maximumActive = Number.POSITIVE_INFINITY,
+): SqlAdmissionCoordinator {
   return {
+    maximumActive,
+    queue: [],
+    activeSqlRequests: 0,
+  };
+}
+
+export function createServerRuntimeState(
+  sqlAdmission = createSqlAdmissionCoordinator(),
+): ServerRuntimeState {
+  return {
+    sockets: new Set(),
     activeRequests: new Set(),
     sqlWorkWaiters: new Set(),
     sqlAdmissionQueue: [],
+    sqlAdmission,
     activeHandlers: new Set(),
     activeSqlRequests: 0,
     requestCount: 0,
@@ -47,6 +72,43 @@ export function createServerRuntimeState(): ServerRuntimeState {
     closePromise: undefined,
     listenPromise: undefined,
   };
+}
+
+function grantSqlAdmissions(admission: SqlAdmissionCoordinator): void {
+  while (admission.activeSqlRequests < admission.maximumActive) {
+    const index = admission.queue.findIndex((waiter) =>
+      waiter.state.activeSqlRequests < waiter.maximumActive
+    );
+    if (index < 0) {
+      return;
+    }
+    const [waiter] = admission.queue.splice(index, 1);
+    if (!waiter) {
+      return;
+    }
+    const { state } = waiter;
+    const localIndex = state.sqlAdmissionQueue.indexOf(waiter);
+    if (localIndex >= 0) {
+      state.sqlAdmissionQueue.splice(localIndex, 1);
+    }
+    adjustCatalogSqlQueuedRequests(-1);
+    waiter.signal.removeEventListener('abort', waiter.onAbort);
+    if (state.closingOrClosed || waiter.signal.aborted) {
+      waiter.reject(state.closingOrClosed
+        ? new HttpError(
+          503,
+          'Catalog server is shutting down',
+          'ServiceUnavailableException',
+        )
+        : waiter.signal.reason ??
+          new DOMException('Aborted', 'AbortError'));
+      continue;
+    }
+    state.activeSqlRequests++;
+    admission.activeSqlRequests++;
+    adjustCatalogSqlActiveRequests(1);
+    waiter.resolve();
+  }
 }
 
 export function waitForSqlWork(state: ServerRuntimeState): Promise<void> {
@@ -72,9 +134,12 @@ export function acquireSqlRequest(
   }
   if (
     state.activeSqlRequests < maximumActive &&
-    state.sqlAdmissionQueue.length === 0
+    state.sqlAdmission.activeSqlRequests <
+      state.sqlAdmission.maximumActive &&
+    state.sqlAdmission.queue.length === 0
   ) {
     state.activeSqlRequests++;
+    state.sqlAdmission.activeSqlRequests++;
     adjustCatalogSqlActiveRequests(1);
     return Promise.resolve(true);
   }
@@ -84,6 +149,8 @@ export function acquireSqlRequest(
   }
   return new Promise<boolean>((resolve, reject) => {
     const waiter: SqlAdmissionWaiter = {
+      state,
+      maximumActive,
       signal,
       onAbort: () => {},
       resolve: () => resolve(true),
@@ -93,49 +160,33 @@ export function acquireSqlRequest(
       const index = state.sqlAdmissionQueue.indexOf(waiter);
       if (index >= 0) {
         state.sqlAdmissionQueue.splice(index, 1);
+        const sharedIndex = state.sqlAdmission.queue.indexOf(waiter);
+        if (sharedIndex >= 0) {
+          state.sqlAdmission.queue.splice(sharedIndex, 1);
+        }
         adjustCatalogSqlQueuedRequests(-1);
       }
       signal.removeEventListener('abort', waiter.onAbort);
       reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      grantSqlAdmissions(state.sqlAdmission);
     };
     state.sqlAdmissionQueue.push(waiter);
+    state.sqlAdmission.queue.push(waiter);
     adjustCatalogSqlQueuedRequests(1);
     signal.addEventListener('abort', waiter.onAbort, { once: true });
     if (signal.aborted) {
       waiter.onAbort();
+    } else {
+      grantSqlAdmissions(state.sqlAdmission);
     }
   });
 }
 
 export function releaseSqlRequest(state: ServerRuntimeState): void {
   state.activeSqlRequests -= 1;
+  state.sqlAdmission.activeSqlRequests -= 1;
   adjustCatalogSqlActiveRequests(-1);
-  while (state.sqlAdmissionQueue.length) {
-    const waiter = state.sqlAdmissionQueue.shift();
-    if (!waiter) {
-      break;
-    }
-    adjustCatalogSqlQueuedRequests(-1);
-    waiter.signal.removeEventListener('abort', waiter.onAbort);
-    if (state.closingOrClosed) {
-      waiter.reject(new HttpError(
-        503,
-        'Catalog server is shutting down',
-        'ServiceUnavailableException',
-      ));
-      continue;
-    }
-    if (waiter.signal.aborted) {
-      waiter.reject(
-        waiter.signal.reason ?? new DOMException('Aborted', 'AbortError'),
-      );
-      continue;
-    }
-    state.activeSqlRequests++;
-    adjustCatalogSqlActiveRequests(1);
-    waiter.resolve();
-    return;
-  }
+  grantSqlAdmissions(state.sqlAdmission);
   if (state.activeSqlRequests === 0) {
     for (const resolve of state.sqlWorkWaiters) {
       resolve();

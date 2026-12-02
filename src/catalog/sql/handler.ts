@@ -3,12 +3,13 @@ import {
   icebergLocalCatalog,
   SqlSession,
 } from 'iceberg-sql';
-import type { IcebergLocalCatalog } from 'iceberg-sql';
+import type { IcebergLocalCatalog, SqlLimits } from 'iceberg-sql';
+import type { Namespace } from 'iceberg-typescript/sql';
 import type {
   CatalogLocationLock,
+  CatalogLocationLockSet,
   IcebergCatalogBackend,
   ResourceAuthorizer,
-  SqlServiceOptions,
 } from '../types.js';
 import type { TableMetadataValidator } from '../../metadata/guard.js';
 import { assertSafeNamespace } from '../locations.js';
@@ -42,6 +43,7 @@ import {
   writeSqlStream,
 } from './streaming.js';
 import { awaitWithSignal } from '../../shared/async-utils.js';
+import { parseSqlPropertyUpdate } from './property-update.js';
 
 const defaultLimits = {
   maxResultRows: 10_000,
@@ -50,15 +52,25 @@ const defaultLimits = {
   maxSqlTokens: 1_024,
   maxWorkingMemoryBytes: 64 * 1024 * 1024,
 };
+const sqlErrorFrameWriteTimeoutMs = 1_000;
+
+interface SqlRequestSettings {
+  writeEnabled?: boolean;
+  defaultNamespace?: Namespace;
+  limits?: SqlLimits;
+  maxRequestBytes?: number;
+  timeoutMs?: number;
+}
 
 export interface SqlRequestContext {
   catalog: IcebergLocalCatalog;
-  settings: SqlServiceOptions;
+  settings: SqlRequestSettings;
   signal: AbortSignal;
   authorize: ResourceAuthorizer;
   backend: IcebergCatalogBackend;
   validateTable: TableMetadataValidator;
   catalogLocationLock?: CatalogLocationLock | undefined;
+  catalogLocationLockSet?: CatalogLocationLockSet | undefined;
   trackWork?: (<T>(work: Promise<T>) => Promise<T>) | undefined;
   onError: (error: unknown) => void;
 }
@@ -68,154 +80,6 @@ interface ParsedSqlStatement {
   readonly mode: 'query' | 'execute';
   readonly parameters: import('iceberg-sql').SqlRow;
   readonly namespace: string[];
-}
-
-interface ParsedPropertyValue {
-  value: string;
-  end: number;
-}
-
-interface SqlPropertyUpdate {
-  identifier: { namespace: string[]; name: string };
-  properties: Record<string, string>;
-}
-
-const guardedWritePathProperties = new Set([
-  'write.metadata.path',
-  'write.data.path',
-  'write.object-storage.path',
-  'write.folder-storage.path',
-]);
-
-function skipSqlWhitespace(source: string, start: number): number {
-  let index = start;
-  while (/\s/u.test(source[index] ?? '')) {
-    index += 1;
-  }
-  return index;
-}
-
-function readSqlValue(
-  source: string,
-  start: number,
-  allowBare: boolean,
-  allowDots = false,
-): ParsedPropertyValue | undefined {
-  const quote = source[start];
-  if (quote === "'" || quote === '"' || quote === '`') {
-    let value = '';
-    for (let index = start + 1; index < source.length; index += 1) {
-      const character = source[index];
-      if (character === quote) {
-        if (source[index + 1] === quote) {
-          value += quote;
-          index += 1;
-          continue;
-        }
-        return { value, end: index + 1 };
-      }
-      value += character;
-    }
-    return;
-  }
-  if (!allowBare) {
-    return;
-  }
-  const bare = (allowDots
-    ? /^[A-Za-z_][A-Za-z0-9_$.-]*/u
-    : /^[A-Za-z_][A-Za-z0-9_$-]*/u).exec(source.slice(start));
-  return bare?.[0]
-    ? { value: bare[0], end: start + bare[0].length }
-    : undefined;
-}
-
-function parseSqlPropertyPairs(
-  source: string,
-): Record<string, string> | undefined {
-  const properties: Record<string, string> = {};
-  let index = 0;
-  while (index < source.length) {
-    index = skipSqlWhitespace(source, index);
-    const key = readSqlValue(source, index, true, true);
-    if (!key) {
-      return;
-    }
-    index = skipSqlWhitespace(source, key.end);
-    if (source[index] !== '=') {
-      return;
-    }
-    index = skipSqlWhitespace(source, index + 1);
-    const value = readSqlValue(source, index, false);
-    if (!value) {
-      return;
-    }
-    properties[key.value] = value.value;
-    index = skipSqlWhitespace(source, value.end);
-    if (index === source.length) {
-      return properties;
-    }
-    if (source[index] !== ',') {
-      return;
-    }
-    index += 1;
-  }
-  return Object.keys(properties).length ? properties : undefined;
-}
-
-function parseSqlIdentifierPath(source: string): string[] | undefined {
-  const identifiers: string[] = [];
-  let index = 0;
-  while (index < source.length) {
-    index = skipSqlWhitespace(source, index);
-    const identifier = readSqlValue(source, index, true);
-    if (!identifier) {
-      return;
-    }
-    identifiers.push(identifier.value);
-    index = skipSqlWhitespace(source, identifier.end);
-    if (index === source.length) {
-      return identifiers;
-    }
-    if (source[index] !== '.') {
-      return;
-    }
-    index += 1;
-  }
-  return;
-}
-
-function parseSqlPropertyUpdate(
-  sql: string,
-): SqlPropertyUpdate | undefined {
-  const updatePattern = new RegExp(
-    '^\\s*ALTER\\s+TABLE\\s+(.+?)\\s+SET\\s+TBLPROPERTIES\\s*' +
-      '\\(([\\s\\S]*)\\)\\s*;?\\s*$',
-    'iu',
-  );
-  const statement = updatePattern.exec(sql);
-  const tablePath = statement?.[1]
-    ? parseSqlIdentifierPath(statement[1])
-    : undefined;
-  const properties = statement?.[2]
-    ? parseSqlPropertyPairs(statement[2])
-    : undefined;
-  if (!tablePath?.length || !properties || !Object.keys(properties).some(
-    (key) => guardedWritePathProperties.has(key),
-  )) {
-    return;
-  }
-  const hasCatalogPrefix = tablePath.length >= 3 &&
-    tablePath[0]?.toLowerCase() === 'iceberg';
-  const namespace = tablePath.length === 1
-    ? []
-    : tablePath.slice(hasCatalogPrefix ? 1 : 0, -1);
-  return {
-    identifier: {
-      namespace,
-      name: tablePath.at(-1) ?? '',
-    },
-    properties,
-  };
 }
 
 async function validateSqlPropertyUpdate(
@@ -233,6 +97,9 @@ async function validateSqlPropertyUpdate(
   const identifier = propertyUpdate.identifier.namespace.length
     ? propertyUpdate.identifier
     : { ...propertyUpdate.identifier, namespace: [...statement.namespace] };
+  await authorize('write', identifier.namespace.length
+    ? { kind: 'namespace', namespace: identifier.namespace }
+    : { kind: 'catalog' });
   await authorize('write', { kind: 'table', identifier });
   const table = await context.catalog.loadTable(identifier, {
     signal: context.signal,
@@ -258,7 +125,7 @@ async function validateSqlPropertyUpdate(
 
 async function parseSqlStatement(
   request: IncomingMessage,
-  settings: SqlServiceOptions,
+  settings: SqlRequestSettings,
   signal: AbortSignal,
 ): Promise<ParsedSqlStatement> {
   const body = await readJson(
@@ -276,7 +143,14 @@ async function parseSqlStatement(
     throw new HttpError(400, 'mode must be query or execute');
   }
   if (mode === 'execute' && settings.writeEnabled !== true) {
-    throw new HttpError(403, 'SQL writes are disabled');
+    throw new HttpError(
+      403,
+      'SQL writes are disabled',
+      undefined,
+      'ACCESS_DENIED',
+      false,
+      'SQL writes are disabled',
+    );
   }
   const rawParameters = body.parameters ?? [];
   if (!isUnknownArray(rawParameters)) {
@@ -311,6 +185,7 @@ function createSession(
       context.authorize,
       context.validateTable,
       context.catalogLocationLock,
+      context.catalogLocationLockSet,
     )),
     namespace,
   );
@@ -322,15 +197,15 @@ async function runSqlStatement(
   response: ServerResponse,
   session: SqlSession,
   statement: ParsedSqlStatement,
-  settings: SqlServiceOptions,
+  settings: SqlRequestSettings,
   signal: AbortSignal,
   trackWork: <T>(work: Promise<T>) => Promise<T>,
 ): Promise<void> {
   if (statement.mode === 'execute') {
-    const executionResult = await awaitWithSignal(trackWork(session.execute(
+    const executionResult = await trackWork(session.execute(
       statement.sql,
       { parameters: statement.parameters, signal },
-    )), signal);
+    ));
     sendJson(response, 200, encodeSqlValue(executionResult));
     return;
   }
@@ -363,7 +238,7 @@ async function runSqlStatement(
   );
 }
 
-async function reportSqlRequestError(
+export async function reportSqlRequestError(
   error: unknown,
   response: ServerResponse,
   signal: AbortSignal,
@@ -386,15 +261,6 @@ async function reportSqlRequestError(
   if (sqlStatus(requestError) >= 500) {
     onError(requestError);
   }
-  if (timeoutSignal.aborted && response.headersSent &&
-    !response.destroyed && !response.writableEnded) {
-    response.destroy(
-      timeoutSignal.reason instanceof Error
-        ? timeoutSignal.reason
-        : undefined,
-    );
-    return;
-  }
   if (!response.headersSent) {
     sendSqlError(response, requestError);
     return;
@@ -402,10 +268,23 @@ async function reportSqlRequestError(
   if (response.destroyed || response.writableEnded) {
     return;
   }
-  if (signal.aborted) {
+  const contentType = response.getHeader('content-type');
+  const isNdjson = typeof contentType === 'string' &&
+    contentType.split(';', 1)[0]?.trim() === 'application/x-ndjson';
+  const timedOut = sqlStatus(requestError) === 504;
+  if (timedOut && !isNdjson) {
+    response.destroy(
+      requestError instanceof Error ? requestError : undefined,
+    );
+    return;
+  }
+  if (signal.aborted && !timedOut) {
     response.end();
     return;
   }
+  const writeSignal = timedOut
+    ? AbortSignal.timeout(sqlErrorFrameWriteTimeoutMs)
+    : signal;
   const written = await writeSqlLine(response, {
     type: 'error',
     error: {
@@ -413,9 +292,13 @@ async function reportSqlRequestError(
       message: sqlErrorMessage(requestError),
       type: sqlErrorType(requestError),
     },
-  }, signal).catch(() => false);
+  }, writeSignal).catch(() => false);
   if (written && !response.destroyed) {
     response.end();
+  } else if (!response.destroyed && !response.writableEnded) {
+    response.destroy(
+      requestError instanceof Error ? requestError : undefined,
+    );
   }
 }
 
