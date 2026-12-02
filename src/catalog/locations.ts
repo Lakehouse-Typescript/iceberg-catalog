@@ -1,92 +1,34 @@
-import { realpath } from 'node:fs/promises';
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  relative,
-  resolve,
-  sep,
-} from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { IcebergError } from 'iceberg-typescript';
+import {
+  isStorageLocationWithin,
+  localPath,
+  normalizeStorageLocation,
+  realPathOrResolve,
+  remoteLocation,
+  storageLocationsOverlap,
+  storageLocationLookupKeys,
+  type RemoteLocation,
+} from './storage-location.js';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
-import type { IcebergCatalogBackend } from './types.js';
+import type {
+  CatalogLocationLockRequest,
+  IcebergCatalogBackend,
+} from './types.js';
 
 const uriScheme = /^[a-z][a-z\d+.-]*:/iu;
-const fileScheme = /^file:/iu;
 
-interface RemoteLocation {
-  protocol: string;
-  storageProtocol: string;
-  host: string;
-  username: string;
-  password: string;
-  path: string;
-}
-
-function remoteUrl(uri: string): URL | undefined {
-  if (!uriScheme.test(uri) || fileScheme.test(uri)) {
-    return;
-  }
-  try {
-    return new URL(uri);
-  } catch {
-    return;
-  }
-}
-
-function remoteLocation(location: string): RemoteLocation | undefined {
-  if (!uriScheme.test(location) || fileScheme.test(location)) {
-    return;
-  }
-  const azure = /^(abfss?|wasbs?):\/\/([^/]+)(\/.*)?$/iu.exec(location);
-  const generic = /^([a-z][a-z\d+.-]*):\/\/([^/?#]*)(\/[^?#]*)?/iu.exec(
-    location,
-  );
-  const scheme = azure?.[1] ?? generic?.[1];
-  const authority = azure?.[2] ?? generic?.[2];
-  const rawPath = azure?.[3] ?? generic?.[3] ?? '/';
-  if (!scheme || !authority) {
-    return;
-  }
-  try {
-    const parsed = new URL(`${scheme}://${authority}/`);
-    const path = parsed.protocol === 'http:' || parsed.protocol === 'https:'
-      ? new URL(location).pathname
-      : rawPath;
-    let storageProtocol = parsed.protocol;
-    if (/^s3[an]?:$/iu.test(parsed.protocol)) {
-      storageProtocol = 's3:';
-    } else if (/^(?:abfs|abfss|wasb|wasbs):$/iu.test(parsed.protocol)) {
-      storageProtocol = 'abfss:';
-    }
-    return {
-      protocol: parsed.protocol,
-      storageProtocol,
-      host: parsed.host,
-      username: parsed.username,
-      password: parsed.password,
-      path,
-    };
-  } catch {
-    return;
-  }
-}
-
-function remoteOrigin(location: RemoteLocation): string {
-  const credentials = location.username
-    ? `${location.username}${location.password ?
-      `:${location.password}` : ''}@`
-    : '';
-  return `${location.protocol}//${credentials}${location.host}`;
+function remoteUrl(uri: string): RemoteLocation | undefined {
+  return remoteLocation(uri);
 }
 
 function canonicalRemoteOrigin(location: RemoteLocation): string {
-  const credentials = location.username
-    ? `${location.username}${location.password ?
-      `:${location.password}` : ''}@`
-    : '';
-  return `${location.storageProtocol}//${credentials}${location.host}`;
+  return location.canonicalOrigin;
+}
+
+function remoteOrigin(location: RemoteLocation): string {
+  return location.origin;
 }
 
 function remoteUrlPair(
@@ -100,17 +42,18 @@ function remoteUrlPair(
   if (!rootUrl && !candidateUrl) {
     return;
   }
-  if (!rootUrl || !candidateUrl ||
-    rootUrl.storageProtocol !== candidateUrl.storageProtocol ||
-    rootUrl.host !== candidateUrl.host ||
-    rootUrl.username !== candidateUrl.username ||
-    rootUrl.password !== candidateUrl.password) {
+  if (!rootUrl || !candidateUrl || rootUrl.storage !== candidateUrl.storage) {
+    return null;
+  }
+  if (
+    rootUrl.hasEncodedParentSegment || candidateUrl.hasEncodedParentSegment
+  ) {
     return null;
   }
   return {
     rootUrl,
-    rootPath: rootUrl.path.replace(/\/+$/u, ''),
-    candidatePath: candidateUrl.path.replace(/\/+$/u, ''),
+    rootPath: rootUrl.containmentPath,
+    candidatePath: candidateUrl.containmentPath,
   };
 }
 
@@ -121,45 +64,12 @@ function remotePathPair(
   return remoteUrlPair(remoteLocation(root), remoteLocation(candidate));
 }
 
-function localPath(location: string): string | undefined {
-  try {
-    if (fileScheme.test(location)) {
-      if (/^file:\/(?!\/)/iu.test(location)) {
-        const path = location.slice('file:'.length);
-        return sep === '\\'
-          ? path.replace(/^\/(?=[a-z]:\/)/iu, '').replaceAll('/', '\\')
-          : path;
-      }
-      return fileURLToPath(new URL(location));
-    }
-  } catch {
-    return;
-  }
-  return isAbsolute(location) ? resolve(location) : undefined;
-}
-
-async function realPathOrResolve(path: string): Promise<string> {
-  let candidate = resolve(path);
-  const missing: string[] = [];
-  while (true) {
-    try {
-      const existing = await realpath(candidate);
-      return resolve(existing, ...missing);
-    } catch (error) {
-      const code = typeof error === 'object' && error !== null &&
-        'code' in error
-        ? error.code
-        : undefined;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-        throw error;
-      }
-      const parent = dirname(candidate);
-      if (parent === candidate) {
-        throw error;
-      }
-      missing.unshift(basename(candidate));
-      candidate = parent;
-    }
+function assertUnambiguousRemotePath(path: string): void {
+  if (path.split('/').some((part) => /%(?:25)*(?:2f|5c)/iu.test(part))) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'Storage location path segments cannot contain encoded separators',
+    );
   }
 }
 
@@ -211,10 +121,9 @@ export function resolveTableLocation(root: string, path: string): string {
   }
   const remote = remoteLocation(root);
   if (remote) {
-    const origin = remoteOrigin(remote);
     return path.startsWith('/')
-      ? `${origin}${path}`
-      : `${origin}${remote.path.replace(/\/+$/u, '')}/${path}`;
+      ? `${remoteOrigin(remote)}${path}`
+      : `${remoteOrigin(remote)}${remote.path.replace(/\/+$/u, '')}/${path}`;
   }
   const local = localPath(root);
   if (!local) {
@@ -229,41 +138,11 @@ export type LocationChecker = (
 ) => Promise<boolean>;
 
 export function createLocationChecker(root: string): LocationChecker {
-  const remoteRoot = remoteLocation(root);
-  if (remoteRoot) {
-    return async (candidate, strict = false) => {
-      const remote = remoteUrlPair(remoteRoot, remoteLocation(candidate));
-      if (!remote) {
-        return false;
-      }
-      if (remote.candidatePath === remote.rootPath) {
-        return !strict;
-      }
-      return remote.candidatePath.startsWith(`${remote.rootPath}/`);
-    };
-  }
-
-  const rootPath = localPath(root);
-  if (!rootPath) {
-    return async () => false;
-  }
-  const realRoot = realPathOrResolve(rootPath);
   return async (candidate, strict = false) => {
-    const candidatePath = localPath(candidate);
-    if (!candidatePath) {
+    if (!await isStorageLocationWithin(root, candidate)) {
       return false;
     }
-    const [resolvedRoot, realCandidate] = await Promise.all([
-      realRoot,
-      realPathOrResolve(candidatePath),
-    ]);
-    const pathFromRoot = relative(resolvedRoot, realCandidate);
-    if (!pathFromRoot) {
-      return !strict;
-    }
-    return pathFromRoot !== '..' &&
-      !pathFromRoot.startsWith(`..${sep}`) &&
-      !isAbsolute(pathFromRoot);
+    return !strict || !await isStorageLocationWithin(candidate, root);
   };
 }
 
@@ -276,13 +155,9 @@ export async function isLocationWithin(
 }
 
 export function canonicalStorageLocation(location: string): string {
-  const remote = remoteLocation(location);
-  if (remote) {
-    return `${canonicalRemoteOrigin(remote)}${remote.path}`;
-  }
-  const local = localPath(location);
-  if (local) {
-    return pathToFileURL(resolve(local)).href;
+  const normalized = normalizeStorageLocation(location);
+  if (normalized) {
+    return normalized.canonicalLocation;
   }
   try {
     return new URL(location).href;
@@ -291,12 +166,16 @@ export function canonicalStorageLocation(location: string): string {
   }
 }
 
+export function tableLocationLookupKeys(location: string): string[] {
+  return [...storageLocationLookupKeys(location)];
+}
+
 export function parentStorageLocation(
   location: string,
 ): string | undefined {
   const remote = remoteLocation(location);
   if (remote) {
-    const path = remote.path.replace(/\/+$/u, '');
+    const path = remote.containmentPath;
     const separator = path.lastIndexOf('/');
     const parent = separator <= 0 ? '/' : path.slice(0, separator + 1);
     return `${canonicalRemoteOrigin(remote)}${parent}`;
@@ -346,8 +225,7 @@ export async function locationsOverlap(
   left: string,
   right: string,
 ): Promise<boolean> {
-  return await isLocationWithin(left, right) ||
-    await isLocationWithin(right, left);
+  return await storageLocationsOverlap(left, right);
 }
 
 export async function tableLocationLockKey(
@@ -356,6 +234,9 @@ export async function tableLocationLockKey(
 ): Promise<string | undefined> {
   const remote = remotePathPair(warehouse, location);
   if (remote !== undefined) {
+    if (remote) {
+      assertUnambiguousRemotePath(remote.candidatePath);
+    }
     if (!remote) {
       return;
     }
@@ -386,6 +267,60 @@ export async function tableLocationLockKey(
   }
   const first = relativePath.split(sep)[0];
   return first ? pathToFileURL(resolve(realRoot, first)).href : undefined;
+}
+
+export async function tableLocationLockRequests(
+  warehouse: string,
+  location: string,
+  leafMode: CatalogLocationLockRequest['mode'] = 'exclusive',
+): Promise<CatalogLocationLockRequest[]> {
+  const remote = remotePathPair(warehouse, location);
+  if (remote !== undefined) {
+    if (remote) {
+      assertUnambiguousRemotePath(remote.candidatePath);
+    }
+    if (!remote || !remote.candidatePath.startsWith(`${remote.rootPath}/`)) {
+      return [];
+    }
+    const parts = remote.candidatePath.slice(remote.rootPath.length + 1)
+      .split('/');
+    if (!parts.length || parts.some((part) => !part)) {
+      return [];
+    }
+    const origin = canonicalRemoteOrigin(remote.rootUrl);
+    let current = remote.rootPath;
+    return parts.map((part, index) => {
+      current += `/${part}`;
+      return {
+        key: `${origin}${current}`,
+        mode: index === parts.length - 1 ? leafMode : 'shared',
+      };
+    });
+  }
+
+  const root = localPath(warehouse) ?? resolve(warehouse);
+  const candidate = localPath(location);
+  if (!candidate) {
+    return [];
+  }
+  const [realRoot, realCandidate] = await Promise.all([
+    realPathOrResolve(root),
+    realPathOrResolve(candidate),
+  ]);
+  const relativePath = relative(realRoot, realCandidate);
+  if (!relativePath || relativePath === '..' ||
+    relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+    return [];
+  }
+  const parts = relativePath.split(sep).filter(Boolean);
+  let current = realRoot;
+  return parts.map((part, index) => {
+    current = resolve(current, part);
+    return {
+      key: pathToFileURL(current).href,
+      mode: index === parts.length - 1 ? leafMode : 'shared',
+    };
+  });
 }
 
 export function assertSafeNamespace(

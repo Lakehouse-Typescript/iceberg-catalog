@@ -7,6 +7,7 @@ import {
 } from '../locations.js';
 import {
   assertNoOverlappingTable,
+  cacheCatalogViewStorageLocations,
   withCatalogLocationLock,
 } from '../security.js';
 import type {
@@ -23,7 +24,9 @@ export async function loadViewHandle(
 ) {
   signal.throwIfAborted();
   try {
-    return await catalog.loadView(id);
+    const view = await catalog.loadView(id);
+    cacheCatalogViewStorageLocations(catalog, id, view);
+    return view;
   } catch (error) {
     noSuchResource(error, 'NoSuchViewException', 'View');
   }
@@ -81,6 +84,24 @@ export async function assertViewLocations(
     view.metadataLocation,
     true,
     'View metadata locations must be inside their namespace location',
+  );
+}
+
+export async function assertViewStorageLocations(
+  context: NamespaceRouteContext,
+  view: Awaited<ReturnType<CatalogViewBackend['loadView']>>,
+): Promise<void> {
+  await assertLocationWithin(
+    context.options.catalog.warehouse,
+    view.metadata.location,
+    true,
+    'View locations must be inside the configured warehouse',
+  );
+  await assertLocationWithin(
+    context.options.catalog.warehouse,
+    view.metadataLocation,
+    true,
+    'View metadata locations must be inside the configured warehouse',
   );
 }
 

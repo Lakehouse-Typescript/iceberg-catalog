@@ -1,9 +1,6 @@
-import type { AsyncLocalStorage } from 'node:async_hooks';
 import type {
   LocalTableInstance,
   PostgreSQLCatalog,
-  PostgreSQLClient,
-  PostgreSQLPool,
   SQLiteCatalog,
   TableIdentifier,
 } from 'iceberg-typescript/sql';
@@ -17,7 +14,6 @@ import type {
   SqlOperationOptions,
 } from 'iceberg-sql';
 import type {
-  CatalogLocationLock,
   IcebergCatalogBackend,
 } from './types.js';
 import {
@@ -26,8 +22,6 @@ import {
   scopedPurgeFileIO,
 } from '../metadata/guard.js';
 import { createLocationChecker } from './locations.js';
-import { awaitWithSignal } from '../shared/async-utils.js';
-
 export type LocalCatalog = SQLiteCatalog | PostgreSQLCatalog;
 type LocalDefinition = NonNullable<
   Parameters<NonNullable<IcebergLocalCatalog['createTransaction']>>[3]
@@ -71,110 +65,6 @@ export function scopedPurgeBackend(
         : propertyValue;
     },
   });
-}
-
-function waitForLock(signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, 25);
-    const onAbort = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', onAbort);
-      reject(signal.reason);
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) {
-      onAbort();
-    }
-  });
-}
-
-export interface PostgreSQLLockScope {
-  readonly client: PostgreSQLClient;
-  markDestroy(): void;
-}
-
-export function scopedPostgreSQLPool(
-  pool: PostgreSQLPool,
-  scope: AsyncLocalStorage<PostgreSQLLockScope>,
-): PostgreSQLPool {
-  return {
-    query(text, values) {
-      const lockScope = scope.getStore();
-      return (lockScope?.client ?? pool).query(text, values);
-    },
-    async connect() {
-      const lockScope = scope.getStore();
-      if (!lockScope) {
-        return await pool.connect();
-      }
-      return {
-        query: (text, values) => lockScope.client.query(text, values),
-        release: (destroy = false) => {
-          if (destroy) {
-            lockScope.markDestroy();
-          }
-        },
-      };
-    },
-  };
-}
-
-export function postgreSQLLocationLock(
-  pool: PostgreSQLPool,
-  scope: AsyncLocalStorage<PostgreSQLLockScope>,
-  catalogName: string,
-): CatalogLocationLock {
-  const namespace = 'iceberg-catalog-table-locations';
-  return async (signal, action, lockKey) => {
-    signal.throwIfAborted();
-    const client = await awaitWithSignal(
-      pool.connect(),
-      signal,
-      (lateClient) => lateClient.release(),
-    );
-    let locked = false;
-    let destroy = false;
-    try {
-      while (!locked) {
-        signal.throwIfAborted();
-        try {
-          const lockResult = await client.query(
-            'SELECT pg_try_advisory_lock(hashtext($1), hashtext($2)) AS locked',
-            [namespace, JSON.stringify([catalogName, lockKey ?? 'catalog'])],
-          );
-          locked = lockResult.rows[0]?.locked === true;
-        } catch (error) {
-          destroy = true;
-          throw error;
-        }
-        if (!locked) {
-          await waitForLock(signal);
-        }
-      }
-      return await scope.run({
-        client,
-        markDestroy: () => {
-          destroy = true;
-        },
-      }, action);
-    } finally {
-      if (locked) {
-        try {
-          await client.query(
-            'SELECT pg_advisory_unlock(hashtext($1), hashtext($2))',
-            [namespace, JSON.stringify([catalogName, lockKey ?? 'catalog'])],
-          );
-        } catch {
-          destroy = true;
-        }
-      }
-      client.release(destroy);
-    }
-  };
 }
 
 function writeOptions(

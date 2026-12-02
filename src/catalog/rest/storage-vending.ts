@@ -4,72 +4,87 @@ import {
   parseMetadata,
   stringifyIcebergJson,
 } from 'iceberg-typescript/metadata';
-import type { StorageCredential } from 'iceberg-typescript/rest';
+import {
+  loadTableStorageCredentials,
+  parseStorageDelegationHeader,
+  storageCredentialRefreshEndpoint,
+  tableEtag,
+  tableResponse,
+  withStorageCredentialRefreshEndpoint,
+} from 'iceberg-typescript/server';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { CatalogTableEnrichment } from '../management-types.js';
 import type { NamespaceRouteContext } from './context.js';
 import { HttpError } from '../../shared/http-utils.js';
-import {
-  defaultNamespaceSeparator,
-  tableResponse,
-} from './route-utils.js';
 import { createServerFetchRequest } from './server-rest-bridge.js';
+
+export const internalIdempotencyCredentialHeader =
+  'x-iceberg-internal-idempotency-vended-table';
 
 export function requestedVendedCredentials(
   context: NamespaceRouteContext,
 ): boolean {
-  const rawValue = context.request.headers['x-iceberg-access-delegation'];
-  const values = (Array.isArray(rawValue) ? rawValue.join(',') : rawValue ?? '')
-    .split(',')
-    .map((value) => value.trim().toLowerCase());
-  return values.includes('vended-credentials') && !values.includes('none');
+  const delegation = parseStorageDelegationHeader(
+    context.request.headers['x-iceberg-access-delegation'],
+  );
+  return delegation.vended && !delegation.none;
 }
 
-function refreshEndpoint(
+export interface BuiltTableResponse {
+  readonly body: Record<string, unknown>;
+  readonly etag?: string;
+  readonly hasVendedCredentials: boolean;
+}
+
+export type VendedStorageAccess = 'read-only' | 'read-write';
+
+export function commitStateUnknownError(): HttpError {
+  return new HttpError(
+    500,
+    'Commit state is unknown',
+    'CommitStateUnknownException',
+  );
+}
+
+function idempotentCredentialResponse(
   context: NamespaceRouteContext,
   identifier: TableIdentifier,
-): string {
-  const namespace = identifier.namespace
-    .map(encodeURIComponent)
-    .join(encodeURIComponent(defaultNamespaceSeparator));
-  const parts = [
-    'v1',
-    ...(context.options.prefix ? [context.options.prefix] : []),
-    'namespaces',
-    namespace,
-    'tables',
-    encodeURIComponent(identifier.name),
-    'credentials',
-  ];
-  return '/' + parts.map((part, index) =>
-    index === 3 || index === 5 ? part : encodeURIComponent(part)
-  ).join('/');
+  response: Record<string, unknown>,
+  etag: string | undefined,
+  access: VendedStorageAccess,
+): BuiltTableResponse {
+  context.response.setHeader('Cache-Control', 'no-store');
+  context.response.setHeader(
+    internalIdempotencyCredentialHeader,
+    Buffer.from(JSON.stringify({ identifier, access }))
+      .toString('base64url'),
+  );
+  return {
+    body: response,
+    ...(etag !== undefined && { etag }),
+    hasVendedCredentials: true,
+  };
 }
 
-function credentialRefreshConfig(
-  endpoint: string,
-  credentials: readonly StorageCredential[],
-): Record<string, string> {
-  const config: Record<string, string> = {
-    'client.refresh-credentials-endpoint': endpoint,
-  };
-  if (credentials.some((credential) =>
-    credential.config['s3.session-token'] !== undefined
-  )) {
-    config['s3.client.refresh-credentials-endpoint'] = endpoint;
-  }
-  if (credentials.some((credential) =>
-    credential.config['gcs.oauth2.token'] !== undefined
-  )) {
-    config['gcs.oauth2.refresh-credentials-endpoint'] = endpoint;
-  }
-  if (credentials.some((credential) =>
-    Object.keys(credential.config).some((key) =>
-      key.startsWith('adls.sas-token.')
-    )
-  )) {
-    config['adls.refresh-credentials-endpoint'] = endpoint;
-  }
-  return config;
+function credentialEnrichment(
+  context: NamespaceRouteContext,
+  identifier: TableIdentifier,
+  enrichment: CatalogTableEnrichment,
+  credentials: Parameters<typeof withStorageCredentialRefreshEndpoint>[1],
+  advertiseWithoutCredentials = false,
+): CatalogTableEnrichment {
+  const endpoint = storageCredentialRefreshEndpoint(identifier, {
+    ...(context.options.prefix !== undefined && {
+      prefix: context.options.prefix,
+    }),
+  });
+  return withStorageCredentialRefreshEndpoint(
+    enrichment,
+    credentials,
+    endpoint,
+    {},
+    advertiseWithoutCredentials,
+  );
 }
 
 export async function tableResponseWithStorageCredentials(
@@ -77,41 +92,117 @@ export async function tableResponseWithStorageCredentials(
   identifier: TableIdentifier,
   metadata: DeepReadonly<TableMetadata>,
   metadataLocation?: string,
-): Promise<Record<string, unknown>> {
-  const base = tableResponse(metadata, metadataLocation);
-  const baseConfig = {
-    ...base.config,
-    ...(context.options.signStorageRequest && {
-      's3.remote-signing-enabled': 'true',
-    }),
-  };
-  const response = { ...base, config: baseConfig };
-  const vendor = context.options.loadStorageCredentials;
-  if (!vendor || !requestedVendedCredentials(context)) {
-    return response;
-  }
-  const credentials = await vendor({
+  includeStorageCredentials = true,
+  markForIdempotency = true,
+  access: VendedStorageAccess = 'read-only',
+): Promise<BuiltTableResponse> {
+  const enrichment = await context.options.loadTableEnrichment?.({
     request: createServerFetchRequest(context),
     identifier,
-    metadata: parseMetadata(stringifyIcebergJson(metadata)),
-    access: 'read-write',
-  });
-  if (credentials.length === 0) {
-    throw new HttpError(
-      501,
-      'Storage credential vending did not return table credentials',
-      'UnsupportedOperationException',
+    metadata,
+    ...(metadataLocation !== undefined && { metadataLocation }),
+  }) ?? {};
+  const responseEnrichment: CatalogTableEnrichment = {
+    ...enrichment,
+    config: {
+      ...enrichment.config,
+      'table-location': metadata.location,
+      ...(context.options.signStorageRequest && {
+        's3.remote-signing-enabled': 'true',
+      }),
+    },
+  };
+  const etag = metadataLocation === undefined
+    ? undefined
+    : tableEtag(metadataLocation, context.url, enrichment);
+  if (etag !== undefined) {
+    context.response.setHeader('ETag', etag);
+  }
+  const response = tableResponse(
+    metadata,
+    metadataLocation,
+    [],
+    responseEnrichment,
+    { includeEmptyStorageCredentials: false },
+  );
+  const vendor = context.options.loadStorageCredentials;
+  if (
+    !includeStorageCredentials || !vendor ||
+    !requestedVendedCredentials(context)
+  ) {
+    return {
+      body: response,
+      ...(etag !== undefined && { etag }),
+      hasVendedCredentials: false,
+    };
+  }
+  if (
+    markForIdempotency && context.idempotency &&
+    context.idempotencyRequest
+  ) {
+    return idempotentCredentialResponse(
+      context,
+      identifier,
+      response,
+      etag,
+      access,
     );
   }
-  return {
-    ...response,
-    config: {
-      ...response.config,
-      ...credentialRefreshConfig(
-        refreshEndpoint(context, identifier),
+  try {
+    const credentials = await loadTableStorageCredentials(vendor, {
+      request: createServerFetchRequest(context),
+      identifier,
+      metadata: parseMetadata(stringifyIcebergJson(metadata)),
+      access,
+    });
+    if (credentials.length === 0) {
+      throw new HttpError(
+        501,
+        'Storage credential vending did not return table credentials',
+        'UnsupportedOperationException',
+      );
+    }
+    const credentialResponse = credentialEnrichment(
+      context,
+      identifier,
+      responseEnrichment,
+      credentials,
+    );
+    context.response.setHeader('Cache-Control', 'no-store');
+    return {
+      body: tableResponse(
+        metadata,
+        metadataLocation,
         credentials,
+        credentialResponse,
+        { includeEmptyStorageCredentials: false },
       ),
-    },
-    'storage-credentials': credentials,
-  };
+      ...(etag !== undefined && { etag }),
+      hasVendedCredentials: credentials.length > 0,
+    };
+  } catch (error) {
+    try {
+      context.onError(error);
+    } catch {
+      // A logging failure must not turn a saved mutation into an error.
+    }
+    const credentialResponse = credentialEnrichment(
+      context,
+      identifier,
+      responseEnrichment,
+      [],
+      true,
+    );
+    return {
+      body: tableResponse(
+        metadata,
+        metadataLocation,
+        [],
+        credentialResponse,
+        { includeEmptyStorageCredentials: false },
+      ),
+      ...(etag !== undefined && { etag }),
+      hasVendedCredentials: false,
+    };
+  }
 }

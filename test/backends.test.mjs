@@ -1,0 +1,1000 @@
+import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import * as icebergSql from 'iceberg-typescript/sql';
+import { localFileIO } from 'iceberg-typescript/storage';
+import { awaitWithSignal } from '../dist/shared/async-utils.js';
+import {
+  scopedPurgeBackend,
+  sqlCatalogAdapter,
+} from '../dist/catalog/catalog-adapters.js';
+import {
+  postgreSQLLocationLock,
+  postgreSQLLocationLockSet,
+  scopedPostgreSQLPool,
+  wrapPostgreSQLLocationLock,
+} from '../dist/catalog/postgres-location-lock.js';
+import { runWithCatalogChangeEventContext } from
+  '../dist/catalog/server/change-event-context.js';
+import {
+  attachAuthorizationManagementCleanup,
+  openPostgreSQLCatalogAuthorizationManagement,
+  openSQLiteCatalogAuthorizationManagement,
+} from '../dist/catalog/authorization-management.js';
+import { createSQLiteCatalogServer } from '../dist/catalog/backends.js';
+import { bearerToken } from '../dist/catalog/auth.js';
+import {
+  isValidWarehouseRouteId,
+  routeIdForRequest,
+  validateWarehouseConfigSelection,
+} from '../dist/catalog/server/warehouse-routing.js';
+
+test('uses supplied authorization stores and supports disabled management', async () => {
+  const disabled = await openSQLiteCatalogAuthorizationManagement(
+    './unused.sqlite',
+    undefined,
+    false,
+  );
+  assert.equal(disabled, undefined);
+
+  const stores = {
+    grantStore: {},
+    catalogRoleStore: {},
+    registry: {},
+    auditStore: {},
+    authorize: async () => true,
+  };
+  const sqlite = await openSQLiteCatalogAuthorizationManagement(
+    './unused.sqlite',
+    undefined,
+    stores,
+  );
+  assert.equal(sqlite.options.grantStore, stores.grantStore);
+  assert.equal(sqlite.options.catalogRoleStore, stores.catalogRoleStore);
+  assert.equal(sqlite.options.registry, stores.registry);
+  assert.equal(sqlite.options.auditStore, stores.auditStore);
+  await sqlite.close();
+
+  const postgres = await openPostgreSQLCatalogAuthorizationManagement(
+    {},
+    stores,
+  );
+  assert.equal(postgres.options.grantStore, stores.grantStore);
+  assert.equal(postgres.options.registry, stores.registry);
+  await postgres.close();
+
+  await assert.rejects(
+    openSQLiteCatalogAuthorizationManagement('./unused.sqlite', undefined, {
+      catalogRoleStore: {},
+    }),
+    /requires a matching grantStore/u,
+  );
+
+  const factoryNames = new Set([
+    'SQLiteRestAuthorizationStore',
+    'SQLiteCatalogRegistry',
+    'SQLiteRestAuthorizationAuditStore',
+    'PostgreSQLRestAuthorizationStore',
+    'PostgreSQLCatalogRegistry',
+    'PostgreSQLRestAuthorizationAuditStore',
+  ]);
+  const originalGet = Reflect.get;
+  for (const candidate of [undefined, function unavailableFactory() {}]) {
+    Reflect.get = (target, property, receiver) => {
+      if (target === icebergSql && factoryNames.has(property)) {
+        return candidate;
+      }
+      return receiver === undefined
+        ? originalGet(target, property)
+        : originalGet(target, property, receiver);
+    };
+    try {
+      assert.equal(
+        await openSQLiteCatalogAuthorizationManagement(
+          './unused.sqlite',
+          undefined,
+        ),
+        undefined,
+      );
+      assert.equal(
+        await openPostgreSQLCatalogAuthorizationManagement({}, undefined),
+        undefined,
+      );
+      await assert.rejects(
+        openSQLiteCatalogAuthorizationManagement(
+          './unused.sqlite',
+          undefined,
+          {},
+        ),
+        /unavailable in this iceberg-typescript version/u,
+      );
+      await assert.rejects(
+        openPostgreSQLCatalogAuthorizationManagement({}, {}),
+        /unavailable in this iceberg-typescript version/u,
+      );
+    } finally {
+      Reflect.get = originalGet;
+    }
+  }
+});
+
+test('opens default and partially supplied authorization stores', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-auth-stores-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+
+  const opened = await openSQLiteCatalogAuthorizationManagement(
+    join(directory, 'default.sqlite'),
+    1_000,
+  );
+  assert.ok(opened.options.registry);
+  assert.ok(opened.options.grantStore);
+  assert.ok(opened.options.catalogRoleStore);
+  assert.ok(opened.options.auditStore);
+  await opened.close();
+
+  const grantStore = {};
+  const catalogRoleStore = {};
+  const registry = {};
+  const partiallySupplied = await openSQLiteCatalogAuthorizationManagement(
+    join(directory, 'partial.sqlite'),
+    undefined,
+    { grantStore, catalogRoleStore, registry },
+  );
+  assert.equal(partiallySupplied.options.grantStore, grantStore);
+  assert.equal(partiallySupplied.options.catalogRoleStore, catalogRoleStore);
+  assert.equal(partiallySupplied.options.registry, registry);
+  assert.ok(partiallySupplied.options.auditStore);
+  await partiallySupplied.close();
+
+  const openedPostgreSQLStores = [];
+  const pool = {};
+  const postgresGrantStore = {};
+  const postgresRegistry = {};
+  const postgresAuditStore = {};
+  const postgreSQLFactories = [
+    ['PostgreSQLRestAuthorizationStore', postgresGrantStore],
+    ['PostgreSQLCatalogRegistry', postgresRegistry],
+    ['PostgreSQLRestAuthorizationAuditStore', postgresAuditStore],
+  ];
+  const descriptors = new Map();
+  for (const [name, store] of postgreSQLFactories) {
+    const factory = Reflect.get(icebergSql, name);
+    descriptors.set(factory, Object.getOwnPropertyDescriptor(factory, 'open'));
+    Object.defineProperty(factory, 'open', {
+      configurable: true,
+      value: async (receivedPool) => {
+        assert.equal(receivedPool, pool);
+        openedPostgreSQLStores.push(name);
+        return store;
+      },
+    });
+  }
+  try {
+    const defaultPostgreSQL =
+      await openPostgreSQLCatalogAuthorizationManagement(pool);
+    assert.equal(defaultPostgreSQL.options.grantStore, postgresGrantStore);
+    assert.equal(
+      defaultPostgreSQL.options.catalogRoleStore,
+      postgresGrantStore,
+    );
+    assert.equal(defaultPostgreSQL.options.registry, postgresRegistry);
+    assert.equal(defaultPostgreSQL.options.auditStore, postgresAuditStore);
+    assert.deepEqual(
+      openedPostgreSQLStores,
+      postgreSQLFactories.map(([name]) => name),
+    );
+    await defaultPostgreSQL.close();
+
+    openedPostgreSQLStores.length = 0;
+    const partiallySuppliedPostgreSQL =
+      await openPostgreSQLCatalogAuthorizationManagement(pool, {
+        grantStore: {},
+        catalogRoleStore: {},
+        registry: {},
+      });
+    assert.deepEqual(openedPostgreSQLStores, [
+      'PostgreSQLRestAuthorizationAuditStore',
+    ]);
+    assert.ok(partiallySuppliedPostgreSQL.options.grantStore);
+    assert.ok(partiallySuppliedPostgreSQL.options.registry);
+    assert.equal(
+      partiallySuppliedPostgreSQL.options.auditStore,
+      postgresAuditStore,
+    );
+    await partiallySuppliedPostgreSQL.close();
+  } finally {
+    for (const [factory, descriptor] of descriptors) {
+      if (descriptor) {
+        Object.defineProperty(factory, 'open', descriptor);
+      } else {
+        Reflect.deleteProperty(factory, 'open');
+      }
+    }
+  }
+});
+
+test('closes partially opened authorization stores in reverse on setup failure', async () => {
+  const opened = [];
+  const setupError = new Error('audit store setup failed');
+  const registryCloseError = new Error('registry close failed');
+  const authorizationCloseError = new Error('authorization close failed');
+  const descriptors = new Map();
+  const factories = [
+    ['SQLiteRestAuthorizationStore', {
+      async open() {
+        return {
+          async close() {
+            opened.push('authorization');
+            throw authorizationCloseError;
+          },
+        };
+      },
+    }],
+    ['SQLiteCatalogRegistry', {
+      async open() {
+        return {
+          async close() {
+            opened.push('registry');
+            throw registryCloseError;
+          },
+        };
+      },
+    }],
+    ['SQLiteRestAuthorizationAuditStore', {
+      async open() {
+        throw setupError;
+      },
+    }],
+  ];
+  for (const [name, factory] of factories) {
+    const exportedFactory = Reflect.get(icebergSql, name);
+    descriptors.set(exportedFactory, Object.getOwnPropertyDescriptor(
+      exportedFactory,
+      'open',
+    ));
+    Object.defineProperty(exportedFactory, 'open', {
+      configurable: true,
+      value: factory.open,
+    });
+  }
+  try {
+    await assert.rejects(
+      openSQLiteCatalogAuthorizationManagement('./unused.sqlite', undefined),
+      (error) => {
+        assert.equal(error instanceof AggregateError, true);
+        assert.equal(error.errors[0], setupError);
+        assert.equal(error.errors[1] instanceof AggregateError, true);
+        assert.deepEqual(error.errors[1].errors, [
+          registryCloseError,
+          authorizationCloseError,
+        ]);
+        return true;
+      },
+    );
+    assert.deepEqual(opened, ['registry', 'authorization']);
+  } finally {
+    for (const [factory, descriptor] of descriptors) {
+      if (descriptor) {
+        Object.defineProperty(factory, 'open', descriptor);
+      } else {
+        Reflect.deleteProperty(factory, 'open');
+      }
+    }
+  }
+});
+
+test('keeps catalog change contexts off safe requests and supports older SQL packages', async () => {
+  const context = {
+    principal: { id: 'alice' },
+    request: { id: 'request-1', method: 'GET', path: '/v1/namespaces' },
+  };
+  let actions = 0;
+  assert.equal(
+    await runWithCatalogChangeEventContext(context, async () => {
+      actions += 1;
+      return 'read';
+    }),
+    'read',
+  );
+  assert.equal(actions, 1);
+  assert.equal(
+    await runWithCatalogChangeEventContext({
+      ...context,
+      request: { ...context.request, method: 'POST' },
+    }, async () => {
+      actions += 1;
+      return 'mutation';
+    }),
+    'mutation',
+  );
+  assert.equal(actions, 2);
+
+  const originalGet = Reflect.get;
+  Reflect.get = (target, property, receiver) => {
+    if (
+      target === icebergSql &&
+      property === 'runWithCatalogChangeEventContext'
+    ) {
+      return undefined;
+    }
+    return receiver === undefined
+      ? originalGet(target, property)
+      : originalGet(target, property, receiver);
+  };
+  let withoutRunner;
+  try {
+    withoutRunner = await import(
+      '../dist/catalog/server/change-event-context.js?without-runner'
+    );
+  } finally {
+    Reflect.get = originalGet;
+  }
+
+  assert.equal(
+    await withoutRunner.runWithCatalogChangeEventContext({
+      ...context,
+      request: { ...context.request, method: 'POST' },
+    }, async () => {
+      actions += 1;
+      return 'older package mutation';
+    }),
+    'older package mutation',
+  );
+  assert.equal(actions, 3);
+  assert.equal(
+    await withoutRunner.runWithCatalogChangeEventContext({
+      ...context,
+      request: { ...context.request, method: 'GET' },
+    }, async () => {
+      actions += 1;
+      return 'safe read';
+    }),
+    'safe read',
+  );
+  assert.equal(actions, 4);
+});
+
+test('routes multi-warehouse requests and validates config selections', () => {
+  const catalogNames = new Map([['catalog alpha', 'alpha']]);
+  const route = (url, method = 'GET') => routeIdForRequest(
+    { url, method },
+    'default',
+    catalogNames,
+  );
+
+  assert.equal(route('/v1/config?warehouse=alpha'), 'alpha');
+  assert.equal(route('/v1/config?warehouse=alpha&warehouse=beta'), 'default');
+  assert.equal(route('/v1/config?warehouse=alpha', 'POST'), 'config');
+  assert.equal(route('/management/v1/catalog/catalog%20alpha'), 'alpha');
+  assert.equal(route('/management/v1/warehouse/catalog%20alpha'), 'alpha');
+  assert.equal(route('/management/v1/catalog'), 'default');
+  assert.equal(route('/management/v1/catalog/%ZZ'), 'default');
+  assert.equal(
+    route('/management/v1/audit-events?catalogId=catalog%20alpha'),
+    'alpha',
+  );
+  assert.equal(
+    route('/management/v1/audit-events?catalogId=unknown'),
+    'default',
+  );
+  assert.equal(
+    route('/management/v1/audit-events?catalogId=alpha&catalogId=beta'),
+    'default',
+  );
+  assert.equal(route('/management/v1/roles'), 'default');
+  assert.equal(route('/v1/alpha/namespaces'), 'alpha');
+  assert.equal(route('/health'), 'default');
+  assert.throws(
+    () => route('http://['),
+    { status: 400 },
+  );
+
+  assert.equal(isValidWarehouseRouteId('catalog-1'), true);
+  assert.equal(isValidWarehouseRouteId(''), false);
+  assert.equal(isValidWarehouseRouteId('../catalog'), false);
+  assert.equal(isValidWarehouseRouteId('..'), false);
+  assert.equal(isValidWarehouseRouteId('a'.repeat(129)), false);
+
+  const selected = { id: 'alpha', defaultId: 'default' };
+  validateWarehouseConfigSelection(
+    selected,
+    { method: 'GET' },
+    new URL('http://catalog/v1/config?warehouse=alpha'),
+  );
+  assert.throws(
+    () => validateWarehouseConfigSelection(
+      selected,
+      { method: 'GET' },
+      new URL('http://catalog/v1/config?warehouse=alpha&warehouse=beta'),
+    ),
+    { status: 400 },
+  );
+  assert.throws(
+    () => validateWarehouseConfigSelection(
+      selected,
+      { method: 'GET' },
+      new URL('http://catalog/v1/config?warehouse=default'),
+    ),
+    { status: 404 },
+  );
+  validateWarehouseConfigSelection(
+    undefined,
+    { method: 'GET' },
+    new URL('http://catalog/v1/config'),
+  );
+  validateWarehouseConfigSelection(
+    selected,
+    { method: 'POST' },
+    new URL('http://catalog/v1/config?warehouse=default'),
+  );
+});
+
+test('attaches authorization cleanup once and preserves shutdown errors', async () => {
+  let serverCloseCount = 0;
+  let managementCloseCount = 0;
+  const server = {
+    async close() {
+      serverCloseCount += 1;
+    },
+  };
+  assert.equal(attachAuthorizationManagementCleanup(server, undefined), server);
+  const wrapped = attachAuthorizationManagementCleanup(server, async () => {
+    managementCloseCount += 1;
+  });
+  await Promise.all([wrapped.close(), wrapped.close()]);
+  assert.equal(serverCloseCount, 1);
+  assert.equal(managementCloseCount, 1);
+
+  const serverError = new Error('server close failed');
+  const managementError = new Error('management close failed');
+  const failing = attachAuthorizationManagementCleanup({
+    async close() {
+      throw serverError;
+    },
+  }, async () => {
+    throw managementError;
+  });
+  await assert.rejects(failing.close(), (error) => {
+    assert.equal(error instanceof AggregateError, true);
+    assert.deepEqual(error.errors, [serverError, managementError]);
+    return true;
+  });
+});
+
+test('closes SQLite backend resources when server setup fails', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-backend-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let cacheCloseCount = 0;
+  const server = await createSQLiteCatalogServer({
+    database: join(directory, 'catalog.sqlite'),
+    warehouse: join(directory, 'warehouse'),
+    fileIO: localFileIO,
+    name: 'custom-catalog',
+    busyTimeoutMs: 5_000,
+    strictNamespaces: true,
+    snapshotValidationCache: {
+      async close() {
+        cacheCloseCount += 1;
+      },
+    },
+    authorizationManagement: false,
+    authenticate: bearerToken('backend-test-token'),
+    logger: () => {},
+  });
+  await server.close();
+  assert.equal(cacheCloseCount, 1);
+
+  const cacheError = new Error('cache close failed');
+  await assert.rejects(createSQLiteCatalogServer({
+    database: join(directory, 'failed.sqlite'),
+    warehouse: join(directory, 'failed-warehouse'),
+    snapshotValidationCache: {
+      close() {
+        throw cacheError;
+      },
+    },
+    authorizationManagement: { catalogRoleStore: {} },
+    authenticate: bearerToken('backend-test-token'),
+    logger: () => {},
+  }), (error) => {
+    assert.equal(error instanceof AggregateError, true);
+    assert.equal(error.message, 'SQLite catalog server setup failed');
+    assert.equal(error.errors.length, 2);
+    assert.equal(error.errors[0].message,
+      'A custom catalogRoleStore requires a matching grantStore');
+    assert.equal(error.errors[1], cacheError);
+    return true;
+  });
+});
+
+test('preserves shared mode through a supplied PostgreSQL lock', async () => {
+  const modes = [];
+  const postgresLock = async (_signal, action, _key, mode) => {
+    modes.push(['postgres', mode]);
+    return await action();
+  };
+  const suppliedLock = async (_signal, action, _key, mode) => {
+    modes.push(['supplied', mode]);
+    return await action();
+  };
+  const lock = wrapPostgreSQLLocationLock(postgresLock, suppliedLock);
+  const result = await lock(
+    new AbortController().signal,
+    async () => 'done',
+    'namespace-location',
+    'shared',
+  );
+
+  assert.equal(result, 'done');
+  assert.deepEqual(modes, [
+    ['supplied', 'shared'],
+    ['postgres', 'shared'],
+  ]);
+});
+test('routes PostgreSQL pool calls through the active lock scope', async () => {
+  const poolCalls = [];
+  const scopedCalls = [];
+  let destroyCount = 0;
+  const poolClient = {
+    async query(text) {
+      poolCalls.push(text);
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const scopedClient = {
+    async query(text) {
+      scopedCalls.push(text);
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const pool = {
+    query: (...args) => poolClient.query(...args),
+    async connect() {
+      return poolClient;
+    },
+  };
+  const scope = new AsyncLocalStorage();
+  const scopedPool = scopedPostgreSQLPool(pool, scope);
+
+  await scopedPool.query('outside');
+  const outsideConnection = await scopedPool.connect();
+  await outsideConnection.query('outside connection');
+
+  await scope.run({
+    client: scopedClient,
+    query: (...args) => scopedClient.query(...args),
+    markDestroy() {
+      destroyCount += 1;
+    },
+  }, async () => {
+    await scopedPool.query('inside');
+    const connection = await scopedPool.connect();
+    await connection.query('inside connection');
+    connection.release(true);
+    connection.release(false);
+  });
+
+  assert.deepEqual(poolCalls, ['outside', 'outside connection']);
+  assert.deepEqual(scopedCalls, ['inside', 'inside connection']);
+  assert.equal(destroyCount, 1);
+});
+
+test('adapts local SQL tables and scopes table purges', async () => {
+  const calls = [];
+  const fileIO = {
+    async read() {
+      return new Uint8Array();
+    },
+  };
+  const tableMethods = new Set([
+    'append', 'replacePartitions', 'deleteWhere', 'updateWhere', 'mergeInto',
+    'updateSchema', 'updateProperties', 'updateConstraints',
+    'validateConstraints', 'upgrade', 'updatePartitionSpec', 'createRef',
+    'fastForwardBranch', 'rollback', 'rollbackToTime', 'compact',
+    'rewriteManifests', 'expireSnapshots',
+  ]);
+  const table = new Proxy({
+    schema: { type: 'struct' },
+    metadata: { location: '/warehouse/analytics/events' },
+    metadataLocation: new URL('file:///warehouse/analytics/metadata.json'),
+    exactColumnPredicates: true,
+    supportsUnmatchedNullMergeKeys: false,
+    async *scanColumns(options) {
+      calls.push(['scanColumns', options, this.io !== fileIO]);
+      yield { id: 1 };
+    },
+    async countRows(options) {
+      calls.push(['countRows', options]);
+      return 2;
+    },
+    async *scanMetadata(name, options) {
+      calls.push(['scanMetadata', name, options]);
+      yield { snapshotId: 1n };
+    },
+  }, {
+    get(target, property, receiver) {
+      if (tableMethods.has(property)) {
+        return async (...args) => {
+          calls.push([property, ...args]);
+          return table;
+        };
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const catalog = {
+    listNamespaces(...args) {
+      calls.push(['listNamespaces', ...args]);
+      return [];
+    },
+    listTables(...args) {
+      calls.push(['listTables', ...args]);
+      return [];
+    },
+    async loadTable(id, options) {
+      calls.push(['loadTable', id, options]);
+      return table;
+    },
+    createNamespace(...args) {
+      calls.push(['createNamespace', ...args]);
+      return {};
+    },
+    createTable(...args) {
+      calls.push(['createTable', ...args]);
+      return table;
+    },
+    async createTransaction(id, schema, work, definition, options) {
+      calls.push(['createTransaction', id, schema, definition, options]);
+      const appends = [];
+      await work({ table: { append: async (...args) => appends.push(args) } });
+      return appends;
+    },
+  };
+  const adapter = sqlCatalogAdapter(catalog, fileIO);
+  const signal = new AbortController().signal;
+  await adapter.listNamespaces([], { signal });
+  await adapter.listTables(['analytics']);
+  await adapter.createNamespace(['analytics'], { owner: 'team' }, { signal });
+  const schema = { type: 'struct', fields: [] };
+  const definition = {
+    constraints: [],
+    formatVersion: 2,
+    location: '/warehouse/analytics/new-table',
+    partitionSpec: { fields: [] },
+    properties: { owner: 'team' },
+    signal,
+  };
+  await adapter.createTable({ namespace: ['analytics'], name: 'new' }, schema);
+  await adapter.createTable(
+    { namespace: ['analytics'], name: 'new' },
+    schema,
+    definition,
+  );
+  const transactionResult = await adapter.createTransaction(
+    { namespace: ['analytics'], name: 'new' },
+    schema,
+    async ({ table: transactionTable }) => {
+      await transactionTable.append([], { signal });
+    },
+    definition,
+    { signal },
+  );
+  assert.deepEqual(transactionResult, [[[], { signal }]]);
+
+  const sqlTable = await adapter.loadTable({
+    namespace: ['analytics'],
+    name: 'events',
+  }, { signal });
+  assert.equal(
+    sqlTable.metadataLocation,
+    'file:///warehouse/analytics/metadata.json',
+  );
+  assert.equal(sqlTable.supportsUnmatchedNullMergeKeys, false);
+  const scanned = [];
+  for await (const row of sqlTable.scanColumns({
+    columns: ['id'],
+    where: { id: 1 },
+    signal,
+    snapshotId: 1n,
+    ref: 'main',
+    asOf: 1,
+    decimalRepresentation: 'string',
+  })) {
+    scanned.push(row);
+  }
+  assert.deepEqual(scanned, [{ id: 1 }]);
+  assert.equal(await sqlTable.countRows(), 2);
+  assert.equal(await sqlTable.countRows({ where: { id: 1 }, signal }), 2);
+  const metadataRows = [];
+  for await (const row of sqlTable.scanMetadata('snapshots', {
+    snapshotId: 1n,
+    ref: 'main',
+    asOf: 1,
+    signal,
+  })) {
+    metadataRows.push(row);
+  }
+  assert.deepEqual(metadataRows, [{ snapshotId: 1n }]);
+
+  for (const method of [
+    'append', 'replacePartitions', 'deleteWhere', 'updateWhere', 'mergeInto',
+    'updateSchema', 'updateProperties', 'validateConstraints',
+    'updatePartitionSpec', 'createRef', 'fastForwardBranch', 'rollback',
+    'rollbackToTime', 'compact', 'rewriteManifests', 'expireSnapshots',
+  ]) {
+    await sqlTable[method]();
+  }
+  await sqlTable.updateConstraints([]);
+  await sqlTable.upgrade(2);
+  const aborted = new AbortController();
+  aborted.abort(new Error('cancelled'));
+  await assert.rejects(
+    sqlTable.updateConstraints([], { signal: aborted.signal }),
+  );
+  await assert.rejects(sqlTable.upgrade(2, { signal: aborted.signal }));
+
+  assert.ok(calls.some(([name, options, scopedIO]) =>
+    name === 'scanColumns' && options.snapshotId === 1n && scopedIO));
+  assert.ok(calls.some(([name, id, options]) =>
+    name === 'loadTable' && id.name === 'events' && options.signal === signal));
+
+  let purgeOptions;
+  const purgeCatalog = {
+    async dropTable(_identifier, options) {
+      purgeOptions = options;
+      await options.validateFiles([]);
+      return true;
+    },
+    loadTable() {
+      return 'bound method';
+    },
+  };
+  const scopedCatalog = scopedPurgeBackend(purgeCatalog, fileIO);
+  assert.equal(scopedCatalog.loadTable(), 'bound method');
+  assert.equal(await scopedCatalog.purgeTableScoped(
+    { namespace: ['analytics'], name: 'events' },
+    '/warehouse/analytics/events',
+    { signal },
+  ), true);
+  assert.equal(purgeOptions.purge, true);
+  assert.equal(purgeOptions.signal, signal);
+  const abortedPurge = new AbortController();
+  abortedPurge.abort(new Error('cancelled'));
+  await assert.rejects(scopedCatalog.purgeTableScoped(
+    { namespace: ['analytics'], name: 'events' },
+    '/warehouse/analytics/events',
+    { signal: abortedPurge.signal },
+  ));
+});
+
+test('acquires unique PostgreSQL locks in order and releases them in reverse', async () => {
+  const calls = [];
+  let destroy = false;
+  const client = {
+    async query(sql, values) {
+      if (/pg_advisory_lock(?:_shared)?\(/u.test(sql)) {
+        const key = JSON.parse(values[1])[1];
+        calls.push([
+          'lock',
+          sql.includes('_shared') ? 'shared' : 'exclusive',
+          key,
+        ]);
+        return { rows: [] };
+      }
+      if (!sql.includes('pg_advisory_unlock')) {
+        return { rows: [] };
+      }
+      const key = JSON.parse(values[1])[1];
+      calls.push([
+        'unlock',
+        sql.includes('_shared') ? 'shared' : 'exclusive',
+        key,
+      ]);
+      return { rows: [] };
+    },
+    release(shouldDestroy) {
+      destroy = shouldDestroy;
+    },
+  };
+  const pool = { async connect() { return client; } };
+  const scope = new AsyncLocalStorage();
+  const scopedPool = scopedPostgreSQLPool(pool, scope);
+  const lockSet = postgreSQLLocationLockSet(pool, scope, 'catalog');
+  const result = await lockSet(
+    new AbortController().signal,
+    async () => {
+      await scopedPool.query('action query');
+      const connection = await scopedPool.connect();
+      connection.release(false);
+      return 'complete';
+    },
+    [
+      { key: 'z', mode: 'shared' },
+      { key: 'b', mode: 'exclusive' },
+      { key: 'a', mode: 'shared' },
+      { key: 'b', mode: 'shared' },
+      { key: 'a', mode: 'shared' },
+      { key: 'z', mode: 'exclusive' },
+    ],
+  );
+
+  assert.equal(result, 'complete');
+  assert.deepEqual(calls, [
+    ['lock', 'shared', 'a'],
+    ['lock', 'exclusive', 'b'],
+    ['lock', 'exclusive', 'z'],
+    ['unlock', 'exclusive', 'z'],
+    ['unlock', 'exclusive', 'b'],
+    ['unlock', 'shared', 'a'],
+  ]);
+  assert.equal(destroy, false);
+});
+
+test('uses the catalog lock for an empty set and single-lock defaults', async () => {
+  const calls = [];
+  const client = {
+    async query(sql, values) {
+      calls.push([sql, values]);
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } };
+  const scope = new AsyncLocalStorage();
+  const lockSet = postgreSQLLocationLockSet(pool, scope, 'catalog-name');
+  await lockSet(
+    new AbortController().signal,
+    async () => 'empty set',
+    [],
+  );
+  const singleLock = postgreSQLLocationLock(pool, scope, 'catalog-name');
+  await singleLock(new AbortController().signal, async () => 'single');
+
+  const acquired = calls.filter(([sql]) =>
+    /pg_advisory_lock\(/u.test(sql));
+  assert.equal(acquired.length, 2);
+  assert.ok(acquired.every(([sql]) => sql.includes('pg_advisory_lock(')));
+  assert.deepEqual(acquired.map(([, values]) => JSON.parse(values[1])), [
+    ['catalog-name', 'catalog'],
+    ['catalog-name', 'catalog'],
+  ]);
+});
+
+test('aborts while waiting for a PostgreSQL lock and releases the client', async () => {
+  let destroyed;
+  const client = {
+    async query(sql) {
+      return /pg_advisory_lock(?:_shared)?\(/u.test(sql)
+        ? await new Promise(() => {})
+        : { rows: [] };
+    },
+    release(shouldDestroy) {
+      destroyed = shouldDestroy;
+    },
+  };
+  const pool = { async connect() { return client; } };
+  const lockSet = postgreSQLLocationLockSet(
+    pool,
+    new AsyncLocalStorage(),
+    'catalog',
+  );
+  const controller = new AbortController();
+  const reason = new Error('request cancelled');
+  setTimeout(() => controller.abort(reason), 2);
+
+  await assert.rejects(
+    lockSet(controller.signal, async () => 'unreachable', [
+      { key: 'table', mode: 'exclusive' },
+    ]),
+    reason,
+  );
+  assert.equal(destroyed, true);
+});
+
+test('discards PostgreSQL clients after lock query or unlock failures', async () => {
+  const queryFailure = new Error('lock query failed');
+  let destroyed;
+  const lockClient = {
+    async query() {
+      throw queryFailure;
+    },
+    release(shouldDestroy) {
+      destroyed = shouldDestroy;
+    },
+  };
+  const lockSet = postgreSQLLocationLockSet(
+    { async connect() { return lockClient; } },
+    new AsyncLocalStorage(),
+    'catalog',
+  );
+  await assert.rejects(
+    lockSet(new AbortController().signal, async () => {}, [
+      { key: 'table', mode: 'exclusive' },
+    ]),
+    queryFailure,
+  );
+  assert.equal(destroyed, true);
+
+  const unlockClient = {
+    async query(sql) {
+      if (/pg_advisory_lock(?:_shared)?\(/u.test(sql)) {
+        return { rows: [] };
+      }
+      throw new Error('unlock failed');
+    },
+    release(shouldDestroy) {
+      destroyed = shouldDestroy;
+    },
+  };
+  const unlockSet = postgreSQLLocationLockSet(
+    { async connect() { return unlockClient; } },
+    new AsyncLocalStorage(),
+    'catalog',
+  );
+  assert.equal(
+    await unlockSet(new AbortController().signal, async () => 'done', [
+      { key: 'table', mode: 'exclusive' },
+    ]),
+    'done',
+  );
+  assert.equal(destroyed, true);
+});
+
+test('uses a supplied lock wrapper and falls back to the PostgreSQL lock', async () => {
+  const calls = [];
+  const postgresLock = async (_signal, action, key, mode) => {
+    calls.push(['postgres', key, mode]);
+    return await action();
+  };
+  const suppliedLock = async (_signal, action, key, mode) => {
+    calls.push(['supplied', key, mode]);
+    return await action();
+  };
+  const wrapped = wrapPostgreSQLLocationLock(postgresLock, suppliedLock);
+  const direct = wrapPostgreSQLLocationLock(postgresLock, undefined);
+
+  assert.equal(
+    await wrapped(
+      new AbortController().signal,
+      async () => 'wrapped',
+      'table',
+      'shared',
+    ),
+    'wrapped',
+  );
+  assert.equal(
+    await direct(new AbortController().signal, async () => 'direct', 'table'),
+    'direct',
+  );
+  assert.deepEqual(calls, [
+    ['supplied', 'table', 'shared'],
+    ['postgres', 'table', 'shared'],
+    ['postgres', 'table', undefined],
+  ]);
+});
+
+test('handles work rejection when the signal is already aborted', async () => {
+  const controller = new AbortController();
+  const abortReason = new Error('request already cancelled');
+  controller.abort(abortReason);
+  const lateError = new Error('authorization rejected');
+  const work = Promise.reject(lateError);
+  const unhandled = [];
+  const onUnhandled = (error) => unhandled.push(error);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await assert.rejects(
+      awaitWithSignal(work, controller.signal),
+      (error) => error === abortReason,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});

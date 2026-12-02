@@ -5,7 +5,6 @@ import {
 } from 'iceberg-typescript/sql';
 import { localFileIO } from 'iceberg-typescript/storage';
 import type {
-  CatalogLocationLock,
   PostgreSQLCatalogServerOptions,
   SQLiteCatalogServerOptions,
 } from './types.js';
@@ -13,6 +12,7 @@ import {
   openPostgreSQLSnapshotValidationCache,
   openSQLiteSnapshotValidationCache,
 } from '../metadata/cache-store.js';
+import { logValidationCacheOpenFailure } from './validation-cache-logging.js';
 import { createIcebergServer } from './server/create-server.js';
 import {
   attachAuthorizationManagementCleanup,
@@ -20,12 +20,17 @@ import {
   openSQLiteCatalogAuthorizationManagement,
 } from './authorization-management.js';
 import {
-  postgreSQLLocationLock,
-  scopedPostgreSQLPool,
   scopedPurgeBackend,
   sqlCatalogAdapter,
 } from './catalog-adapters.js';
-import type { PostgreSQLLockScope } from './catalog-adapters.js';
+import {
+  postgreSQLLocationLock,
+  postgreSQLLocationLockSet,
+  scopedPostgreSQLPool,
+  wrapPostgreSQLLocationLock,
+  wrapPostgreSQLLocationLockSet,
+} from './postgres-location-lock.js';
+import type { PostgreSQLLockScope } from './postgres-location-lock.js';
 
 export async function createSQLiteCatalogServer(
   options: SQLiteCatalogServerOptions,
@@ -59,7 +64,7 @@ export async function createSQLiteCatalogServer(
           name ?? 'iceberg',
         );
       } catch {
-        // Validation caching is optional; full validation remains available.
+        logValidationCacheOpenFailure(serverOptions.logger, 'SQLite');
       }
     }
     authorizationManagement = await openSQLiteCatalogAuthorizationManagement(
@@ -72,6 +77,7 @@ export async function createSQLiteCatalogServer(
       authorizationManagement: authorizationManagement?.options ?? false,
       scanPlanning: serverOptions.scanPlanning ?? {},
       catalog: scopedPurgeBackend(catalog, storage),
+      delegatedRestCatalog: catalog,
       fileIO: storage,
       ...(snapshotValidationCache && { snapshotValidationCache }),
       sqlCatalog: sqlCatalogAdapter(catalog, storage),
@@ -138,7 +144,7 @@ export async function createPostgreSQLCatalogServer(
           name ?? 'iceberg',
         );
       } catch {
-        // Validation caching is optional; full validation remains available.
+        logValidationCacheOpenFailure(serverOptions.logger, 'PostgreSQL');
       }
     }
     authorizationManagement =
@@ -151,23 +157,32 @@ export async function createPostgreSQLCatalogServer(
       lockScope,
       name ?? 'iceberg',
     );
+    const postgresLockSet = postgreSQLLocationLockSet(
+      pool,
+      lockScope,
+      name ?? 'iceberg',
+    );
     const suppliedLock = serverOptions.catalogLocationLock;
-    const catalogLocationLock: CatalogLocationLock = suppliedLock
-      ? async (signal, action, lockKey) =>
-        suppliedLock(
-          signal,
-          () => postgresLock(signal, action, lockKey),
-          lockKey,
-        )
-      : postgresLock;
+    const suppliedLockSet = serverOptions.catalogLocationLockSet;
+    const catalogLocationLock = wrapPostgreSQLLocationLock(
+      postgresLock,
+      suppliedLock,
+    );
+    const catalogLocationLockSet = wrapPostgreSQLLocationLockSet(
+      postgresLockSet,
+      suppliedLock,
+      suppliedLockSet,
+    );
     const server = createIcebergServer({
       ...serverOptions,
       authorizationManagement: authorizationManagement?.options ?? false,
       scanPlanning: serverOptions.scanPlanning ?? {},
       catalog: scopedPurgeBackend(catalog, storage),
+      delegatedRestCatalog: catalog,
       fileIO: storage,
       ...(snapshotValidationCache && { snapshotValidationCache }),
       catalogLocationLock,
+      catalogLocationLockSet,
       sqlCatalog: sqlCatalogAdapter(catalog, storage),
     });
     return attachAuthorizationManagementCleanup(
@@ -195,4 +210,3 @@ export async function createPostgreSQLCatalogServer(
     throw error;
   }
 }
-

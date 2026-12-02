@@ -3,7 +3,7 @@ import type {
   Schema,
   TableMetadata,
 } from 'iceberg-typescript/metadata';
-import type { DeepReadonly, WritableFileIO } from 'iceberg-typescript';
+import type { DeepReadonly } from 'iceberg-typescript';
 import type {
   Namespace,
   NamespacePropertyResult,
@@ -17,9 +17,9 @@ import type {
 } from 'iceberg-typescript/sql';
 import type {
   RestMetricsReport,
-  StorageCredential,
 } from 'iceberg-typescript/rest';
 import type {
+  IcebergRestServerCatalog,
   IcebergRestServerOptions,
 } from 'iceberg-typescript/server';
 import type {
@@ -28,12 +28,7 @@ import type {
   ViewMetadata,
 } from 'iceberg-typescript/catalog-metadata';
 import type { FileIO } from 'iceberg-typescript/storage';
-import type { IcebergLocalCatalog, SqlLimits } from 'iceberg-sql';
 import type { IncomingMessage } from 'node:http';
-import type {
-  CatalogAuthorizationManagementOptions,
-  CatalogTableEnrichmentLoader,
-} from './management-types.js';
 export type {
   CatalogAuditPrincipalResolver,
   CatalogAuthorizationManagementOptions,
@@ -55,7 +50,11 @@ export interface CatalogPage<Value> {
 export type CatalogMaintenancePolicyType =
   | 'system.snapshot-expiry'
   | 'system.orphan-file-removal'
-  | 'system.data-compaction';
+  | 'system.data-compaction'
+  | 'system.manifest-rewrite'
+  | 'system.position-delete-rewrite'
+  | 'system.equality-delete-conversion'
+  | 'system.dangling-delete-removal';
 
 export type CatalogMaintenancePolicyScope =
   | { type: 'warehouse' }
@@ -171,6 +170,11 @@ export interface CatalogTableLocation {
   readonly location: string | undefined;
 }
 
+export interface CatalogNamespaceLocation {
+  readonly namespace: Namespace;
+  readonly location: string | undefined;
+}
+
 export interface CatalogViewHandle {
   readonly metadata: ViewMetadata;
   readonly metadataLocation: string;
@@ -179,6 +183,10 @@ export interface CatalogViewHandle {
 export interface CatalogViewBackend {
   listViews(
     namespace: Namespace,
+  ): readonly TableIdentifier[] | Promise<readonly TableIdentifier[]>;
+  /** Return every view identifier when the backend can index the catalog. */
+  listViewsAcrossCatalog?(
+    options?: { signal?: AbortSignal },
   ): readonly TableIdentifier[] | Promise<readonly TableIdentifier[]>;
   /** Return an ordered view page and listing-scoped continuation token. */
   listViewsPage?(
@@ -309,13 +317,9 @@ export interface CatalogScanPlanningOptions {
   startSnapshotInclusive?: boolean;
 }
 
-export type CatalogStorageCredentialVendor = (context: {
-  request: Request;
-  identifier: TableIdentifier;
-  metadata: DeepReadonly<TableMetadata>;
-  access?: 'read-only' | 'read-write';
-  planId?: string;
-}) => Promise<readonly StorageCredential[]>;
+export type CatalogStorageCredentialVendor = NonNullable<
+  IcebergRestServerOptions['loadStorageCredentials']
+>;
 
 export type CatalogStorageRequestSigner = NonNullable<
   IcebergRestServerOptions['signStorageRequest']
@@ -326,7 +330,14 @@ export interface IcebergCatalogBackend
     Partial<CatalogViewBackend>,
     Partial<CatalogFunctionBackend>,
     Partial<CatalogMaintenancePolicyStore>,
-    Partial<CatalogTaskQueue> {
+    Partial<CatalogTaskQueue>,
+    Partial<Pick<
+      IcebergRestServerCatalog,
+      | 'softDeleteTabular'
+      | 'listDeletedTabularsPage'
+      | 'restoreDeletedTabular'
+      | 'purgeExpiredDeletedTabulars'
+    >> {
   readonly name: string;
   readonly warehouse: string;
   listNamespaces(
@@ -338,6 +349,14 @@ export interface IcebergCatalogBackend
     parent: Namespace,
     options: CatalogPageRequest,
   ): CatalogPage<Namespace> | Promise<CatalogPage<Namespace>>;
+  listNamespaceLocations?(
+    options?: { signal?: AbortSignal; limit?: number },
+  ): readonly CatalogNamespaceLocation[] |
+    Promise<readonly CatalogNamespaceLocation[]>;
+  listNamespaceLocationProperties?(
+    options?: { signal?: AbortSignal; limit?: number },
+  ): readonly CatalogNamespaceLocation[] |
+    Promise<readonly CatalogNamespaceLocation[]>;
   createNamespace(
     namespace: Namespace,
     properties?: Readonly<Record<string, string>>,
@@ -384,7 +403,14 @@ export interface IcebergCatalogBackend
   registerTable(
     identifier: TableIdentifier,
     metadataLocation: string | URL,
-    options?: { signal?: AbortSignal },
+    options?: {
+      signal?: AbortSignal;
+      /** Run against the exact metadata read, before it is published. */
+      validate?: (
+        metadata: TableMetadata,
+        metadataLocation: string,
+      ) => Promise<void>;
+    },
   ): Promise<CatalogTableHandle>;
   renameTable(
     from: TableIdentifier,
@@ -443,6 +469,8 @@ export interface OidcJwtAuthenticatorOptions {
   readonly algorithms?: readonly string[];
   readonly clockToleranceSeconds?: number;
   readonly jwksTimeoutMs?: number;
+  /** Accepted JWT `typ` values, compared without case. Defaults to RFC 9068. */
+  readonly acceptedTokenTypes?: readonly string[];
   /** Maps principal attribute names to verified token claim names. */
   readonly claimMapping?: Readonly<Record<string, string>>;
 }
@@ -473,10 +501,11 @@ export type CatalogResource =
       readonly mode: 'query' | 'execute';
     };
 
-export type ResourceAuthorizer = (
-  action: CatalogAction,
-  resource: CatalogResource,
-) => Promise<void>;
+export interface ResourceAuthorizer {
+  (action: CatalogAction, resource: CatalogResource): Promise<void>;
+  /** Authenticated identity bound to this request's authorizer. */
+  readonly principal?: CatalogPrincipal;
+}
 
 export interface ServerLogEntry {
   readonly level: 'info' | 'warn' | 'error';
@@ -496,85 +525,35 @@ export type CatalogLocationLock = <T>(
   signal: AbortSignal,
   action: () => Promise<T>,
   lockKey?: string | undefined,
+  mode?: 'shared' | 'exclusive',
+) => Promise<T>;
+
+export interface CatalogLocationLockRequest {
+  readonly key: string;
+  readonly mode: 'shared' | 'exclusive';
+}
+
+export type CatalogLocationLockSet = <T>(
+  signal: AbortSignal,
+  action: () => Promise<T>,
+  locks: readonly CatalogLocationLockRequest[],
 ) => Promise<T>;
 
 export interface SqlServiceOptions {
   enabled?: boolean;
   writeEnabled?: boolean;
   defaultNamespace?: Namespace;
-  limits?: SqlLimits;
-  maxRequestBytes?: number;
-  timeoutMs?: number;
-  maxConcurrentRequests?: number;
-  maxQueuedRequests?: number;
 }
 
-export interface IcebergServerOptions {
-  catalog: IcebergCatalogBackend;
-  sqlCatalog?: IcebergLocalCatalog;
-  prefix?: string;
-  authenticate: Authenticate;
-  authorize?: Authorize;
-  sql?: SqlServiceOptions;
-  maxRequestBytes?: number;
-  requestTimeoutMs?: number;
-  shutdownTimeoutMs?: number;
-  maxValidatedSnapshots?: number;
-  /** The server closes this store during shutdown. */
-  snapshotValidationCache?: SnapshotValidationCache;
-  allowedHosts?: readonly string[];
-  fileIO?: CatalogFileIO;
-  logger?: ServerLogger;
-  catalogLocationLock?: CatalogLocationLock;
-  /** Enables REST retries with an atomic idempotency store. */
-  idempotency?: CatalogIdempotencyOptions;
-  /** Receives validated scan and commit reports from REST clients. */
-  reportMetrics?: CatalogMetricsReporter;
-  /** Vends table-scoped storage credentials when REST clients request them. */
-  loadStorageCredentials?: CatalogStorageCredentialVendor;
-  /** Signs authorized storage requests on behalf of table clients. */
-  signStorageRequest?: CatalogStorageRequestSigner;
-  /** Adds request-aware configuration, read restrictions, and labels
-   * to table responses. */
-  loadTableEnrichment?: CatalogTableEnrichmentLoader;
-  /** Enables persistent role, grant, and audit management endpoints. */
-  authorizationManagement?: CatalogAuthorizationManagementOptions | false;
-  /** Enables REST scan planning for scan-capable table handles. */
-  scanPlanning?: CatalogScanPlanningOptions | false;
-  closeCatalog?: boolean;
-}
-
-export interface SQLiteCatalogServerOptions
-  extends Omit<IcebergServerOptions, 'catalog' | 'closeCatalog'> {
-  database?: string | URL;
-  warehouse: string | URL;
-  fileIO?: WritableFileIO & CatalogFileIO;
-  name?: string;
-  busyTimeoutMs?: number;
-  strictNamespaces?: boolean;
-}
-
-export interface PostgreSQLCatalogServerOptions
-  extends Omit<IcebergServerOptions, 'catalog' | 'closeCatalog'> {
-  pool: import('iceberg-typescript/sql').PostgreSQLPool;
-  warehouse: string | URL;
-  fileIO?: WritableFileIO & CatalogFileIO;
-  name?: string;
-  strictNamespaces?: boolean;
-  initialize?: boolean;
-}
-
-export interface IcebergCatalogServer {
-  listen(port?: number, host?: string): Promise<{
-    address: string;
-    family: string;
-    port: number;
-  }>;
-  close(): Promise<void>;
-  getMetrics(): {
-    readonly requests: number;
-    readonly failedRequests: number;
-    readonly activeRequests: number;
-    readonly activeSqlRequests: number;
-  };
-}
+export type {
+  CatalogDelegatedRestCatalog,
+  CatalogHttpLimits,
+  CatalogMetadataLimits,
+  CatalogRestLimits,
+  CatalogServerLimits,
+  CatalogSqlLimits,
+  IcebergCatalogServer,
+  IcebergServerOptions,
+  PostgreSQLCatalogServerOptions,
+  SQLiteCatalogServerOptions,
+} from './server-types.js';

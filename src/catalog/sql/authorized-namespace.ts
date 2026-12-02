@@ -1,0 +1,61 @@
+import type { IcebergLocalCatalog } from 'iceberg-sql';
+import type { CatalogLocationLock, IcebergCatalogBackend } from '../types.js';
+import {
+  assertNamespaceLocationAvailable,
+  withCatalogLocationLock,
+} from '../security.js';
+import {
+  assertLocationWithin,
+  namespaceLocationFor,
+  tableLocationLockKey,
+} from '../locations.js';
+
+type CreateNamespace = NonNullable<IcebergLocalCatalog['createNamespace']>;
+type CreateNamespaceArguments = Parameters<CreateNamespace>;
+
+export async function createAuthorizedNamespace(
+  createNamespace: CreateNamespace,
+  catalog: IcebergLocalCatalog,
+  backend: IcebergCatalogBackend,
+  namespace: CreateNamespaceArguments[0],
+  properties: CreateNamespaceArguments[1],
+  options: CreateNamespaceArguments[2],
+  defaultSignal: AbortSignal,
+  catalogLocationLock?: CatalogLocationLock,
+): Promise<Awaited<ReturnType<CreateNamespace>>> {
+  const signal = options?.signal ?? defaultSignal;
+  const namespaceProperties = properties ?? {};
+  const isDefaultLocation = namespaceProperties.location === undefined;
+  const location = namespaceProperties.location ??
+    namespaceLocationFor(backend.warehouse, namespace);
+  if (!isDefaultLocation) {
+    await assertLocationWithin(
+      backend.warehouse,
+      location,
+      true,
+      'Namespace location must be inside the configured warehouse',
+    );
+  }
+  const lockKey = await tableLocationLockKey(backend.warehouse, location);
+  return await withCatalogLocationLock(
+    backend,
+    signal,
+    async () => {
+      await assertNamespaceLocationAvailable(
+        backend,
+        namespace,
+        location,
+        isDefaultLocation,
+        signal,
+      );
+      return await createNamespace.call(
+        catalog,
+        namespace,
+        namespaceProperties,
+        options,
+      );
+    },
+    catalogLocationLock,
+    lockKey,
+  );
+}

@@ -1,4 +1,5 @@
 import type { IcebergLocalCatalog } from 'iceberg-sql';
+import { IcebergError } from 'iceberg-typescript';
 import type { TableMetadata } from 'iceberg-typescript/metadata';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import type { CatalogResource, ResourceAuthorizer } from '../types.js';
@@ -11,6 +12,25 @@ export type MetadataSqlCatalogTable = SqlCatalogTable & {
   readonly metadata: TableMetadata;
   readonly metadataLocation: string;
 };
+
+const metadataTableNames = new Set([
+  'all_data_files',
+  'all_delete_files',
+  'all_entries',
+  'all_files',
+  'all_manifests',
+  'data_files',
+  'delete_files',
+  'entries',
+  'files',
+  'history',
+  'manifests',
+  'metadata_log_entries',
+  'partitions',
+  'position_deletes',
+  'refs',
+  'snapshots',
+]);
 
 export function isTableMetadata(
   candidate: unknown,
@@ -30,6 +50,24 @@ export function isSqlCatalogTable(
 
 export function tableResource(identifier: TableIdentifier): CatalogResource {
   return { kind: 'table', identifier };
+}
+
+export async function authorizeSqlTableRead(
+  identifier: TableIdentifier,
+  authorize: ResourceAuthorizer,
+): Promise<void> {
+  try {
+    await authorize('read', tableResource(identifier));
+  } catch (error) {
+    if (metadataTableNames.has(identifier.name) && error instanceof HttpError &&
+      error.status === 403) {
+      throw new IcebergError(
+        'CATALOG_NOT_FOUND',
+        'The metadata table lookup does not name a physical table',
+      );
+    }
+    throw error;
+  }
 }
 
 const readOnlySqlTableMethods = new Set([
@@ -158,6 +196,9 @@ export function guardWritableSqlTable(
       ) {
         return async (...args: unknown[]) => {
           const signal = abortSignalFrom(args, fallbackSignal);
+          await authorize('write', identifier.namespace.length
+            ? { kind: 'namespace', namespace: identifier.namespace }
+            : { kind: 'catalog' });
           await authorize('write', tableResource(identifier));
           await validatePublishedTable(
             identifier,

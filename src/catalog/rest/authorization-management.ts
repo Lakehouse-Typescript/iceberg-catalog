@@ -30,6 +30,7 @@ const readManagementActions = new Set([
 interface AuthorizationManagementContext {
   request: import('node:http').IncomingMessage;
   response: HttpResponseWriter;
+  url: URL;
   options: IcebergServerOptions;
   principal: CatalogPrincipal;
   authorize: ResourceAuthorizer;
@@ -59,7 +60,7 @@ export async function authorizationManagementRoute(
 ): Promise<boolean> {
   const management = context.options.authorizationManagement;
   if (!management || !isAuthorizationRoute(
-    context.request.url ?? '/',
+    context.url.pathname,
     context.request.method ?? 'GET',
   )) {
     return false;
@@ -76,7 +77,8 @@ export async function authorizationManagementRoute(
   const body = method === 'POST' || method === 'PUT'
     ? await readBody(
       context.request,
-      context.options.maxRequestBytes ?? 4 * 1024 * 1024,
+      context.options.limits?.http?.maxRequestBodyBytes ??
+        4 * 1024 * 1024,
       context.signal,
     )
     : undefined;
@@ -94,8 +96,8 @@ export async function authorizationManagementRoute(
     grantStore: management.grantStore,
     catalogRoleStore: management.catalogRoleStore,
     auditStore: management.auditStore,
-    ...(context.options.maxRequestBytes !== undefined && {
-      maxRequestBytes: context.options.maxRequestBytes,
+    ...(context.options.limits?.http?.maxRequestBodyBytes !== undefined && {
+      maxRequestBytes: context.options.limits.http.maxRequestBodyBytes,
     }),
     authorize: async (authorization) => {
       if (!await authorizeManagementByCatalogAccess(context, authorization)) {
@@ -103,7 +105,7 @@ export async function authorizationManagementRoute(
       }
       return management.authorize
         ? await management.authorize(authorization)
-        : true;
+        : false;
     },
     resolveAuditPrincipal: management.resolveAuditPrincipal ??
       (() => ({ id: context.principal.subject })),
@@ -122,6 +124,30 @@ function isAuthorizationRoute(pathname: string, method: string): boolean {
   }
   if (parts.length === 3 && parts[2] === 'audit-events') {
     return method === 'GET';
+  }
+  if (parts[2] === 'project') {
+    if (parts.length === 3) {
+      return method === 'GET' || method === 'POST';
+    }
+    if (parts.length === 4) {
+      return method === 'GET';
+    }
+    if (parts.length === 5 && parts[4] === 'rename') {
+      return method === 'POST';
+    }
+    return parts.length === 5 && parts[4] === 'warehouse' &&
+      (method === 'GET' || method === 'POST');
+  }
+  if (parts[2] === 'warehouse') {
+    if (parts.length === 3) {
+      return method === 'GET' || method === 'POST';
+    }
+    if (parts.length === 4) {
+      return method === 'GET';
+    }
+    return parts.length === 5 &&
+      (parts[4] === 'rename' || parts[4] === 'activate' ||
+        parts[4] === 'deactivate') && method === 'POST';
   }
   if (
     parts[2] !== 'catalog' || !parts[3]
@@ -167,6 +193,12 @@ async function authorizeManagementByCatalogAccess(
   context: AuthorizationManagementContext,
   authorization: CatalogManagementAuthorizationContext,
 ): Promise<boolean> {
+  if (
+    authorization.action.startsWith('project.') ||
+    authorization.action.startsWith('warehouse.')
+  ) {
+    return true;
+  }
   if (
     authorization.catalogId !== undefined &&
     authorization.catalogId !== context.options.catalog.name

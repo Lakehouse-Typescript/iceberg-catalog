@@ -1,16 +1,16 @@
 import type { IcebergLocalCatalog } from 'iceberg-sql';
-import { IcebergError } from 'iceberg-typescript';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import { canAuthorize, filterAuthorized } from '../access-control.js';
 import type {
   CatalogLocationLock,
+  CatalogLocationLockSet,
   IcebergCatalogBackend,
   ResourceAuthorizer,
 } from '../types.js';
 import {
   assertWritePathsWithin,
+  type TableMetadataValidator,
 } from '../../metadata/guard.js';
-import type { TableMetadataValidator } from '../../metadata/guard.js';
 import {
   failInvalidPublication,
   withUniqueTableLocation,
@@ -28,6 +28,7 @@ import {
   HttpError,
 } from '../../shared/http-utils.js';
 import {
+  authorizeSqlTableRead,
   guardWritableSqlTable,
   isSqlCatalogTable,
   isTableMetadata,
@@ -35,47 +36,11 @@ import {
   validatePublishedTable,
 } from './table-access.js';
 import type { MetadataSqlCatalogTable } from './table-access.js';
+import { createAuthorizedNamespace } from './authorized-namespace.js';
 
 type CreateTableArguments = Parameters<IcebergLocalCatalog['createTable']>;
 type TransactionCreator = NonNullable<IcebergLocalCatalog['createTransaction']>;
 type TransactionArguments = Parameters<TransactionCreator>;
-
-const metadataTableNames = new Set([
-  'all_data_files',
-  'all_delete_files',
-  'all_entries',
-  'all_files',
-  'all_manifests',
-  'data_files',
-  'delete_files',
-  'entries',
-  'files',
-  'history',
-  'manifests',
-  'metadata_log_entries',
-  'partitions',
-  'position_deletes',
-  'refs',
-  'snapshots',
-]);
-
-async function authorizeSqlTableRead(
-  identifier: TableIdentifier,
-  authorize: ResourceAuthorizer,
-): Promise<void> {
-  try {
-    await authorize('read', tableResource(identifier));
-  } catch (error) {
-    if (metadataTableNames.has(identifier.name) && error instanceof HttpError &&
-      error.status === 403) {
-      throw new IcebergError(
-        'CATALOG_NOT_FOUND',
-        'The metadata table lookup does not name a physical table',
-      );
-    }
-    throw error;
-  }
-}
 
 async function iterableToArray<T>(
   values:
@@ -95,6 +60,9 @@ async function visibleNamespaces(
   parent: Parameters<IcebergLocalCatalog['listNamespaces']>[0],
   options: Parameters<IcebergLocalCatalog['listNamespaces']>[1],
 ) {
+  if (parent.length) {
+    await authorize('read', { kind: 'namespace', namespace: parent });
+  }
   const namespaces = await iterableToArray(
     await catalog.listNamespaces(parent, options),
   );
@@ -119,9 +87,20 @@ async function visibleTables(
   namespace: Parameters<IcebergLocalCatalog['listTables']>[0],
   options: Parameters<IcebergLocalCatalog['listTables']>[1],
 ) {
-  const tables = await iterableToArray(
-    await catalog.listTables(namespace, options),
-  );
+  let tables: TableIdentifier[];
+  try {
+    tables = await iterableToArray(
+      await catalog.listTables(namespace, options),
+    );
+  } catch (error) {
+    if (
+      getIcebergErrorCode(error) === 'CATALOG_NOT_FOUND' ||
+      (error instanceof HttpError && error.status === 404)
+    ) {
+      await authorize('read', { kind: 'namespace', namespace });
+    }
+    throw error;
+  }
   const visible = await filterAuthorized(
     tables,
     (table) => canAuthorize(authorize, {
@@ -144,6 +123,12 @@ async function loadAuthorizedSqlTable(
   defaultSignal: AbortSignal,
 ): Promise<MetadataSqlCatalogTable> {
   assertSafeIdentifier(identifier);
+  await authorize(
+    'read',
+    identifier.namespace.length
+      ? { kind: 'namespace', namespace: identifier.namespace }
+      : { kind: 'catalog' },
+  );
   await authorizeSqlTableRead(identifier, authorize);
   const table = await catalog.loadTable(identifier, options);
   if (!isSqlCatalogTable(table)) {
@@ -191,6 +176,7 @@ async function createAuthorizedTable(
   authorize: ResourceAuthorizer,
   validateTable: TableMetadataValidator,
   catalogLocationLock: CatalogLocationLock | undefined,
+  catalogLocationLockSet: CatalogLocationLockSet | undefined,
   defaultSignal: AbortSignal,
   identifier: CreateTableArguments[0],
   schema: CreateTableArguments[1],
@@ -226,9 +212,20 @@ async function createAuthorizedTable(
     location,
     signal,
     async (selectedLocation) => {
+      const currentNamespaceLocation = await loadNamespaceLocation(
+        backend,
+        backend.warehouse,
+        identifier.namespace,
+        signal,
+      );
+      await assertTableLocationWithinNamespace(
+        backend.warehouse,
+        currentNamespaceLocation,
+        selectedLocation,
+      );
       await ensureSelectedLocation(
         backend,
-        namespaceLocation,
+        currentNamespaceLocation,
         selectedLocation,
         location,
         definition?.properties,
@@ -256,6 +253,8 @@ async function createAuthorizedTable(
     },
     catalogLocationLock,
     definition?.location === undefined,
+    location,
+    catalogLocationLockSet,
   );
 }
 
@@ -293,6 +292,7 @@ async function publishTransactionTable(
   authorize: ResourceAuthorizer,
   validateTable: TableMetadataValidator,
   catalogLocationLock: CatalogLocationLock | undefined,
+  catalogLocationLockSet: CatalogLocationLockSet | undefined,
   identifier: TransactionArguments[0],
   schema: TransactionArguments[1],
   work: TransactionArguments[2],
@@ -300,7 +300,6 @@ async function publishTransactionTable(
   options: TransactionArguments[4],
   signal: AbortSignal,
   location: string,
-  namespaceLocation: string,
 ) {
   return withUniqueTableLocation(
     backend,
@@ -308,9 +307,20 @@ async function publishTransactionTable(
     location,
     signal,
     async (selectedLocation) => {
+      const currentNamespaceLocation = await loadNamespaceLocation(
+        backend,
+        backend.warehouse,
+        identifier.namespace,
+        signal,
+      );
+      await assertTableLocationWithinNamespace(
+        backend.warehouse,
+        currentNamespaceLocation,
+        selectedLocation,
+      );
       await ensureSelectedLocation(
         backend,
-        namespaceLocation,
+        currentNamespaceLocation,
         selectedLocation,
         location,
         definition?.properties,
@@ -345,6 +355,8 @@ async function publishTransactionTable(
     },
     catalogLocationLock,
     definition?.location === undefined,
+    location,
+    catalogLocationLockSet,
   );
 }
 
@@ -355,6 +367,7 @@ async function createAuthorizedTransaction(
   authorize: ResourceAuthorizer,
   validateTable: TableMetadataValidator,
   catalogLocationLock: CatalogLocationLock | undefined,
+  catalogLocationLockSet: CatalogLocationLockSet | undefined,
   defaultSignal: AbortSignal,
   identifier: TransactionArguments[0],
   schema: TransactionArguments[1],
@@ -399,6 +412,7 @@ async function createAuthorizedTransaction(
     authorize,
     validateTable,
     catalogLocationLock,
+    catalogLocationLockSet,
     identifier,
     schema,
     work,
@@ -406,7 +420,6 @@ async function createAuthorizedTransaction(
     options,
     signal,
     location,
-    namespaceLocation,
   );
 }
 
@@ -416,6 +429,7 @@ export function authorizedSqlCatalog(
   authorize: ResourceAuthorizer,
   validateTable: TableMetadataValidator,
   catalogLocationLock: CatalogLocationLock | undefined,
+  catalogLocationLockSet: CatalogLocationLockSet | undefined,
 ): IcebergLocalCatalog {
   const defaultSignal = new AbortController().signal;
   const createTransaction = catalog.createTransaction;
@@ -447,11 +461,15 @@ export function authorizedSqlCatalog(
           'UnsupportedOperationException',
         );
       }
-      return await createNamespace.call(
+      return await createAuthorizedNamespace(
+        createNamespace,
         catalog,
+        backend,
         namespace,
         properties,
         options,
+        defaultSignal,
+        catalogLocationLock,
       );
     },
     async createTable(identifier, schema, definition) {
@@ -461,6 +479,7 @@ export function authorizedSqlCatalog(
         authorize,
         validateTable,
         catalogLocationLock,
+        catalogLocationLockSet,
         defaultSignal,
         identifier,
         schema,
@@ -476,6 +495,7 @@ export function authorizedSqlCatalog(
           authorize,
           validateTable,
           catalogLocationLock,
+          catalogLocationLockSet,
           defaultSignal,
           identifier,
           schema,

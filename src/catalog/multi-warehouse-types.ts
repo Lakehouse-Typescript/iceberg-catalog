@@ -13,6 +13,17 @@ export interface IcebergMultiWarehouseServerOptions {
   >;
   /** Defaults to the first configured warehouse. */
   readonly defaultWarehouse?: string;
+  /** Resolve and lazily open registry-managed warehouses by ID or reference. */
+  readonly resolveWarehouse?: (
+    reference: string,
+  ) => Promise<IcebergWarehouseRuntimeResolution | undefined>;
+}
+
+export interface IcebergWarehouseRuntimeResolution {
+  /** Stable REST prefix for the resolved warehouse. */
+  readonly id: string;
+  /** Open the warehouse runtime after its registry entry is confirmed active. */
+  readonly load: () => Promise<Omit<IcebergServerOptions, 'prefix'>>;
 }
 
 export interface SQLiteWarehouseRouteOptions {

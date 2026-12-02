@@ -1,11 +1,11 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import {
-  createRemoteJWKSet,
-  errors,
-  jwtVerify,
-} from 'jose';
 import { IcebergError } from 'iceberg-typescript';
 import type { Authenticate, OidcJwtAuthenticatorOptions } from './types.js';
+import {
+  createOidcJwtVerifier,
+  isSupportedOidcJwtAlgorithm,
+  type VerifiedOidcJwt,
+} from './oidc-jwt-crypto.js';
 import { HttpError } from '../shared/http-utils.js';
 import { isRecord } from '../shared/value-utils.js';
 
@@ -16,14 +16,13 @@ const defaultOidcJwtAlgorithms = [
   'ES384',
   'ES512',
   'EdDSA',
+  'Ed25519',
+  'Ed448',
 ];
-const supportedOidcJwtAlgorithms = new Set([
-  ...defaultOidcJwtAlgorithms,
-  'RS384',
-  'RS512',
-  'PS384',
-  'PS512',
-]);
+const defaultOidcAccessTokenTypes = [
+  'at+jwt',
+  'application/at+jwt',
+];
 const discoveryTimeoutMs = 5_000;
 
 interface ValidatedOidcJwtOptions {
@@ -33,6 +32,7 @@ interface ValidatedOidcJwtOptions {
   algorithms: string[];
   clockToleranceSeconds: number;
   jwksTimeoutMs: number;
+  acceptedTokenTypes: ReadonlySet<string>;
   claimMapping: Readonly<Record<string, string>>;
 }
 
@@ -41,13 +41,6 @@ function isLoopbackHost(hostname: string): boolean {
   return normalizedHostname === 'localhost' ||
     normalizedHostname === '127.0.0.1' ||
     normalizedHostname === '[::1]';
-}
-
-function isAscii(value: string): boolean {
-  return Array.from(value).every((character) => {
-    const codePoint = character.codePointAt(0);
-    return codePoint !== undefined && codePoint <= 0x7f;
-  });
 }
 
 function isNonEmptyStringArray(value: unknown): value is readonly string[] {
@@ -128,7 +121,7 @@ function validateOidcJwtOptions(
   if (
     !isNonEmptyStringArray(configuredAlgorithms) ||
     configuredAlgorithms.some((algorithm) =>
-      !supportedOidcJwtAlgorithms.has(algorithm))
+      !isSupportedOidcJwtAlgorithm(algorithm))
   ) {
     throw new TypeError(
       'algorithms must contain supported asymmetric JWT algorithms',
@@ -144,6 +137,13 @@ function validateOidcJwtOptions(
     jwksTimeoutMs < 1 || jwksTimeoutMs > 30_000) {
     throw new TypeError('jwksTimeoutMs must be from 1 to 30000');
   }
+  const acceptedTypes = options.acceptedTokenTypes ??
+    defaultOidcAccessTokenTypes;
+  if (!isNonEmptyStringArray(acceptedTypes)) {
+    throw new TypeError(
+      'acceptedTokenTypes must contain at least one non-empty value',
+    );
+  }
   return {
     issuer: options.issuer,
     issuerUrl,
@@ -151,6 +151,8 @@ function validateOidcJwtOptions(
     algorithms: [...configuredAlgorithms],
     clockToleranceSeconds,
     jwksTimeoutMs,
+    acceptedTokenTypes: new Set(acceptedTypes.map((type) =>
+      type.toLowerCase())),
     claimMapping: validateOidcJwtClaimMapping(options.claimMapping),
   };
 }
@@ -212,7 +214,13 @@ async function discoverJwksUri(
     );
   }
   try {
-    return trustedHttpsUrl(configuration.jwks_uri, 'jwks_uri', true);
+    const allowLoopbackHttp = issuerUrl.protocol === 'http:' &&
+      isLoopbackHost(issuerUrl.hostname);
+    return trustedHttpsUrl(
+      configuration.jwks_uri,
+      'jwks_uri',
+      allowLoopbackHttp,
+    );
   } catch (cause) {
     throw new IcebergError(
       'SERVICE_UNAVAILABLE',
@@ -229,16 +237,6 @@ function bearerValue(request: Parameters<Authenticate>[0]): string | undefined {
   }
   const match = /^Bearer[\t ]+([^\s]+)$/iu.exec(authorization);
   return match?.[1];
-}
-
-function isRejectedJwt(error: unknown): boolean {
-  return error instanceof errors.JWTExpired ||
-    error instanceof errors.JWTClaimValidationFailed ||
-    error instanceof errors.JWTInvalid ||
-    error instanceof errors.JWSInvalid ||
-    error instanceof errors.JWSSignatureVerificationFailed ||
-    error instanceof errors.JOSEAlgNotAllowed ||
-    error instanceof errors.JWKSNoMatchingKey;
 }
 
 export function bearerToken(token: string): Authenticate {
@@ -268,53 +266,46 @@ export async function createOidcJwtAuthenticator(
 ): Promise<Authenticate> {
   const settings = validateOidcJwtOptions(options);
   const jwksUri = await discoverJwksUri(settings.issuer, settings.issuerUrl);
-  const jwks = createRemoteJWKSet(jwksUri, {
-    timeoutDuration: settings.jwksTimeoutMs,
-  });
+  const verifyToken = createOidcJwtVerifier(jwksUri, settings);
   return async (request) => {
     const token = bearerValue(request);
     if (!token) {
       return;
     }
+    let jwt: VerifiedOidcJwt | undefined;
     try {
-      const { payload } = await jwtVerify(token, jwks, {
-        issuer: settings.issuer,
-        audience: settings.audience,
-        algorithms: settings.algorithms,
-        clockTolerance: settings.clockToleranceSeconds,
-        requiredClaims: ['exp', 'sub'],
-      });
-      if (
-        typeof payload.sub !== 'string' ||
-        payload.sub.length === 0 ||
-        payload.sub.length > 255 ||
-        !isAscii(payload.sub)
-      ) {
-        return;
-      }
-      const mappedAttributes: [string, string][] = [];
-      for (const [attribute, claim] of Object.entries(settings.claimMapping)) {
-        const value = payload[claim];
-        if (Object.hasOwn(payload, claim) && typeof value === 'string') {
-          mappedAttributes.push([attribute, value]);
-        }
-      }
-      return {
-        subject: payload.sub,
-        ...(mappedAttributes.length > 0 && {
-          attributes: Object.freeze(Object.fromEntries(mappedAttributes)),
-        }),
-        claims: Object.freeze({ ...payload }),
-      };
-    } catch (error) {
-      if (isRejectedJwt(error)) {
-        return;
-      }
+      jwt = await verifyToken(token);
+    } catch {
       throw new HttpError(
         503,
         'OIDC token verification is unavailable',
         'ServiceUnavailableException',
       );
     }
+    if (
+      !jwt ||
+      typeof jwt.protectedHeader.typ !== 'string' ||
+      !settings.acceptedTokenTypes.has(jwt.protectedHeader.typ.toLowerCase())
+    ) {
+      return;
+    }
+    const subject = jwt.payload.sub;
+    if (typeof subject !== 'string') {
+      return;
+    }
+    const mappedAttributes: [string, string][] = [];
+    for (const [attribute, claim] of Object.entries(settings.claimMapping)) {
+      const value = jwt.payload[claim];
+      if (Object.hasOwn(jwt.payload, claim) && typeof value === 'string') {
+        mappedAttributes.push([attribute, value]);
+      }
+    }
+    return {
+      subject,
+      ...(mappedAttributes.length > 0 && {
+        attributes: Object.freeze(Object.fromEntries(mappedAttributes)),
+      }),
+      claims: Object.freeze({ ...jwt.payload }),
+    };
   };
 }
