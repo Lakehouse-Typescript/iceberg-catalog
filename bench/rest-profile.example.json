@@ -1,0 +1,106 @@
+{
+  "name": "local Iceberg REST comparison",
+  "workloadsModule": "./rest-workloads.mjs",
+  "metadata": {
+    "postgres": "16",
+    "storage": "SeaweedFS 4.56; shared local S3-compatible object store",
+    "serviceVersions": {
+      "polaris": "1.9.1",
+      "lakekeeper": "0.15.1"
+    },
+    "fixture": "analytics.events and 201 namespaces for the pilot; larger fixtures are listed in WORKLOADS.md"
+  },
+  "measurement": {
+    "warmupMs": 15000,
+    "durationMs": 60000,
+    "rounds": 3,
+    "concurrency": [1, 8, 32],
+    "requestTimeoutMs": 30000
+  },
+  "services": {
+    "iceberg-catalog": {
+      "baseUrl": "http://127.0.0.1:18181",
+      "auth": {
+        "type": "bearerEnv",
+        "tokenEnv": "ICEBERG_CATALOG_BENCH_TOKEN"
+      },
+      "routes": {
+        "config": "/v1/config",
+        "namespaceList": "/v1/namespaces",
+        "namespaceCreate": "/v1/namespaces",
+        "namespaceDetail": "/v1/namespaces/{{namespace}}",
+        "namespaceUnique": "/v1/namespaces/{{unique}}",
+        "namespaceProperties": "/v1/namespaces/{{namespace}}/properties",
+        "tableList": "/v1/namespaces/{{namespace}}/tables",
+        "tableCreate": "/v1/namespaces/{{namespace}}/tables",
+        "table": "/v1/namespaces/{{namespace}}/tables/{{table}}",
+        "tableUnique": "/v1/namespaces/analytics/tables/{{unique}}",
+        "tableUniqueRenamed": "/v1/namespaces/analytics/tables/{{unique}}-renamed",
+        "tableRegister": "/v1/namespaces/analytics/register",
+        "tableSourceUnique": "/v1/namespaces/analytics/tables/{{unique}}-source",
+        "tableRename": "/v1/tables/rename"
+      },
+      "variables": {
+        "namespace": "analytics",
+        "table": "events"
+      }
+    },
+    "polaris": {
+      "baseUrl": "http://127.0.0.1:18182",
+      "auth": {
+        "type": "oauthClientCredentials",
+        "tokenPath": "/api/catalog/v1/oauth/tokens",
+        "clientId": "root",
+        "clientSecretEnv": "POLARIS_BENCH_CLIENT_SECRET",
+        "scope": "PRINCIPAL_ROLE:ALL"
+      },
+      "routes": {
+        "config": "/api/catalog/v1/config?warehouse=bench_polaris",
+        "namespaceList": "/api/catalog/v1/bench_polaris/namespaces",
+        "namespaceCreate": "/api/catalog/v1/bench_polaris/namespaces",
+        "namespaceDetail": "/api/catalog/v1/bench_polaris/namespaces/{{namespace}}",
+        "namespaceUnique": "/api/catalog/v1/bench_polaris/namespaces/{{unique}}",
+        "namespaceProperties": "/api/catalog/v1/bench_polaris/namespaces/{{namespace}}/properties",
+        "tableList": "/api/catalog/v1/bench_polaris/namespaces/{{namespace}}/tables",
+        "tableCreate": "/api/catalog/v1/bench_polaris/namespaces/{{namespace}}/tables",
+        "table": "/api/catalog/v1/bench_polaris/namespaces/{{namespace}}/tables/{{table}}",
+        "tableUnique": "/api/catalog/v1/bench_polaris/namespaces/analytics/tables/{{unique}}",
+        "tableUniqueRenamed": "/api/catalog/v1/bench_polaris/namespaces/analytics/tables/{{unique}}-renamed",
+        "tableRegister": "/api/catalog/v1/bench_polaris/namespaces/analytics/register",
+        "tableSourceUnique": "/api/catalog/v1/bench_polaris/namespaces/analytics/tables/{{unique}}-source",
+        "tableRename": "/api/catalog/v1/bench_polaris/tables/rename"
+      },
+      "variables": {
+        "namespace": "analytics",
+        "table": "events"
+      }
+    },
+    "lakekeeper": {
+      "baseUrl": "http://127.0.0.1:18183",
+      "auth": {
+        "type": "bearerEnv",
+        "tokenEnv": "LAKEKEEPER_BENCH_TOKEN"
+      },
+      "routes": {
+        "config": "/catalog/v1/config?warehouse=bench-lakekeeper",
+        "namespaceList": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces",
+        "namespaceCreate": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces",
+        "namespaceDetail": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces/{{namespace}}",
+        "namespaceUnique": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces/{{unique}}",
+        "namespaceProperties": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces/{{namespace}}/properties",
+        "tableList": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces/{{namespace}}/tables",
+        "tableCreate": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces/{{namespace}}/tables",
+        "table": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces/{{namespace}}/tables/{{table}}",
+        "tableUnique": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces/analytics/tables/{{unique}}",
+        "tableUniqueRenamed": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces/analytics/tables/{{unique}}-renamed",
+        "tableRegister": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces/analytics/register",
+        "tableSourceUnique": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/namespaces/analytics/tables/{{unique}}-source",
+        "tableRename": "/catalog/v1/01a232b9-ec69-735d-8784-b478056570f8/tables/rename"
+      },
+      "variables": {
+        "namespace": "analytics",
+        "table": "events"
+      }
+    }
+  }
+}

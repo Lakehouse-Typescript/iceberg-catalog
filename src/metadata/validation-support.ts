@@ -34,8 +34,7 @@ const retainedSnapshotFilesWithBudget: RetainedSnapshotFilesWithBudget =
   retainedSnapshotFiles;
 
 const directoryListingConcurrency = 4;
-const snapshotValidationBucketBits = 13;
-const snapshotValidationBucketCount = 1 << snapshotValidationBucketBits;
+export const snapshotValidationBatchSize = 16;
 
 export interface SnapshotValidationRecord {
   readonly snapshotCount: number;
@@ -121,30 +120,61 @@ export function createSnapshotBatches(
   root: string,
 ): SnapshotValidationBatch[] {
   const layoutKey = snapshotLayoutKey(metadata['format-version'], root);
-  const snapshots = metadata.snapshots ?? [];
-  const buckets = new Map<number, {
-    keys: string[];
-    snapshots: NonNullable<TableMetadata['snapshots']>[number][];
-  }>();
-  for (const snapshot of snapshots) {
-    const key = snapshotKey(layoutKey, snapshot);
-    const digest = Buffer.from(key, 'base64url');
-    const bucketIndex = (((digest[0] ?? 0) << 8) |
-      (digest[1] ?? 0)) & (snapshotValidationBucketCount - 1);
-    let bucket = buckets.get(bucketIndex);
-    if (!bucket) {
-      bucket = { keys: [], snapshots: [] };
-      buckets.set(bucketIndex, bucket);
+  const entries = (metadata.snapshots ?? []).map((snapshot) => ({
+    snapshot,
+    key: snapshotKey(layoutKey, snapshot),
+  }));
+  const batches: SnapshotValidationBatch[] = [];
+  const split = (group: typeof entries, keyOffset: number): void => {
+    if (group.length <= snapshotValidationBatchSize) {
+      if (group.length) {
+        batches.push({
+          key: snapshotBatchKey(group.map((entry) => entry.key)),
+          snapshots: group.map((entry) => entry.snapshot),
+        });
+      }
+      return;
     }
-    bucket.keys.push(key);
-    bucket.snapshots.push(snapshot);
-  }
-  return [...buckets.entries()]
-    .sort(([left], [right]) => left - right)
-    .map(([, bucket]) => ({
-      key: snapshotBatchKey(bucket.keys),
-      snapshots: bucket.snapshots,
-    }));
+    const partitions = new Map<string, typeof entries>();
+    for (const entry of group) {
+      const partitionKey = entry.key[keyOffset] ?? '';
+      const partition = partitions.get(partitionKey) ?? [];
+      partition.push(entry);
+      partitions.set(partitionKey, partition);
+    }
+    const firstEntry = group[0];
+    if (
+      partitions.size === 1 && firstEntry &&
+      keyOffset >= firstEntry.key.length
+    ) {
+      const ordered = [...group].sort((left, right) => {
+        if (left.key < right.key) {
+          return -1;
+        }
+        return left.key > right.key ? 1 : 0;
+      });
+      for (let offset = 0; offset < ordered.length;
+        offset += snapshotValidationBatchSize) {
+        const batch = ordered.slice(
+          offset,
+          offset + snapshotValidationBatchSize,
+        );
+        batches.push({
+          key: snapshotBatchKey(batch.map((entry) => entry.key)),
+          snapshots: batch.map((entry) => entry.snapshot),
+        });
+      }
+      return;
+    }
+    for (const key of [...partitions.keys()].sort()) {
+      const partition = partitions.get(key);
+      if (partition) {
+        split(partition, keyOffset + 1);
+      }
+    }
+  };
+  split(entries, 0);
+  return batches;
 }
 
 export function canonicalStoragePath(path: string): string {
@@ -343,7 +373,7 @@ async function readCurrentVersions(
   directories: ReadonlyMap<string, ReadonlySet<string>>,
   signal: AbortSignal | undefined,
   withinRoot: LocationChecker | undefined,
-  directDirectories: ReadonlySet<string>,
+  _directDirectories: ReadonlySet<string>,
 ): Promise<Map<string, SnapshotValidationDependency> | undefined> {
   const scopedIO = fileIOWithin(fileIO, root, undefined, withinRoot);
   const listFiles = scopedIO.listFiles;
@@ -428,9 +458,7 @@ async function readCurrentVersions(
     return complete;
   };
   for (const [directory, expectedPaths] of directories) {
-    if (
-      getFileVersion || directDirectories.has(directory) || !listFiles
-    ) {
+    if (getFileVersion || !listFiles) {
       for (const path of expectedPaths) {
         directPaths.push(path);
         if (directPaths.length === pathBatchSize && !await readDirectBatch()) {

@@ -1,0 +1,69 @@
+{
+  "profile": "local Iceberg REST comparison",
+  "metadata": {
+    "postgres": "16",
+    "storage": "SeaweedFS 4.56; shared local S3-compatible object store",
+    "serviceVersions": {
+      "polaris": "1.9.1",
+      "lakekeeper": "0.15.1"
+    },
+    "fixture": "Equal 20-field, no-snapshot analytics tables created on local PostgreSQL and Lakekeeper; local and Lakekeeper both use Seaweed S3, with a unique local prefix",
+    "method": "1x 500 ms warmup and one 1.5 s round at concurrency 1, 8 and 32; local PostgreSQL pool 64; Lakekeeper unauthenticated; CPU/RSS unsampled"
+  },
+  "startedAt": "2026-12-02T00:22:04.552Z",
+  "completedAt": "2026-12-02T00:22:06.751Z",
+  "runtime": {
+    "node": "v24.16.0",
+    "platform": "linux-x64",
+    "cpu": "12th Gen Intel(R) Core(TM) i9-12900HK",
+    "logicalCpus": 20,
+    "totalMemoryBytes": 65732763648
+  },
+  "measurement": {
+    "warmupMs": 500,
+    "durationMs": 1500,
+    "rounds": 1,
+    "concurrency": [
+      1
+    ],
+    "requestTimeoutMs": 30000
+  },
+  "results": [
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 1,
+      "service": "iceberg-catalog",
+      "warmupMs": 500,
+      "durationMs": 1500,
+      "concurrency": 1,
+      "elapsedMs": 1634.2,
+      "requestCount": 36,
+      "successfulRequests": 36,
+      "failedRequests": 0,
+      "requestsPerSecond": 22.03,
+      "successfulRequestsPerSecond": 22.03,
+      "statusCounts": {
+        "200": 36
+      },
+      "bytesReceived": 854576,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 36,
+      "successfulSequences": 36,
+      "failedSequences": 0,
+      "sequencesPerSecond": 22.03,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 43.167,
+        "p95Ms": 52.737,
+        "p99Ms": 134.724
+      },
+      "sequenceLatency": {
+        "p50Ms": 43.284,
+        "p95Ms": 52.845,
+        "p99Ms": 134.856
+      }
+    }
+  ]
+}

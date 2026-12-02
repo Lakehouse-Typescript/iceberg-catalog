@@ -1,4 +1,5 @@
 import type { FileIO } from 'iceberg-typescript/storage';
+import { localFileIO } from 'iceberg-typescript/storage';
 import {
   parseMetadata,
   stringifyIcebergJson,
@@ -6,6 +7,7 @@ import {
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import type { TableMetadata } from 'iceberg-typescript/metadata';
 import type {
+  CatalogFileIO,
   CatalogTableHandle,
   IcebergCatalogBackend,
   SnapshotValidationCache,
@@ -26,7 +28,10 @@ import {
   hasValidMetadataCache,
   loadValidSnapshotBatches,
 } from './cache-lookups.js';
-import type { ValidationContext } from './validation-context.js';
+import type {
+  InFlightMetadataValidation,
+  ValidationContext,
+} from './validation-context.js';
 import {
   canonicalStoragePath,
   createMetadataCacheKey,
@@ -34,6 +39,7 @@ import {
   currentFileVersions,
   parentStoragePath,
   referencedMetadataPaths,
+  snapshotValidationBatchSize,
   snapshotManifestRoots,
 } from './validation-support.js';
 import type {
@@ -43,11 +49,13 @@ import type {
 } from './validation-support.js';
 import { validateSnapshotBatch } from './validation-batch.js';
 import { HttpError } from '../shared/http-utils.js';
+import { localFileVersion } from './local-file-version.js';
+import { stableBatchDependencies } from './validation-stability.js';
+import { coalesceMetadataValidation } from './validation-flight.js';
 
 const defaultMaximumValidatedSnapshots = 100_000;
 const maximumSnapshotValidationEntries = 10_000_000;
 const defaultMaximumPersistedSnapshots = 1_000_000;
-const snapshotValidationBatchSize = 16;
 const maximumCachedMetadataEntries = 10_000;
 const maximumSnapshotValidationCacheBytes = 32 * 1024 * 1024;
 const maximumMetadataValidationCacheBytes = 16 * 1024 * 1024;
@@ -108,9 +116,12 @@ export function createTableMetadataValidator(
       maximumValidatedSnapshots > 0
     ? maximumValidatedSnapshots
     : defaultMaximumValidatedSnapshots;
+  const validationFileIO: CatalogFileIO = fileIO === localFileIO
+    ? { ...fileIO, getFileVersion: localFileVersion }
+    : fileIO;
   const context: ValidationContext = {
     warehouse,
-    fileIO,
+    fileIO: validationFileIO,
     catalog,
     maximumSnapshots,
     batchSize: Math.min(snapshotValidationBatchSize, maximumSnapshots),
@@ -129,12 +140,50 @@ export function createTableMetadataValidator(
       maximumMetadataValidationCacheBytes,
       estimatedMetadataRecordBytes,
     ),
+    inFlight: new Map<string, InFlightMetadataValidation>(),
   };
   return (identifier, table, options = {}) =>
     validateTableMetadata(context, identifier, table, options.signal);
 }
 
 async function validateTableMetadata(
+  context: ValidationContext,
+  identifier: TableIdentifier,
+  table: CatalogTableHandle,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  assertSafeIdentifier(identifier);
+  signal?.throwIfAborted();
+  if ((table.metadata.snapshots?.length ?? 0) > context.maximumSnapshots) {
+    throw new HttpError(
+      413,
+      'Table snapshot count exceeds the validation limit',
+      'PayloadTooLargeException',
+    );
+  }
+  const flightKey = JSON.stringify([
+    identifier.namespace,
+    identifier.name,
+    createMetadataCacheKey(
+      table.metadataLocation,
+      table.metadata.location,
+      stringifyIcebergJson(table.metadata),
+    ),
+  ]);
+  await coalesceMetadataValidation(
+    context.inFlight,
+    flightKey,
+    (validationSignal) => validateTableMetadataUnshared(
+      context,
+      identifier,
+      table,
+      validationSignal,
+    ),
+    signal,
+  );
+}
+
+async function validateTableMetadataUnshared(
   context: ValidationContext,
   identifier: TableIdentifier,
   table: CatalogTableHandle,
@@ -243,19 +292,14 @@ async function validatePendingBatches(
     'partition-statistics': [],
     'metadata-log': [],
   };
-  const dependenciesByBatch = new Map<string, Set<string>>();
-  const observedVersionsByBatch = new Map<
-    string,
-    Map<string, SnapshotValidationDependency>
-  >();
+  const observedVersions = new Map<string, SnapshotValidationDependency>();
+  const readManifests = new Set<string>();
   const workBudget = {
     maximum: maximumSnapshotValidationEntries,
     count: 0,
   };
-  const readManifests = new Set<string>();
   const versionedBefore = await readVersionedManifestRoots(details);
   for (const batch of pendingBatches) {
-    const observedVersions = new Map<string, SnapshotValidationDependency>();
     const dependencies = await validateSnapshotBatch(
       context.fileIO,
       snapshotMetadata,
@@ -268,16 +312,15 @@ async function validatePendingBatches(
       readManifests,
     );
     if (dependencies) {
-      dependenciesByBatch.set(batch.key, dependencies);
-      observedVersionsByBatch.set(batch.key, observedVersions);
+      await cacheStableSnapshotBatch(
+        details,
+        batch,
+        dependencies,
+        observedVersions,
+        versionedBefore,
+      );
     }
   }
-  await cacheStableSnapshotBatches(
-    details,
-    dependenciesByBatch,
-    observedVersionsByBatch,
-    versionedBefore,
-  );
 }
 
 async function readVersionedManifestRoots(
@@ -301,20 +344,17 @@ function* versionedManifestPaths(
   }
 }
 
-async function cacheStableSnapshotBatches(
+async function cacheStableSnapshotBatch(
   details: PendingValidationContext,
-  dependenciesByBatch: ReadonlyMap<string, ReadonlySet<string>>,
-  observedVersionsByBatch: ReadonlyMap<
-    string,
-    ReadonlyMap<string, SnapshotValidationDependency>
-  >,
+  batch: SnapshotValidationBatch,
+  paths: ReadonlySet<string>,
+  observedVersions: ReadonlyMap<string, SnapshotValidationDependency>,
   versionedBefore:
     ReadonlyMap<string, SnapshotValidationDependency> | undefined,
 ): Promise<void> {
   const {
     context,
     root,
-    pendingBatches,
     signal,
     withinRoot,
     directDirectories,
@@ -322,87 +362,29 @@ async function cacheStableSnapshotBatches(
   const versions = await currentFileVersions(
     context.fileIO,
     root,
-    batchDependencyPaths(dependenciesByBatch),
+    paths,
     signal,
     withinRoot,
     directDirectories,
   );
-  const persistentEntries: SnapshotValidationCacheEntry[] = [];
-  for (const batch of pendingBatches) {
-    const paths = dependenciesByBatch.get(batch.key);
-    if (!paths) {
-      continue;
-    }
-    const stable = stableBatchDependencies(
-      paths,
-      versions,
-      versionedBefore,
-      observedVersionsByBatch.get(batch.key),
-    );
-    if (!stable) {
-      continue;
-    }
-    context.validated.set(batch.key, {
-      snapshotCount: batch.snapshots.length,
-      dependencies: stable,
-    });
-    persistentEntries.push({ key: batch.key, dependencies: stable });
-  }
-  await savePersistentBatchEntries(context, persistentEntries, signal);
-}
-
-function* batchDependencyPaths(
-  dependenciesByBatch: ReadonlyMap<string, ReadonlySet<string>>,
-): Generator<string, void, unknown> {
-  for (const dependencies of dependenciesByBatch.values()) {
-    yield* dependencies;
-  }
-}
-
-function stableBatchDependencies(
-  paths: ReadonlySet<string>,
-  versions: ReadonlyMap<string, SnapshotValidationDependency> | undefined,
-  versionedBefore:
-    ReadonlyMap<string, SnapshotValidationDependency> | undefined,
-  observedVersions?: ReadonlyMap<string, SnapshotValidationDependency>,
-): SnapshotValidationDependency[] | undefined {
-  const canonicalPaths = new Set<string>();
-  for (const path of paths) {
-    canonicalPaths.add(canonicalStoragePath(path));
-  }
-  let dependencies: SnapshotValidationDependency[] | undefined;
-  if (!canonicalPaths.size) {
-    dependencies = [];
-  } else if (versions !== undefined) {
-    dependencies = [];
-    for (const path of canonicalPaths) {
-      const dependency = versions.get(path);
-      if (dependency) {
-        dependencies.push(dependency);
-      }
-    }
-    dependencies.sort((left, right) => left.path.localeCompare(right.path));
-  }
-  if (!dependencies || dependencies.length !== canonicalPaths.size) {
+  const stable = stableBatchDependencies(
+    paths,
+    versions,
+    versionedBefore,
+    observedVersions,
+  );
+  if (!stable) {
     return;
   }
-  let unchanged = true;
-  for (const path of canonicalPaths) {
-    const before = versionedBefore?.get(path);
-    const after = versions?.get(path);
-    const observed = observedVersions?.get(path);
-    if (before && (before.version !== after?.version ||
-      before.lastModifiedMs !== after?.lastModifiedMs)) {
-      unchanged = false;
-      break;
-    }
-    if (!before && (!observed || !after?.version.startsWith('content:') ||
-      observed.version !== after.version)) {
-      unchanged = false;
-      break;
-    }
-  }
-  return unchanged ? dependencies : undefined;
+  context.validated.set(batch.key, {
+    snapshotCount: batch.snapshots.length,
+    dependencies: stable,
+  });
+  await savePersistentBatchEntries(
+    context,
+    [{ key: batch.key, dependencies: stable }],
+    signal,
+  );
 }
 
 async function savePersistentBatchEntries(

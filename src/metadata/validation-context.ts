@@ -18,4 +18,12 @@ export interface ValidationContext {
   readonly persistentCache: SnapshotValidationCache | undefined;
   readonly validated: LruMap<string, SnapshotValidationRecord>;
   readonly validatedMetadata: LruMap<string, MetadataValidationRecord>;
+  readonly inFlight: Map<string, InFlightMetadataValidation>;
+}
+
+export interface InFlightMetadataValidation {
+  readonly controller: AbortController;
+  waiters: number;
+  settled: boolean;
+  promise: Promise<void>;
 }

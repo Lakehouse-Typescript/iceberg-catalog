@@ -7,3 +7,4 @@ coverage/
 catalog.sqlite
 warehouse/
 review-bundle/
+bench/warehouse-lock-pilot-*/

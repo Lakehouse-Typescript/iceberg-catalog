@@ -3,7 +3,6 @@ export function awaitWithSignal<T>(
   signal: AbortSignal,
   onLateValue?: (lateValue: T) => void,
 ): Promise<T> {
-  signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     let settled = false;
     const cleanup = () => signal.removeEventListener('abort', onAbort);

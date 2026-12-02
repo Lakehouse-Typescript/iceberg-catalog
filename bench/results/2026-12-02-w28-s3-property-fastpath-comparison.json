@@ -1,0 +1,491 @@
+{
+  "profile": "W28 current build on shared SeaweedFS",
+  "metadata": {
+    "postgres": "PostgreSQL 16; isolated scratch catalog pool max 15",
+    "storage": "SeaweedFS shared local S3-compatible store; isolated iceberg-catalog prefix; existing Lakekeeper benchmark fixture",
+    "fixture": "Matching 20-field, no-snapshot analytics tables",
+    "method": "500 ms warmup and two 2 s rounds at concurrency 1, 8, and 32; CPU/RSS unsampled"
+  },
+  "startedAt": "2026-12-02T02:51:08.638Z",
+  "completedAt": "2026-12-02T02:51:51.218Z",
+  "runtime": {
+    "node": "v24.16.0",
+    "platform": "linux-x64",
+    "cpu": "12th Gen Intel(R) Core(TM) i9-12900HK",
+    "logicalCpus": 20,
+    "totalMemoryBytes": 65732763648
+  },
+  "measurement": {
+    "warmupMs": 500,
+    "durationMs": 2000,
+    "rounds": 2,
+    "concurrency": [
+      1,
+      8,
+      32
+    ],
+    "requestTimeoutMs": 30000
+  },
+  "results": [
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 1,
+      "service": "lakekeeper",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 1,
+      "elapsedMs": 2017.4,
+      "requestCount": 52,
+      "successfulRequests": 52,
+      "failedRequests": 0,
+      "conflictResponses": 0,
+      "requestsPerSecond": 25.78,
+      "successfulRequestsPerSecond": 25.78,
+      "statusCounts": {
+        "200": 52
+      },
+      "bytesReceived": 1081226,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 52,
+      "successfulSequences": 52,
+      "failedSequences": 0,
+      "conflictSequences": 0,
+      "sequencesPerSecond": 25.78,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 34.006,
+        "p95Ms": 66.735,
+        "p99Ms": 117.414
+      },
+      "sequenceLatency": {
+        "p50Ms": 34.156,
+        "p95Ms": 66.92,
+        "p99Ms": 117.502
+      }
+    },
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 1,
+      "service": "iceberg-catalog",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 1,
+      "elapsedMs": 2056.6,
+      "requestCount": 46,
+      "successfulRequests": 46,
+      "failedRequests": 0,
+      "conflictResponses": 0,
+      "requestsPerSecond": 22.37,
+      "successfulRequestsPerSecond": 22.37,
+      "statusCounts": {
+        "200": 46
+      },
+      "bytesReceived": 427353,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 46,
+      "successfulSequences": 46,
+      "failedSequences": 0,
+      "conflictSequences": 0,
+      "sequencesPerSecond": 22.37,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 41.734,
+        "p95Ms": 75.139,
+        "p99Ms": 131.521
+      },
+      "sequenceLatency": {
+        "p50Ms": 41.788,
+        "p95Ms": 75.192,
+        "p99Ms": 131.678
+      }
+    },
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 2,
+      "service": "lakekeeper",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 1,
+      "elapsedMs": 2019.4,
+      "requestCount": 59,
+      "successfulRequests": 59,
+      "failedRequests": 0,
+      "conflictResponses": 0,
+      "requestsPerSecond": 29.22,
+      "successfulRequestsPerSecond": 29.22,
+      "statusCounts": {
+        "200": 59
+      },
+      "bytesReceived": 1226777,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 59,
+      "successfulSequences": 59,
+      "failedSequences": 0,
+      "conflictSequences": 0,
+      "sequencesPerSecond": 29.22,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 30.412,
+        "p95Ms": 45.156,
+        "p99Ms": 150.327
+      },
+      "sequenceLatency": {
+        "p50Ms": 30.533,
+        "p95Ms": 45.204,
+        "p99Ms": 150.366
+      }
+    },
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 2,
+      "service": "iceberg-catalog",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 1,
+      "elapsedMs": 2021.4,
+      "requestCount": 42,
+      "successfulRequests": 42,
+      "failedRequests": 0,
+      "conflictResponses": 0,
+      "requestsPerSecond": 20.78,
+      "successfulRequestsPerSecond": 20.78,
+      "statusCounts": {
+        "200": 42
+      },
+      "bytesReceived": 852466,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 42,
+      "successfulSequences": 42,
+      "failedSequences": 0,
+      "conflictSequences": 0,
+      "sequencesPerSecond": 20.78,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 44.91,
+        "p95Ms": 67.286,
+        "p99Ms": 73.051
+      },
+      "sequenceLatency": {
+        "p50Ms": 44.955,
+        "p95Ms": 67.331,
+        "p99Ms": 73.102
+      }
+    },
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 1,
+      "service": "iceberg-catalog",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 8,
+      "elapsedMs": 2451.4,
+      "requestCount": 49,
+      "successfulRequests": 49,
+      "failedRequests": 0,
+      "conflictResponses": 0,
+      "requestsPerSecond": 19.99,
+      "successfulRequestsPerSecond": 19.99,
+      "statusCounts": {
+        "200": 49
+      },
+      "bytesReceived": 1113133,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 49,
+      "successfulSequences": 49,
+      "failedSequences": 0,
+      "conflictSequences": 0,
+      "sequencesPerSecond": 19.99,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 380.678,
+        "p95Ms": 476.888,
+        "p99Ms": 498.491
+      },
+      "sequenceLatency": {
+        "p50Ms": 380.729,
+        "p95Ms": 476.968,
+        "p99Ms": 498.525
+      }
+    },
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 1,
+      "service": "lakekeeper",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 8,
+      "elapsedMs": 2154.8,
+      "requestCount": 114,
+      "successfulRequests": 67,
+      "failedRequests": 47,
+      "conflictResponses": 47,
+      "requestsPerSecond": 52.91,
+      "successfulRequestsPerSecond": 31.09,
+      "statusCounts": {
+        "200": 67,
+        "409": 47
+      },
+      "bytesReceived": 1404785,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 114,
+      "successfulSequences": 67,
+      "failedSequences": 47,
+      "conflictSequences": 47,
+      "sequencesPerSecond": 52.91,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 119.527,
+        "p95Ms": 301.094,
+        "p99Ms": 322.097
+      },
+      "sequenceLatency": {
+        "p50Ms": 119.585,
+        "p95Ms": 301.151,
+        "p99Ms": 322.159
+      }
+    },
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 2,
+      "service": "iceberg-catalog",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 8,
+      "elapsedMs": 3660.1,
+      "requestCount": 56,
+      "successfulRequests": 56,
+      "failedRequests": 0,
+      "conflictResponses": 0,
+      "requestsPerSecond": 15.3,
+      "successfulRequestsPerSecond": 15.3,
+      "statusCounts": {
+        "200": 56
+      },
+      "bytesReceived": 1272152,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 56,
+      "successfulSequences": 56,
+      "failedSequences": 0,
+      "conflictSequences": 0,
+      "sequencesPerSecond": 15.3,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 323.246,
+        "p95Ms": 933.687,
+        "p99Ms": 1707.53
+      },
+      "sequenceLatency": {
+        "p50Ms": 323.294,
+        "p95Ms": 933.738,
+        "p99Ms": 1707.58
+      }
+    },
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 2,
+      "service": "lakekeeper",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 8,
+      "elapsedMs": 2157.8,
+      "requestCount": 89,
+      "successfulRequests": 57,
+      "failedRequests": 32,
+      "conflictResponses": 32,
+      "requestsPerSecond": 41.24,
+      "successfulRequestsPerSecond": 26.42,
+      "statusCounts": {
+        "200": 57,
+        "409": 32
+      },
+      "bytesReceived": 1193121,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 89,
+      "successfulSequences": 57,
+      "failedSequences": 32,
+      "conflictSequences": 32,
+      "sequencesPerSecond": 41.24,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 236.974,
+        "p95Ms": 367.656,
+        "p99Ms": 415.46
+      },
+      "sequenceLatency": {
+        "p50Ms": 237.021,
+        "p95Ms": 367.691,
+        "p99Ms": 415.514
+      }
+    },
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 1,
+      "service": "iceberg-catalog",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 32,
+      "elapsedMs": 3597.6,
+      "requestCount": 70,
+      "successfulRequests": 70,
+      "failedRequests": 0,
+      "conflictResponses": 0,
+      "requestsPerSecond": 19.46,
+      "successfulRequestsPerSecond": 19.46,
+      "statusCounts": {
+        "200": 70
+      },
+      "bytesReceived": 1590304,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 70,
+      "successfulSequences": 70,
+      "failedSequences": 0,
+      "conflictSequences": 0,
+      "sequencesPerSecond": 19.46,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 1629.094,
+        "p95Ms": 1682.254,
+        "p99Ms": 1693.565
+      },
+      "sequenceLatency": {
+        "p50Ms": 1629.126,
+        "p95Ms": 1682.318,
+        "p99Ms": 1693.605
+      }
+    },
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 1,
+      "service": "lakekeeper",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 32,
+      "elapsedMs": 2342.5,
+      "requestCount": 134,
+      "successfulRequests": 35,
+      "failedRequests": 99,
+      "conflictResponses": 99,
+      "requestsPerSecond": 57.2,
+      "successfulRequestsPerSecond": 14.94,
+      "statusCounts": {
+        "200": 35,
+        "409": 99
+      },
+      "bytesReceived": 752432,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 134,
+      "successfulSequences": 35,
+      "failedSequences": 99,
+      "conflictSequences": 99,
+      "sequencesPerSecond": 57.2,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 342.386,
+        "p95Ms": 1281.042,
+        "p99Ms": 1312.523
+      },
+      "sequenceLatency": {
+        "p50Ms": 342.395,
+        "p95Ms": 1281.095,
+        "p99Ms": 1312.534
+      }
+    },
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 2,
+      "service": "iceberg-catalog",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 32,
+      "elapsedMs": 3468.7,
+      "requestCount": 74,
+      "successfulRequests": 74,
+      "failedRequests": 0,
+      "conflictResponses": 0,
+      "requestsPerSecond": 21.33,
+      "successfulRequestsPerSecond": 21.33,
+      "statusCounts": {
+        "200": 74
+      },
+      "bytesReceived": 1681176,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 74,
+      "successfulSequences": 74,
+      "failedSequences": 0,
+      "conflictSequences": 0,
+      "sequencesPerSecond": 21.33,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 1443.462,
+        "p95Ms": 1543.08,
+        "p99Ms": 1559.79
+      },
+      "sequenceLatency": {
+        "p50Ms": 1443.498,
+        "p95Ms": 1543.125,
+        "p99Ms": 1559.821
+      }
+    },
+    {
+      "workload": "28-metadata-property-commit",
+      "round": 2,
+      "service": "lakekeeper",
+      "warmupMs": 500,
+      "durationMs": 2000,
+      "concurrency": 32,
+      "elapsedMs": 2689.6,
+      "requestCount": 200,
+      "successfulRequests": 58,
+      "failedRequests": 142,
+      "conflictResponses": 142,
+      "requestsPerSecond": 74.36,
+      "successfulRequestsPerSecond": 21.56,
+      "statusCounts": {
+        "200": 58,
+        "409": 142
+      },
+      "bytesReceived": 1241401,
+      "paginationSteps": 0,
+      "paginationPages": 0,
+      "sequenceCount": 200,
+      "successfulSequences": 58,
+      "failedSequences": 142,
+      "conflictSequences": 142,
+      "sequencesPerSecond": 74.36,
+      "setupFailures": 0,
+      "cleanupFailures": 0,
+      "requestLatency": {
+        "p50Ms": 288.185,
+        "p95Ms": 1207.916,
+        "p99Ms": 1262.836
+      },
+      "sequenceLatency": {
+        "p50Ms": 288.239,
+        "p95Ms": 1207.947,
+        "p99Ms": 1262.85
+      }
+    }
+  ]
+}
