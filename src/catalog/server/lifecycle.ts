@@ -331,3 +331,24 @@ export function createServerLifecycle(
     ),
   };
 }
+
+export async function closeUnpreparedWarehouse(
+  options: Omit<IcebergServerOptions, 'prefix'>,
+): Promise<void> {
+  const errors: unknown[] = [];
+  if (options.closeCatalog) {
+    try {
+      await options.catalog.close?.();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  try {
+    await options.snapshotValidationCache?.close?.();
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length > 0) {
+    throw new AggregateError(errors, 'Failed to clean up warehouse setup');
+  }
+}

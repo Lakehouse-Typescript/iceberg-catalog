@@ -22,7 +22,9 @@ export interface IcebergMultiWarehouseServerOptions {
 export interface IcebergWarehouseRuntimeResolution {
   /** Stable REST prefix for the resolved warehouse. */
   readonly id: string;
-  /** Open the warehouse runtime after its registry entry is confirmed active. */
+  /**
+   * Open the warehouse runtime after the registry entry is confirmed active.
+   */
   readonly load: () => Promise<Omit<IcebergServerOptions, 'prefix'>>;
 }
 

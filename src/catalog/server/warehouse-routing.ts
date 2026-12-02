@@ -86,6 +86,16 @@ export function warehouseReferenceForRequest(
     return;
   }
   const segments = url.pathname.split('/').filter(Boolean);
+  return configWarehouseReference(request, url, segments) ??
+    restWarehouseReference(segments) ??
+    managementWarehouseReference(url, segments);
+}
+
+function configWarehouseReference(
+  request: IncomingMessage,
+  url: URL,
+  segments: readonly string[],
+): string | undefined {
   if (
     request.method === 'GET' && segments.length === 2 &&
     segments[0] === 'v1' && segments[1] === 'config'
@@ -95,32 +105,64 @@ export function warehouseReferenceForRequest(
       ? references[0]
       : undefined;
   }
+}
+
+function restWarehouseReference(
+  segments: readonly string[],
+): string | undefined {
   if (segments[0] === 'v1' && segments.length >= 3 && segments[1]) {
     if (!unprefixedRestRoutes.has(segments[1])) {
       return decodeReference(segments[1]);
     }
-    return;
+    return undefined;
   }
-  if (
-    segments[0] !== 'management' || segments[1] !== 'v1'
-  ) {
-    return;
+}
+
+function managementWarehouseReference(
+  url: URL,
+  segments: readonly string[],
+): string | undefined {
+  if (segments[0] !== 'management' || segments[1] !== 'v1') {
+    return undefined;
   }
+  return catalogManagementWarehouseReference(segments) ??
+    auditManagementWarehouseReference(url, segments) ??
+    warehouseManagementWarehouseReference(segments);
+}
+
+function catalogManagementWarehouseReference(
+  segments: readonly string[],
+): string | undefined {
   if (segments[2] === 'catalog' && segments[3] && segments.length >= 5) {
     return decodeReference(segments[3]);
   }
+}
+
+function auditManagementWarehouseReference(
+  url: URL,
+  segments: readonly string[],
+): string | undefined {
   if (segments[2] === 'audit-events') {
     const references = url.searchParams.getAll('catalogId');
     return references.length === 1 && references[0]
       ? references[0]
       : undefined;
   }
+}
+
+function warehouseManagementWarehouseReference(
+  segments: readonly string[],
+): string | undefined {
   if (
     segments[2] === 'warehouse' && segments[3] && segments.length >= 5 &&
-    !['rename', 'activate', 'deactivate'].includes(segments[4] ?? '')
+    !isWarehouseAction(segments[4])
   ) {
     return decodeReference(segments[3]);
   }
+}
+
+function isWarehouseAction(value: string | undefined): boolean {
+  return value === 'rename' || value === 'activate' || value === 'deactivate';
 }
 
 function configWarehouseId(

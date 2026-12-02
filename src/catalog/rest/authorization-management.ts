@@ -122,56 +122,86 @@ function isAuthorizationRoute(pathname: string, method: string): boolean {
   if (parts[0] !== 'management' || parts[1] !== 'v1') {
     return false;
   }
-  if (parts.length === 3 && parts[2] === 'audit-events') {
+  switch (parts[2]) {
+    case 'audit-events':
+      return parts.length === 3 && method === 'GET';
+    case 'project':
+      return isProjectAuthorizationRoute(parts, method);
+    case 'warehouse':
+      return isWarehouseAuthorizationRoute(parts, method);
+    case 'catalog':
+      return isCatalogAuthorizationRoute(parts, method);
+    default:
+      return false;
+  }
+}
+
+function isProjectAuthorizationRoute(
+  parts: readonly string[],
+  method: string,
+): boolean {
+  if (parts.length === 3) {
+    return methodIs(method, 'GET', 'POST');
+  }
+  if (parts.length === 4) {
     return method === 'GET';
   }
-  if (parts[2] === 'project') {
-    if (parts.length === 3) {
-      return method === 'GET' || method === 'POST';
-    }
-    if (parts.length === 4) {
-      return method === 'GET';
-    }
-    if (parts.length === 5 && parts[4] === 'rename') {
-      return method === 'POST';
-    }
-    return parts.length === 5 && parts[4] === 'warehouse' &&
-      (method === 'GET' || method === 'POST');
+  if (parts.length !== 5) {
+    return false;
   }
-  if (parts[2] === 'warehouse') {
-    if (parts.length === 3) {
-      return method === 'GET' || method === 'POST';
-    }
-    if (parts.length === 4) {
-      return method === 'GET';
-    }
-    return parts.length === 5 &&
-      (parts[4] === 'rename' || parts[4] === 'activate' ||
-        parts[4] === 'deactivate') && method === 'POST';
+  if (parts[4] === 'rename') {
+    return method === 'POST';
   }
-  if (
-    parts[2] !== 'catalog' || !parts[3]
-  ) {
+  return parts[4] === 'warehouse' && methodIs(method, 'GET', 'POST');
+}
+
+function isWarehouseAuthorizationRoute(
+  parts: readonly string[],
+  method: string,
+): boolean {
+  if (parts.length === 3) {
+    return methodIs(method, 'GET', 'POST');
+  }
+  if (parts.length === 4) {
+    return method === 'GET';
+  }
+  return parts.length === 5 && isWarehouseAction(parts[4]) &&
+    method === 'POST';
+}
+
+function isWarehouseAction(value: string | undefined): boolean {
+  return value === 'rename' || value === 'activate' || value === 'deactivate';
+}
+
+function isCatalogAuthorizationRoute(
+  parts: readonly string[],
+  method: string,
+): boolean {
+  if (!parts[3]) {
     return false;
   }
   if (parts[4] === 'grants') {
-    return parts.length === 5 && (method === 'GET' || method === 'POST');
+    return parts.length === 5 && methodIs(method, 'GET', 'POST');
   }
   if (parts[4] !== 'roles') {
     return false;
   }
   if (parts.length === 5) {
-    return method === 'GET' || method === 'POST';
+    return methodIs(method, 'GET', 'POST');
   }
   if (parts.length === 6) {
-    return method === 'GET' || method === 'PUT' || method === 'DELETE';
+    return methodIs(method, 'GET', 'PUT', 'DELETE');
   }
   if (parts.length === 7) {
     return parts[6] === 'bindings' &&
-      (method === 'GET' || method === 'POST');
+      methodIs(method, 'GET', 'POST');
   }
   return parts.length === 8 && parts[6] === 'bindings' &&
     method === 'DELETE';
+}
+
+function methodIs(method: string, ...allowed: string[]): boolean {
+  return allowed.includes(method);
 }
 
 function getManagementHandlerFactory():

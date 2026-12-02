@@ -1,6 +1,4 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { IcebergError } from 'iceberg-typescript';
-import type { WritableFileIO } from 'iceberg-typescript';
 import {
   PostgreSQLCatalog,
   SQLiteCatalog,
@@ -8,22 +6,18 @@ import {
 import type { PostgreSQLPool } from 'iceberg-typescript/sql';
 import { localFileIO } from 'iceberg-typescript/storage';
 import type {
-  CatalogFileIO,
   CatalogLocationLock,
   IcebergServerOptions,
   SnapshotValidationCache,
 } from './types.js';
 import type {
-  CatalogRegistry,
-  CatalogRegistryWarehouse,
   CatalogAuthorizationManagementOptions,
 } from './management-types.js';
 import type {
   PostgreSQLMultiWarehouseServerOptions,
+  PostgreSQLWarehouseRouteOptions,
   SQLiteMultiWarehouseServerOptions,
-} from './multi-warehouse-types.js';
-import type {
-  IcebergWarehouseRuntimeResolution,
+  SQLiteWarehouseRouteOptions,
 } from './multi-warehouse-types.js';
 import {
   scopedPurgeBackend,
@@ -41,7 +35,15 @@ import {
   openPostgreSQLSnapshotValidationCache,
   openSQLiteSnapshotValidationCache,
 } from '../metadata/cache-store.js';
-import { locationsOverlap } from './locations.js';
+import {
+  assertStorageDoesNotOverlapConfigured,
+  assertWarehouseRootsDoNotOverlap,
+  createPostgreSQLWarehouseResolver,
+  createSQLiteWarehouseResolver,
+  guardWarehouseRegistry,
+  type SharedMultiWarehouseOptions,
+  type WarehouseFileIO,
+} from './multi-backend-helpers.js';
 import { createIcebergMultiWarehouseServer } from './server/create-server.js';
 import { isValidWarehouseRouteId } from './server/warehouse-routing.js';
 import { logValidationCacheOpenFailure } from './validation-cache-logging.js';
@@ -61,258 +63,154 @@ interface OpenedPostgreSQLWarehouse {
   snapshotValidationCache?: SnapshotValidationCache;
 }
 
-async function assertWarehouseRootsDoNotOverlap(
-  warehouses: Readonly<Record<string, { warehouse: string | URL }>>,
-): Promise<void> {
-  const entries = Object.entries(warehouses);
-  for (let leftIndex = 0; leftIndex < entries.length; leftIndex += 1) {
-    const left = entries[leftIndex];
-    if (!left) {
-      continue;
-    }
-    for (
-      let rightIndex = leftIndex + 1;
-      rightIndex < entries.length;
-      rightIndex += 1
-    ) {
-      const right = entries[rightIndex];
-      if (
-        right &&
-        await locationsOverlap(
-          String(left[1].warehouse),
-          String(right[1].warehouse),
-        )
-      ) {
-        throw new TypeError(
-          `Warehouse storage roots for "${left[0]}" and "${right[0]}" overlap`,
-        );
-      }
-    }
+async function openSQLiteWarehouseRoute(
+  id: string,
+  warehouseOptions: SQLiteWarehouseRouteOptions,
+  options: {
+    database: string | URL;
+    busyTimeoutMs: number | undefined;
+    defaultFileIO: WarehouseFileIO;
+    serverOptions: SharedMultiWarehouseOptions;
+    authorizationManagement: CatalogAuthorizationManagementOptions | false;
+    openedWarehouses: OpenedSQLiteWarehouse[];
+  },
+): Promise<{
+  name: string;
+  routeOptions: Omit<IcebergServerOptions, 'prefix'>;
+}> {
+  if (!isValidWarehouseRouteId(id)) {
+    throw new TypeError(`Invalid warehouse route ID: ${id}`);
   }
-}
-
-type SharedMultiWarehouseOptions = Omit<
-  IcebergServerOptions,
-  | 'catalog'
-  | 'closeCatalog'
-  | 'fileIO'
-  | 'prefix'
-  | 'snapshotValidationCache'
-  | 'sqlCatalog'
->;
-
-type WarehouseFileIO = WritableFileIO & CatalogFileIO;
-
-function guardWarehouseRegistry(
-  registry: CatalogRegistry,
-  configuredRoots: readonly (string | URL)[],
-  configuredIds: ReadonlySet<string>,
-  configuredCatalogNames: ReadonlySet<string>,
-): CatalogRegistry {
-  return new Proxy(registry, {
-    get(target, property) {
-      const value = Reflect.get(target, property, target) as unknown;
-      if (property === 'createWarehouse' && typeof value === 'function') {
-        return async (warehouse: Parameters<
-          CatalogRegistry['createWarehouse']
-        >[0]) => {
-          if (
-            warehouse.id !== undefined &&
-            (configuredIds.has(warehouse.id) ||
-              configuredCatalogNames.has(warehouse.id))
-          ) {
-            throw new IcebergError(
-              'CATALOG_ALREADY_EXISTS',
-              'Warehouse ID conflicts with a configured warehouse',
-            );
-          }
-          for (const root of configuredRoots) {
-            if (await locationsOverlap(
-              String(root),
-              String(warehouse.storageLocation),
-            )) {
-              throw new IcebergError(
-                'INVALID_ARGUMENT',
-                'Warehouse storage location overlaps a configured warehouse',
-              );
-            }
-          }
-          return await Reflect.apply(value, target, [warehouse]) as
-            Awaited<ReturnType<CatalogRegistry['createWarehouse']>>;
-        };
-      }
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
+  const storage = warehouseOptions.fileIO ?? options.defaultFileIO;
+  const name = warehouseOptions.name ?? id;
+  const catalog = await SQLiteCatalog.open(options.database, {
+    warehouse: warehouseOptions.warehouse,
+    fileIO: storage,
+    name,
+    ...(options.busyTimeoutMs !== undefined && {
+      busyTimeoutMs: options.busyTimeoutMs,
+    }),
+    ...(warehouseOptions.strictNamespaces !== undefined && {
+      strictNamespaces: warehouseOptions.strictNamespaces,
+    }),
   });
-}
-
-async function assertStorageDoesNotOverlapConfigured(
-  location: string,
-  warehouses: Readonly<Record<string, { warehouse: string | URL }>>,
-): Promise<void> {
-  for (const [id, warehouse] of Object.entries(warehouses)) {
-    if (await locationsOverlap(String(warehouse.warehouse), location)) {
-      throw new IcebergError(
-        'INVALID_ARGUMENT',
-        `Warehouse storage location overlaps configured warehouse "${id}"`,
+  const openedWarehouse: OpenedSQLiteWarehouse = { catalog };
+  options.openedWarehouses.push(openedWarehouse);
+  let snapshotValidationCache = warehouseOptions.snapshotValidationCache;
+  if (!snapshotValidationCache) {
+    try {
+      snapshotValidationCache = await openSQLiteSnapshotValidationCache(
+        options.database,
+        name,
       );
+    } catch {
+      logValidationCacheOpenFailure(options.serverOptions.logger, 'SQLite');
     }
   }
-}
-
-async function resolveRegistryWarehouse(
-  registry: CatalogRegistry,
-  reference: string,
-): Promise<CatalogRegistryWarehouse | undefined> {
-  let warehouse = isValidWarehouseRouteId(reference)
-    ? await registry.getWarehouse(reference)
-    : undefined;
-  warehouse ??= await registry.resolveWarehouse(reference);
-  if (!warehouse) {
-    for (const project of await registry.listProjects()) {
-      const warehouses = await registry.listWarehouses(project.id);
-      warehouse = warehouses.find((candidate) =>
-        candidate.catalogName === reference
-      );
-      if (warehouse) {
-        break;
-      }
-    }
+  if (snapshotValidationCache) {
+    openedWarehouse.snapshotValidationCache = snapshotValidationCache;
   }
-  return warehouse?.status === 'active' ? warehouse : undefined;
-}
-
-function createSQLiteWarehouseResolver(options: {
-  registry: CatalogRegistry;
-  database: string | URL;
-  busyTimeoutMs: number | undefined;
-  fileIO: WarehouseFileIO;
-  serverOptions: SharedMultiWarehouseOptions;
-  authorizationManagement: CatalogAuthorizationManagementOptions | false;
-  assertStorageLocation: (location: string) => Promise<void>;
-}): (reference: string) => Promise<
-  IcebergWarehouseRuntimeResolution | undefined
-> {
-  return async (reference) => {
-    const warehouse = await resolveRegistryWarehouse(
-      options.registry,
-      reference,
-    );
-    if (!warehouse) {
-      return;
-    }
-    return {
-      id: warehouse.id,
-      load: async () => {
-        await options.assertStorageLocation(warehouse.storageLocation);
-        const catalog = await SQLiteCatalog.open(options.database, {
-          warehouse: warehouse.storageLocation,
-          fileIO: options.fileIO,
-          name: warehouse.catalogName,
-          ...(options.busyTimeoutMs !== undefined && {
-            busyTimeoutMs: options.busyTimeoutMs,
-          }),
-        });
-        let snapshotValidationCache: SnapshotValidationCache | undefined;
-        try {
-          snapshotValidationCache = await openSQLiteSnapshotValidationCache(
-            options.database,
-            warehouse.catalogName,
-          );
-        } catch {
-          logValidationCacheOpenFailure(options.serverOptions.logger, 'SQLite');
-        }
-        return {
-          ...options.serverOptions,
-          authorizationManagement: options.authorizationManagement,
-          scanPlanning: options.serverOptions.scanPlanning ?? {},
-          catalog: scopedPurgeBackend(catalog, options.fileIO),
-          delegatedRestCatalog: catalog,
-          fileIO: options.fileIO,
-          ...(snapshotValidationCache && { snapshotValidationCache }),
-          sqlCatalog: sqlCatalogAdapter(catalog, options.fileIO),
-          closeCatalog: true,
-        };
-      },
-    };
+  return {
+    name,
+    routeOptions: {
+      ...options.serverOptions,
+      authorizationManagement: options.authorizationManagement,
+      scanPlanning: options.serverOptions.scanPlanning ?? {},
+      catalog: scopedPurgeBackend(catalog, storage),
+      delegatedRestCatalog: catalog,
+      fileIO: storage,
+      ...(snapshotValidationCache && { snapshotValidationCache }),
+      sqlCatalog: sqlCatalogAdapter(catalog, storage),
+      closeCatalog: true,
+    },
   };
 }
 
-function createPostgreSQLWarehouseResolver(options: {
-  registry: CatalogRegistry;
-  pool: PostgreSQLPool;
-  fileIO: WarehouseFileIO;
-  serverOptions: SharedMultiWarehouseOptions;
-  authorizationManagement: CatalogAuthorizationManagementOptions | false;
-  assertStorageLocation: (location: string) => Promise<void>;
-}): (reference: string) => Promise<
-  IcebergWarehouseRuntimeResolution | undefined
-> {
-  return async (reference) => {
-    const warehouse = await resolveRegistryWarehouse(
-      options.registry,
-      reference,
-    );
-    if (!warehouse) {
-      return;
+async function openPostgreSQLWarehouseRoute(
+  id: string,
+  warehouseOptions: PostgreSQLWarehouseRouteOptions,
+  options: {
+    pool: PostgreSQLPool;
+    defaultFileIO: WarehouseFileIO;
+    serverOptions: SharedMultiWarehouseOptions;
+    authorizationManagement: CatalogAuthorizationManagementOptions | false;
+    openedWarehouses: OpenedPostgreSQLWarehouse[];
+  },
+): Promise<{
+  name: string;
+  routeOptions: Omit<IcebergServerOptions, 'prefix'>;
+}> {
+  if (!isValidWarehouseRouteId(id)) {
+    throw new TypeError(`Invalid warehouse route ID: ${id}`);
+  }
+  const storage = warehouseOptions.fileIO ?? options.defaultFileIO;
+  const name = warehouseOptions.name ?? id;
+  const lockScope = new AsyncLocalStorage<PostgreSQLLockScope>();
+  const catalogPool: PostgreSQLPool = scopedPostgreSQLPool(
+    options.pool,
+    lockScope,
+  );
+  const catalog = await PostgreSQLCatalog.open(catalogPool, {
+    warehouse: warehouseOptions.warehouse,
+    fileIO: storage,
+    name,
+    ...(warehouseOptions.strictNamespaces !== undefined && {
+      strictNamespaces: warehouseOptions.strictNamespaces,
+    }),
+    ...(warehouseOptions.initialize !== undefined && {
+      initialize: warehouseOptions.initialize,
+    }),
+  });
+  const openedWarehouse: OpenedPostgreSQLWarehouse = { catalog };
+  options.openedWarehouses.push(openedWarehouse);
+  let snapshotValidationCache = warehouseOptions.snapshotValidationCache;
+  if (!snapshotValidationCache) {
+    try {
+      snapshotValidationCache = await openPostgreSQLSnapshotValidationCache(
+        catalogPool,
+        name,
+      );
+    } catch {
+      logValidationCacheOpenFailure(options.serverOptions.logger, 'PostgreSQL');
     }
-    return {
-      id: warehouse.id,
-      load: async () => {
-        await options.assertStorageLocation(warehouse.storageLocation);
-        const lockScope = new AsyncLocalStorage<PostgreSQLLockScope>();
-        const catalogPool = scopedPostgreSQLPool(options.pool, lockScope);
-        const catalog = await PostgreSQLCatalog.open(catalogPool, {
-          warehouse: warehouse.storageLocation,
-          fileIO: options.fileIO,
-          name: warehouse.catalogName,
-        });
-        let snapshotValidationCache: SnapshotValidationCache | undefined;
-        try {
-          snapshotValidationCache = await openPostgreSQLSnapshotValidationCache(
-            catalogPool,
-            warehouse.catalogName,
-          );
-        } catch {
-          logValidationCacheOpenFailure(
-            options.serverOptions.logger,
-            'PostgreSQL',
-          );
-        }
-        const postgresLock = postgreSQLLocationLock(
-          options.pool,
-          lockScope,
-          warehouse.catalogName,
-        );
-        const postgresLockSet = postgreSQLLocationLockSet(
-          options.pool,
-          lockScope,
-          warehouse.catalogName,
-        );
-        const suppliedLock = options.serverOptions.catalogLocationLock;
-        const suppliedLockSet = options.serverOptions.catalogLocationLockSet;
-        return {
-          ...options.serverOptions,
-          authorizationManagement: options.authorizationManagement,
-          scanPlanning: options.serverOptions.scanPlanning ?? {},
-          catalog: scopedPurgeBackend(catalog, options.fileIO),
-          delegatedRestCatalog: catalog,
-          fileIO: options.fileIO,
-          ...(snapshotValidationCache && { snapshotValidationCache }),
-          catalogLocationLock: wrapPostgreSQLLocationLock(
-            postgresLock,
-            suppliedLock,
-          ),
-          catalogLocationLockSet: wrapPostgreSQLLocationLockSet(
-            postgresLockSet,
-            suppliedLock,
-            suppliedLockSet,
-          ),
-          sqlCatalog: sqlCatalogAdapter(catalog, options.fileIO),
-          closeCatalog: false,
-        };
-      },
-    };
+  }
+  if (snapshotValidationCache) {
+    openedWarehouse.snapshotValidationCache = snapshotValidationCache;
+  }
+  const postgresLock = postgreSQLLocationLock(
+    options.pool,
+    lockScope,
+    name,
+  );
+  const postgresLockSet = postgreSQLLocationLockSet(
+    options.pool,
+    lockScope,
+    name,
+  );
+  const suppliedLock = options.serverOptions.catalogLocationLock;
+  const suppliedLockSet = options.serverOptions.catalogLocationLockSet;
+  const catalogLocationLock: CatalogLocationLock =
+    wrapPostgreSQLLocationLock(postgresLock, suppliedLock);
+  const catalogLocationLockSet = wrapPostgreSQLLocationLockSet(
+    postgresLockSet,
+    suppliedLock,
+    suppliedLockSet,
+  );
+  return {
+    name,
+    routeOptions: {
+      ...options.serverOptions,
+      authorizationManagement: options.authorizationManagement,
+      scanPlanning: options.serverOptions.scanPlanning ?? {},
+      catalog: scopedPurgeBackend(catalog, storage),
+      delegatedRestCatalog: catalog,
+      fileIO: storage,
+      ...(snapshotValidationCache && { snapshotValidationCache }),
+      catalogLocationLock,
+      catalogLocationLockSet,
+      sqlCatalog: sqlCatalogAdapter(catalog, storage),
+      closeCatalog: false,
+    },
   };
 }
 
@@ -343,48 +241,16 @@ export async function createSQLiteMultiWarehouseServer(
     const staticWarehouseIds = new Set(Object.keys(warehouses));
     const staticCatalogNames = new Set<string>();
     for (const [id, warehouseOptions] of Object.entries(warehouses)) {
-      if (!isValidWarehouseRouteId(id)) {
-        throw new TypeError(`Invalid warehouse route ID: ${id}`);
-      }
-      const storage = warehouseOptions.fileIO ?? defaultFileIO;
-      const name = warehouseOptions.name ?? id;
-      staticCatalogNames.add(name);
-      const catalog = await SQLiteCatalog.open(database, {
-        warehouse: warehouseOptions.warehouse,
-        fileIO: storage,
-        name,
-        ...(busyTimeoutMs !== undefined && { busyTimeoutMs }),
-        ...(warehouseOptions.strictNamespaces !== undefined && {
-          strictNamespaces: warehouseOptions.strictNamespaces,
-        }),
-      });
-      const openedWarehouse: OpenedSQLiteWarehouse = { catalog };
-      openedWarehouses.push(openedWarehouse);
-      let snapshotValidationCache = warehouseOptions.snapshotValidationCache;
-      if (!snapshotValidationCache) {
-        try {
-          snapshotValidationCache = await openSQLiteSnapshotValidationCache(
-            database,
-            name,
-          );
-        } catch {
-          logValidationCacheOpenFailure(serverOptions.logger, 'SQLite');
-        }
-      }
-      if (snapshotValidationCache) {
-        openedWarehouse.snapshotValidationCache = snapshotValidationCache;
-      }
-      routeOptions[id] = {
-        ...serverOptions,
+      const opened = await openSQLiteWarehouseRoute(id, warehouseOptions, {
+        database,
+        busyTimeoutMs,
+        defaultFileIO,
+        serverOptions,
         authorizationManagement: authorizationManagement?.options ?? false,
-        scanPlanning: serverOptions.scanPlanning ?? {},
-        catalog: scopedPurgeBackend(catalog, storage),
-        delegatedRestCatalog: catalog,
-        fileIO: storage,
-        ...(snapshotValidationCache && { snapshotValidationCache }),
-        sqlCatalog: sqlCatalogAdapter(catalog, storage),
-        closeCatalog: true,
-      };
+        openedWarehouses,
+      });
+      staticCatalogNames.add(opened.name);
+      routeOptions[id] = opened.routeOptions;
     }
     const registry = authorizationManagement?.options.registry;
     if (registry && authorizationManagement) {
@@ -459,69 +325,15 @@ export async function createPostgreSQLMultiWarehouseServer(
     const staticWarehouseIds = new Set(Object.keys(warehouses));
     const staticCatalogNames = new Set<string>();
     for (const [id, warehouseOptions] of Object.entries(warehouses)) {
-      if (!isValidWarehouseRouteId(id)) {
-        throw new TypeError(`Invalid warehouse route ID: ${id}`);
-      }
-      const storage = warehouseOptions.fileIO ?? defaultFileIO;
-      const name = warehouseOptions.name ?? id;
-      staticCatalogNames.add(name);
-      const lockScope = new AsyncLocalStorage<PostgreSQLLockScope>();
-      const catalogPool: PostgreSQLPool = scopedPostgreSQLPool(pool, lockScope);
-      const catalog = await PostgreSQLCatalog.open(catalogPool, {
-        warehouse: warehouseOptions.warehouse,
-        fileIO: storage,
-        name,
-        ...(warehouseOptions.strictNamespaces !== undefined && {
-          strictNamespaces: warehouseOptions.strictNamespaces,
-        }),
-        ...(warehouseOptions.initialize !== undefined && {
-          initialize: warehouseOptions.initialize,
-        }),
-      });
-      const openedWarehouse: OpenedPostgreSQLWarehouse = { catalog };
-      openedWarehouses.push(openedWarehouse);
-      let snapshotValidationCache = warehouseOptions.snapshotValidationCache;
-      if (!snapshotValidationCache) {
-        try {
-          snapshotValidationCache = await openPostgreSQLSnapshotValidationCache(
-            catalogPool,
-            name,
-          );
-        } catch {
-          logValidationCacheOpenFailure(serverOptions.logger, 'PostgreSQL');
-        }
-      }
-      if (snapshotValidationCache) {
-        openedWarehouse.snapshotValidationCache = snapshotValidationCache;
-      }
-      const postgresLock = postgreSQLLocationLock(pool, lockScope, name);
-      const postgresLockSet = postgreSQLLocationLockSet(
+      const opened = await openPostgreSQLWarehouseRoute(id, warehouseOptions, {
         pool,
-        lockScope,
-        name,
-      );
-      const suppliedLock = serverOptions.catalogLocationLock;
-      const suppliedLockSet = serverOptions.catalogLocationLockSet;
-      const catalogLocationLock: CatalogLocationLock =
-        wrapPostgreSQLLocationLock(postgresLock, suppliedLock);
-      const catalogLocationLockSet = wrapPostgreSQLLocationLockSet(
-        postgresLockSet,
-        suppliedLock,
-        suppliedLockSet,
-      );
-      routeOptions[id] = {
-        ...serverOptions,
+        defaultFileIO,
+        serverOptions,
         authorizationManagement: authorizationManagement?.options ?? false,
-        scanPlanning: serverOptions.scanPlanning ?? {},
-        catalog: scopedPurgeBackend(catalog, storage),
-        delegatedRestCatalog: catalog,
-        fileIO: storage,
-        ...(snapshotValidationCache && { snapshotValidationCache }),
-        catalogLocationLock,
-        catalogLocationLockSet,
-        sqlCatalog: sqlCatalogAdapter(catalog, storage),
-        closeCatalog: false,
-      };
+        openedWarehouses,
+      });
+      staticCatalogNames.add(opened.name);
+      routeOptions[id] = opened.routeOptions;
     }
     const registry = authorizationManagement?.options.registry;
     if (registry && authorizationManagement) {

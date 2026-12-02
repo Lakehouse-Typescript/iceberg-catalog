@@ -261,7 +261,10 @@ test('covers storage URL aliases, normalization fallbacks, and overlap checks', 
   assert.equal(normalizeStorageLocation('file:/tmp/bad%').kind, 'local');
   assert.equal(remoteLocation('s3://bucket/path/%ZZ')
     .hasEncodedParentSegment, false);
-  assert.deepEqual(storageLocationLookupKeys('relative/path'), ['relative/path']);
+  assert.deepEqual(
+    storageLocationLookupKeys('relative/path'),
+    ['relative/path'],
+  );
   assert.equal(storageLocationLookupKeys('file:/tmp/a%20b').length, 2);
   assert.deepEqual(remoteLocation('/tmp/warehouse'), undefined);
   assert.equal(localPath('/tmp/warehouse'), '/tmp/warehouse');

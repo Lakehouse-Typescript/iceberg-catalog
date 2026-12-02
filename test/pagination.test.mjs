@@ -246,7 +246,10 @@ test('consolidates page token and backend page validation cases', async () => {
   ];
   const tablePage = await paginated(
     createPageSnapshotCache(),
-    new URL('http://catalog.local/v1/namespaces/analytics/tables?pageToken=&pageSize=1'),
+    new URL(
+      'http://catalog.local/v1/namespaces/analytics/tables' +
+        '?pageToken=&pageSize=1',
+    ),
     async () => tableIdentifiers,
     'tables:analytics',
     isTableIdentifier,
@@ -266,7 +269,9 @@ test('consolidates page token and backend page validation cases', async () => {
   const uncachedSecondPage = await paginated(
     uncachedSnapshots,
     new URL(
-      `http://catalog.local/v1/namespaces?pageToken=${uncachedFirstPage.nextPageToken}`,
+      `http://catalog.local/v1/namespaces?pageToken=${
+        uncachedFirstPage.nextPageToken
+      }`,
     ),
     async () => values,
     context,

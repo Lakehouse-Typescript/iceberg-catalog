@@ -45,6 +45,17 @@ export interface CatalogMaintenanceWorkerOptions {
   fullReconcileIntervalMs?: number;
 }
 
+type CatalogMaintenanceRunner = (
+  catalog: object,
+  options?: CatalogMaintenanceWorkerOptions,
+) => unknown;
+
+function isCatalogMaintenanceRunner(
+  value: unknown,
+): value is CatalogMaintenanceRunner {
+  return typeof value === 'function';
+}
+
 async function runMaintenanceWorker(
   catalog: object,
   options: CatalogMaintenanceWorkerOptions | undefined,
@@ -53,7 +64,7 @@ async function runMaintenanceWorker(
     maintenance,
     'runCatalogMaintenanceWorker',
   );
-  if (typeof runWorker !== 'function') {
+  if (!isCatalogMaintenanceRunner(runWorker)) {
     throw new IcebergError(
       'UNSUPPORTED_FEATURE',
       'Catalog maintenance workers require a newer ' +
@@ -64,21 +75,12 @@ async function runMaintenanceWorker(
     maintenance,
     'runDeletedTabularPurgeWorker',
   );
-  const runners: Array<(
-    catalog: object,
-    options?: CatalogMaintenanceWorkerOptions,
-  ) => unknown> = [runWorker as (
-    catalog: object,
-    options?: CatalogMaintenanceWorkerOptions,
-  ) => unknown];
+  const runners: CatalogMaintenanceRunner[] = [runWorker];
   if (
-    typeof runDeletedTabularPurgeWorker === 'function' &&
+    isCatalogMaintenanceRunner(runDeletedTabularPurgeWorker) &&
     typeof Reflect.get(catalog, 'purgeExpiredDeletedTabulars') === 'function'
   ) {
-    runners.push(runDeletedTabularPurgeWorker as (
-      catalog: object,
-      options?: CatalogMaintenanceWorkerOptions,
-    ) => unknown);
+    runners.push(runDeletedTabularPurgeWorker);
   }
   const controller = new AbortController();
   const signal = options?.signal

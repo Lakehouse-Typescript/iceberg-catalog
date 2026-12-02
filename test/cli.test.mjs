@@ -293,7 +293,10 @@ test('validates CLI settings and authentication choices together', async () => {
     ICEBERG_CREDENTIAL_VENDING: 'false',
   });
   assert.equal(configured.restDefaultPageSize, 17);
-  assert.deepEqual(configured.allowedHosts, ['first.example', 'second.example']);
+  assert.deepEqual(
+    configured.allowedHosts,
+    ['first.example', 'second.example'],
+  );
   assert.deepEqual(readWarehouseSettings({}, undefined), {
     warehouse: './warehouse',
     warehouses: undefined,
@@ -313,7 +316,9 @@ test('validates CLI settings and authentication choices together', async () => {
   assert.equal(typeof await authenticator(tokenSettings, {}), 'function');
   const extensionAuthenticator = async () => ({ subject: 'extension' });
   assert.equal(
-    await authenticator(tokenSettings, { authenticate: extensionAuthenticator }),
+    await authenticator(tokenSettings, {
+      authenticate: extensionAuthenticator,
+    }),
     extensionAuthenticator,
   );
   await assert.rejects(authenticator(defaults, {}), {
@@ -412,7 +417,10 @@ test('routes and closes CLI storage and metrics adapters', async () => {
     id: 's3a',
     location: 's3a://bucket/other',
   }), s3IO);
-  assert.ok(await cloudRuntime.forWarehouse({ id: 'gs', location: 'gs://bucket' }));
+  assert.ok(await cloudRuntime.forWarehouse({
+    id: 'gs',
+    location: 'gs://bucket',
+  }));
   assert.ok(await cloudRuntime.forWarehouse({
     id: 'azure',
     location: 'abfs://container@account.dfs.core.windows.net/warehouse',

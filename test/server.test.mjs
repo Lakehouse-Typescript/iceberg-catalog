@@ -1494,7 +1494,9 @@ test('covers REST view and table route fallbacks', async () => {
     },
   }, tablePath, {
     method: 'DELETE',
-    url: 'http://catalog/v1/namespaces/analytics/tables/events?purgeRequested=yes',
+    url:
+      'http://catalog/v1/namespaces/analytics/tables/events' +
+      '?purgeRequested=yes',
   });
   await assert.rejects(
     namespaceTableRoute(invalidPurge.context, namespace),
@@ -1725,7 +1727,9 @@ test('covers deleted tabular listing, purge, and restore management routes', asy
   );
   await assert.rejects(
     deletedTabularManagementRoute(route({
-      async listDeletedTabularsPage() { return { values: [], nextPageToken: null }; },
+      async listDeletedTabularsPage() {
+        return { values: [], nextPageToken: null };
+      },
     }, '?pageSize=1001').context),
     { status: 400 },
   );
@@ -1767,7 +1771,10 @@ test('covers deleted tabular listing, purge, and restore management routes', asy
       return { values: [], nextPageToken: null };
     },
   });
-  assert.equal(await deletedTabularManagementRoute(defaultListing.context), true);
+  assert.equal(
+    await deletedTabularManagementRoute(defaultListing.context),
+    true,
+  );
 
   await assert.rejects(
     deletedTabularManagementRoute(route({}, '/purge-expired').context),
@@ -5182,7 +5189,10 @@ test('rejects unsafe view renames and reuses duplicate versions', async (t) => {
     }),
   });
   assert.equal(renamed.status, 403);
-  assert.match((await renamed.json()).error.message, /inside their namespace location/u);
+  assert.match(
+    (await renamed.json()).error.message,
+    /inside their namespace location/u,
+  );
   const loaded = await fetch(
     `${app.base}/v1/namespaces/analytics/views/daily`,
     { headers: app.headers },

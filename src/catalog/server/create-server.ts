@@ -23,7 +23,15 @@ import {
   enrichTableLocation,
   validatedRestCatalog,
 } from './delegated-rest.js';
-import { createServerLifecycle } from './lifecycle.js';
+import {
+  closeUnpreparedWarehouse,
+  createServerLifecycle,
+} from './lifecycle.js';
+import {
+  closeWarehouseResources,
+  validateWarehouseRoots,
+} from './multi-warehouse-lifecycle.js';
+import type { PreparedCatalogRuntime } from './multi-warehouse-lifecycle.js';
 import { createRequestContext } from './request-context.js';
 import { createRequestHandler } from './request-handler.js';
 import {
@@ -39,14 +47,6 @@ import {
 import type { ServerRuntimeState } from './state.js';
 
 export type { ResourceAuthorizer } from '../types.js';
-
-interface PreparedCatalogRuntime {
-  options: IcebergServerOptions;
-  state: ServerRuntimeState;
-  handler: ReturnType<typeof createRequestHandler>;
-  requestTimeoutMs: number;
-  shutdownTimeoutMs: number;
-}
 
 function prepareCatalogRuntime(
   suppliedOptions: IcebergServerOptions,
@@ -143,7 +143,6 @@ function prepareCatalogRuntime(
     shutdownTimeoutMs,
   };
 }
-
 export function createIcebergServer(
   options: IcebergServerOptions,
 ): IcebergCatalogServer {
@@ -170,40 +169,6 @@ export function createIcebergServer(
     },
   };
 }
-
-async function closeWarehouseResources(
-  runtimes: readonly PreparedCatalogRuntime[],
-): Promise<void> {
-  const errors: unknown[] = [];
-  const closedResources = new Set<object>();
-  for (const runtime of runtimes) {
-    const { options } = runtime;
-    if (options.closeCatalog && !closedResources.has(options.catalog)) {
-      closedResources.add(options.catalog);
-      try {
-        await options.catalog.close?.();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    const cache = options.snapshotValidationCache;
-    if (cache && !closedResources.has(cache)) {
-      closedResources.add(cache);
-      try {
-        await cache.close?.();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-  }
-  if (errors.length === 1) {
-    throw errors[0];
-  }
-  if (errors.length > 1) {
-    throw new AggregateError(errors, 'Warehouse server shutdown failed');
-  }
-}
-
 
 interface PreparedMultiWarehouseRuntimes {
   defaultWarehouse: string;
@@ -311,36 +276,6 @@ function prepareMultiWarehouseRuntimes(
     runtimeById,
     warehouseNames,
   };
-}
-
-async function validateWarehouseRoots(
-  runtimes: readonly PreparedCatalogRuntime[],
-): Promise<void> {
-  for (let leftIndex = 0; leftIndex < runtimes.length; leftIndex += 1) {
-    const left = runtimes[leftIndex];
-    if (!left) {
-      continue;
-    }
-    for (
-      let rightIndex = leftIndex + 1;
-      rightIndex < runtimes.length;
-      rightIndex += 1
-    ) {
-      const right = runtimes[rightIndex];
-      if (
-        right &&
-        await locationsOverlap(
-          left.options.catalog.warehouse,
-          right.options.catalog.warehouse,
-        )
-      ) {
-        throw new TypeError(
-          `Warehouse storage roots for "${left.options.prefix}" and ` +
-            `"${right.options.prefix}" overlap`,
-        );
-      }
-    }
-  }
 }
 
 export function createIcebergMultiWarehouseServer(
@@ -547,26 +482,5 @@ async function loadDynamicRuntime(
     if (dynamicLoads.get(resolution.id) === loading) {
       dynamicLoads.delete(resolution.id);
     }
-  }
-}
-
-async function closeUnpreparedWarehouse(
-  options: Omit<IcebergServerOptions, 'prefix'>,
-): Promise<void> {
-  const errors: unknown[] = [];
-  if (options.closeCatalog) {
-    try {
-      await options.catalog.close?.();
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-  try {
-    await options.snapshotValidationCache?.close?.();
-  } catch (error) {
-    errors.push(error);
-  }
-  if (errors.length > 0) {
-    throw new AggregateError(errors, 'Failed to clean up warehouse setup');
   }
 }
