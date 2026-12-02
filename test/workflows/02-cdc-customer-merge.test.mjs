@@ -312,9 +312,12 @@ test('02 CDC upserts into a customer dimension with MERGE, watermarks, and time 
   await t.test('replay a batch boundary with TIMESTAMP AS OF', async () => {
     // The history value is an instant in UTC; clients send it with a zone.
     const madeCurrentAt = await commitTime(dimensionSnapshots[2]);
+    const zonedTimestamp = /(?:Z|[+-]\d{2}:\d{2})$/u.test(madeCurrentAt)
+      ? madeCurrentAt
+      : `${madeCurrentAt}Z`;
     const rows = await lake.rows(
       `${dimensionQuery} TIMESTAMP AS OF $1 ORDER BY customer_id`,
-      { ...sql, parameters: [sqlTimestamp(`${madeCurrentAt}Z`)] },
+      { ...sql, parameters: [sqlTimestamp(zonedTimestamp)] },
     );
     assert.deepEqual(rows, expectedRows(states[2]));
   });

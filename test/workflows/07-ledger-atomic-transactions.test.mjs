@@ -256,7 +256,8 @@ test('07 double-entry ledger with atomic multi-table commits and concurrent post
         }],
       })),
     });
-    assert.equal(response.status, 400);
+    assert.equal(response.status, 413);
+    assert.equal(response.body.error.type, 'PayloadTooLargeException');
     for (const id of [lines, batches, auditLog]) {
       const { metadata } = await catalog.loadTableMetadata(id);
       assert.equal(metadata.properties['ledger.reviewed'], undefined);

@@ -157,14 +157,21 @@ test('destroys an NDJSON response when its timeout frame cannot drain', async ()
     'RequestTimeoutException',
   );
   timeoutController.abort(timeout);
-  await reportSqlRequestError(
-    timeout,
-    response,
-    requestController.signal,
-    timeoutController.signal,
-    AbortSignal.any([requestController.signal, timeoutController.signal]),
-    () => {},
-  );
+  // A real response socket keeps the event loop alive while this unref'ed
+  // timeout signal fires; keep the mock response alive the same way.
+  const keepAlive = setInterval(() => response.emit('socketActivity'), 50);
+  try {
+    await reportSqlRequestError(
+      timeout,
+      response,
+      requestController.signal,
+      timeoutController.signal,
+      AbortSignal.any([requestController.signal, timeoutController.signal]),
+      () => {},
+    );
+  } finally {
+    clearInterval(keepAlive);
+  }
   assert.equal(response.destroyed, true);
 });
 
