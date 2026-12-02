@@ -228,7 +228,8 @@ test('02 CDC upserts into a customer dimension with MERGE, watermarks, and time 
   });
 
   for (const [batch, events] of batches.entries()) {
-    await t.test(`apply CDC batch ${batch} (${events.length} changes)`, async () => {
+    const title = `apply CDC batch ${batch} (${events.length} changes)`;
+    await t.test(title, async () => {
       const landed = await catalog.append(landing, events.map(landingRow));
       const landedSnapshot = landed.metadata['current-snapshot-id'];
 
