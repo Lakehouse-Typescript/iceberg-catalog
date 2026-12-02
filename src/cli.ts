@@ -1,245 +1,65 @@
 #!/usr/bin/env node
 import { IcebergError } from 'iceberg-typescript';
-import { bearerToken } from './catalog/auth.js';
-import { createSQLiteCatalogServer } from './catalog/backends.js';
 import {
+  authenticator,
+  readSettings,
+  readWarehouseSettings,
+} from './catalog/cli-settings.js';
+import {
+  createPostgreSQLCatalogServer,
+  createSQLiteCatalogServer,
+} from './catalog/backends.js';
+import {
+  createPostgreSQLMultiWarehouseServer,
   createSQLiteMultiWarehouseServer,
 } from './catalog/multi-backends.js';
-import { isValidWarehouseRouteId } from './catalog/server/warehouse-routing.js';
-import { isRecord } from './shared/value-utils.js';
 import {
+  runPostgreSQLCatalogMaintenanceWorker,
   runSQLiteCatalogMaintenanceWorker,
 } from './catalog/maintenance.js';
+import type { IcebergCatalogServer } from './catalog/types.js';
+import {
+  createCliFileIORuntime,
+  createCliMetricsRuntime,
+  createPostgreSQLPool,
+  isPostgreSQLDatabase,
+  loadCliExtension,
+} from './catalog/cli-runtime.js';
+import type {
+  CliWarehouse,
+  CliFileIORuntime,
+  IcebergCatalogCliExtension,
+} from './catalog/cli-runtime.js';
+import {
+  createCliStorageCredentialVendor,
+} from './catalog/cli-credential-vending.js';
+import type { IcebergServerOptions } from './catalog/server-types.js';
+import type {
+  CliSettings,
+} from './catalog/cli-settings.js';
 
-interface CliSettings {
-  token: string;
-  prefix: string | undefined;
-  host: string;
-  database: string;
-  warehouse: string;
-  warehouses: Readonly<Record<string, string>> | undefined;
-  defaultWarehouse: string | undefined;
-  port: number;
-  maxRequestBytes: number | undefined;
-  sqlMaxRequestBytes: number | undefined;
-  requestTimeoutMs: number;
-  shutdownTimeoutMs: number;
-  maxValidatedSnapshots: number;
-  sqlTimeoutMs: number;
-  sqlMaxConcurrentRequests: number;
-  sqlMaxQueuedRequests: number;
-  sqlEnabled: boolean;
-  sqlWrites: boolean;
-  allowedHosts: string[] | undefined;
-}
+type SharedCliServerOptions = Omit<
+  IcebergServerOptions,
+  'catalog' | 'closeCatalog' | 'fileIO' | 'prefix' | 'sqlCatalog'
+>;
 
-function integerSetting(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number | undefined,
-  minimum: number,
-  maximum: number,
-): number | undefined {
-  const rawSetting = environment[name];
-  if (rawSetting === undefined) {
-    return fallback;
-  }
-  const parsedInteger = Number(rawSetting);
-  if (!/^\d+$/u.test(rawSetting) || !Number.isSafeInteger(parsedInteger) ||
-    parsedInteger < minimum || parsedInteger > maximum) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      `${name} must be an integer from ${minimum} to ${maximum}`,
-    );
-  }
-  return parsedInteger;
-}
-
-function warehouseMapSetting(
-  rawSetting: string | undefined,
-): Readonly<Record<string, string>> | undefined {
-  if (rawSetting === undefined) {
-    return;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawSetting);
-  } catch (cause) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      'ICEBERG_WAREHOUSES must be a JSON object of warehouse paths',
-      { cause },
-    );
-  }
-  if (!isRecord(parsed) || Object.keys(parsed).length === 0) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      'ICEBERG_WAREHOUSES must contain at least one warehouse path',
-    );
-  }
-  const warehouses: Record<string, string> = {};
-  for (const [id, location] of Object.entries(parsed)) {
-    if (!isValidWarehouseRouteId(id) || typeof location !== 'string' ||
-      !location.trim()) {
-      throw new IcebergError(
-        'INVALID_ARGUMENT',
-        'ICEBERG_WAREHOUSES must map valid names to non-empty paths',
-      );
-    }
-    warehouses[id] = location;
-  }
-  return warehouses;
-}
-
-interface WarehouseSettings {
-  warehouse: string;
-  warehouses: Readonly<Record<string, string>> | undefined;
-  defaultWarehouse: string | undefined;
-}
-
-function readWarehouseSettings(
-  environment: NodeJS.ProcessEnv,
-  prefix: string | undefined,
-): WarehouseSettings {
-  const warehouse = environment.ICEBERG_WAREHOUSE ?? './warehouse';
-  const warehouses = warehouseMapSetting(environment.ICEBERG_WAREHOUSES);
-  const defaultWarehouse = environment.ICEBERG_DEFAULT_WAREHOUSE;
-  if (warehouses && environment.ICEBERG_WAREHOUSE !== undefined) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      'Set either ICEBERG_WAREHOUSES or ICEBERG_WAREHOUSE, not both',
-    );
-  }
-  if (warehouses && prefix !== undefined) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      'ICEBERG_CATALOG_PREFIX is set by ICEBERG_WAREHOUSES',
-    );
-  }
-  if (
-    defaultWarehouse !== undefined &&
-    (!warehouses || !Object.hasOwn(warehouses, defaultWarehouse))
-  ) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      'ICEBERG_DEFAULT_WAREHOUSE must name an entry in ICEBERG_WAREHOUSES',
-    );
-  }
-  return { warehouse, warehouses, defaultWarehouse };
-}
-
-function readSettings(environment: NodeJS.ProcessEnv): CliSettings {
-  const token = environment.ICEBERG_BEARER_TOKEN;
-  const prefix = environment.ICEBERG_CATALOG_PREFIX;
-  const host = (environment.ICEBERG_HOST ?? '127.0.0.1').trim();
-  const database = environment.ICEBERG_DATABASE ?? './catalog.sqlite';
-  const warehouseSettings = readWarehouseSettings(environment, prefix);
-  const { warehouse, warehouses, defaultWarehouse } = warehouseSettings;
-  if (!host) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      'ICEBERG_HOST must be a non-empty host name',
-    );
-  }
-  if (!database.trim() || (!warehouses && !warehouse.trim())) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      'ICEBERG_DATABASE and the configured warehouse path must be non-empty',
-    );
-  }
-  if (!token) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      'ICEBERG_BEARER_TOKEN must be set before starting the catalog',
-    );
-  }
-  if (prefix !== undefined && (!prefix || /[/?#]/u.test(prefix))) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      'ICEBERG_CATALOG_PREFIX must be a single URL path segment',
-    );
-  }
-  for (const key of ['ICEBERG_SQL_ENABLED', 'ICEBERG_SQL_WRITES']) {
-    const flagValue = environment[key];
-    if (flagValue !== undefined && flagValue !== 'true' &&
-      flagValue !== 'false') {
-      throw new IcebergError(
-        'INVALID_ARGUMENT',
-        `${key} must be true or false`,
-      );
+async function closeResources(
+  closers: readonly (() => void | Promise<void>)[],
+): Promise<void> {
+  const failures: unknown[] = [];
+  for (const close of closers) {
+    try {
+      await close();
+    } catch (error) {
+      failures.push(error);
     }
   }
-  return {
-    token,
-    prefix,
-    host,
-    database,
-    warehouse,
-    warehouses,
-    defaultWarehouse,
-    port: integerSetting(environment, 'ICEBERG_PORT', 8181, 0, 65535) ?? 8181,
-    maxRequestBytes: integerSetting(
-      environment,
-      'ICEBERG_MAX_REQUEST_BYTES',
-      undefined,
-      1,
-      1_073_741_824,
-    ),
-    sqlMaxRequestBytes: integerSetting(
-      environment,
-      'ICEBERG_SQL_MAX_REQUEST_BYTES',
-      undefined,
-      1,
-      1_073_741_824,
-    ),
-    requestTimeoutMs: integerSetting(
-      environment,
-      'ICEBERG_REQUEST_TIMEOUT_MS',
-      120_000,
-      1,
-      2_147_483_647,
-    ) ?? 120_000,
-    shutdownTimeoutMs: integerSetting(
-      environment,
-      'ICEBERG_SHUTDOWN_TIMEOUT_MS',
-      30_000,
-      1,
-      2_147_483_647,
-    ) ?? 30_000,
-    maxValidatedSnapshots: integerSetting(
-      environment,
-      'ICEBERG_MAX_VALIDATED_SNAPSHOTS',
-      100_000,
-      1,
-      Number.MAX_SAFE_INTEGER,
-    ) ?? 100_000,
-    sqlTimeoutMs: integerSetting(
-      environment,
-      'ICEBERG_SQL_TIMEOUT_MS',
-      30_000,
-      1,
-      2_147_483_647,
-    ) ?? 30_000,
-    sqlMaxConcurrentRequests: integerSetting(
-      environment,
-      'ICEBERG_SQL_MAX_CONCURRENT_REQUESTS',
-      8,
-      1,
-      1024,
-    ) ?? 8,
-    sqlMaxQueuedRequests: integerSetting(
-      environment,
-      'ICEBERG_SQL_MAX_QUEUED_REQUESTS',
-      32,
-      0,
-      4096,
-    ) ?? 32,
-    sqlEnabled: environment.ICEBERG_SQL_ENABLED !== 'false',
-    sqlWrites: environment.ICEBERG_SQL_WRITES === 'true',
-    allowedHosts: environment.ICEBERG_ALLOWED_HOSTS?.split(',')
-      .map((host) => host.trim())
-      .filter(Boolean),
-  };
+  if (failures.length === 1) {
+    throw failures[0];
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(failures, 'CLI resource cleanup failed');
+  }
 }
 
 async function main(): Promise<void> {
@@ -253,68 +73,224 @@ async function main(): Promise<void> {
       'INVALID_ARGUMENT', 'Usage: iceberg-catalog [serve | worker]',
     );
   }
+  await serveCatalog();
+}
+
+async function serveCatalog(): Promise<void> {
   const settings = readSettings(process.env);
-  const sharedServerOptions = {
-    authenticate: bearerToken(settings.token),
-    requestTimeoutMs: settings.requestTimeoutMs,
-    shutdownTimeoutMs: settings.shutdownTimeoutMs,
-    maxValidatedSnapshots: settings.maxValidatedSnapshots,
-    ...(settings.maxRequestBytes !== undefined && {
-      maxRequestBytes: settings.maxRequestBytes,
-    }),
-    ...(settings.allowedHosts !== undefined && {
-      allowedHosts: settings.allowedHosts,
-    }),
-    sql: {
-      enabled: settings.sqlEnabled,
-      writeEnabled: settings.sqlWrites,
-      timeoutMs: settings.sqlTimeoutMs,
-      maxConcurrentRequests: settings.sqlMaxConcurrentRequests,
-      maxQueuedRequests: settings.sqlMaxQueuedRequests,
-      ...(settings.sqlMaxRequestBytes !== undefined && {
-        maxRequestBytes: settings.sqlMaxRequestBytes,
-      }),
-    },
-  };
-  const server = settings.warehouses
-    ? await createSQLiteMultiWarehouseServer({
-      ...sharedServerOptions,
-      database: settings.database,
-      warehouses: Object.fromEntries(
-        Object.entries(settings.warehouses).map(([id, warehousePath]) => [
-          id,
-          { warehouse: warehousePath },
-        ]),
-      ),
-      ...(settings.defaultWarehouse && {
-        defaultWarehouse: settings.defaultWarehouse,
-      }),
-    })
-    : await createSQLiteCatalogServer({
-      ...sharedServerOptions,
-      database: settings.database,
-      warehouse: settings.warehouse,
-      ...(settings.prefix && { prefix: settings.prefix }),
-    });
-  let address: Awaited<ReturnType<typeof server.listen>>;
+  const warehouses: CliWarehouse[] = settings.warehouses
+    ? Object.entries(settings.warehouses).map(([id, location]) => ({
+      id,
+      location,
+    }))
+    : [{ id: settings.prefix ?? 'iceberg', location: settings.warehouse }];
+  const closers: Array<() => void | Promise<void>> = [];
+  let server: IcebergCatalogServer | undefined;
+  const cleanup = () => closeResources([...closers].reverse());
   try {
-    address = await server.listen(settings.port, settings.host);
+    const extension = await loadCliExtension(
+      process.env.ICEBERG_CONFIG_MODULE,
+      { environment: process.env, database: settings.database, warehouses },
+    );
+    const fileIO = createCliFileIORuntime(process.env, extension);
+    closers.push(fileIO.close);
+    const authenticate = await authenticator(settings, extension);
+    const credentialVendor = createCliStorageCredentialVendor(
+      process.env,
+      warehouses,
+      extension,
+    );
+    if (credentialVendor) {
+      closers.push(credentialVendor.close);
+    }
+    const metrics = createCliMetricsRuntime(process.env, extension);
+    closers.push(metrics.close);
+    const database = isPostgreSQLDatabase(settings.database)
+      ? createPostgreSQLPool(settings.database)
+      : undefined;
+    if (database) {
+      closers.push(database.close);
+    }
+    const sharedServerOptions = createSharedServerOptions(
+      settings,
+      extension,
+      authenticate,
+      credentialVendor?.vendor,
+    );
+    server = await createConfiguredServer(
+      settings,
+      warehouses,
+      sharedServerOptions,
+      fileIO,
+      database,
+    );
+    closers.push(() => server?.close());
+    const address = await server.listen(settings.port, settings.host);
+    process.stdout.write(
+      `Iceberg catalog listening on ${address.address}:${address.port}\n`,
+    );
+    if (metrics.endpoint) {
+      process.stdout.write(`Prometheus metrics at ${metrics.endpoint}\n`);
+    }
+    installShutdownHandlers(cleanup);
   } catch (startupError) {
     try {
-      await server.close();
+      await cleanup();
     } catch (cleanupError) {
-      const message = cleanupError instanceof Error
-        ? cleanupError.message
-        : 'Unknown error';
-      process.stderr.write(
-        `Failed to clean up after startup failure: ${message}\n`,
+      throw new AggregateError(
+        [startupError, cleanupError],
+        'Catalog startup and cleanup failed',
       );
     }
     throw startupError;
   }
-  process.stdout.write(
-    `Iceberg catalog listening on ${address.address}:${address.port}\n`,
+}
+
+function createSharedServerOptions(
+  settings: CliSettings,
+  extension: IcebergCatalogCliExtension,
+  authenticate: Awaited<ReturnType<typeof authenticator>>,
+  loadStorageCredentials:
+    | ReturnType<typeof createCliStorageCredentialVendor>['vendor']
+    | undefined,
+): SharedCliServerOptions {
+  return {
+    authenticate,
+    ...(extension.authorize && { authorize: extension.authorize }),
+    ...(loadStorageCredentials && {
+      loadStorageCredentials,
+    }),
+    ...(extension.signStorageRequest && {
+      signStorageRequest: extension.signStorageRequest,
+    }),
+    ...(extension.reportMetrics && { reportMetrics: extension.reportMetrics }),
+    shutdownTimeoutMs: settings.shutdownTimeoutMs,
+    ...(settings.allowedHosts !== undefined && {
+      allowedHosts: settings.allowedHosts,
+    }),
+    limits: {
+      http: {
+        requestTimeoutMs: settings.requestTimeoutMs,
+        ...(settings.maxRequestBytes !== undefined && {
+          maxRequestBodyBytes: settings.maxRequestBytes,
+        }),
+      },
+      rest: {
+        defaultPageSize: settings.restDefaultPageSize,
+        maxPageSize: settings.restMaxPageSize,
+      },
+      metadata: {
+        maxValidatedSnapshots: settings.maxValidatedSnapshots,
+      },
+      sql: {
+        timeoutMs: settings.sqlTimeoutMs,
+        maxConcurrentRequests: settings.sqlMaxConcurrentRequests,
+        maxQueuedRequests: settings.sqlMaxQueuedRequests,
+        ...(settings.sqlMaxRequestBytes !== undefined && {
+          maxRequestBodyBytes: settings.sqlMaxRequestBytes,
+        }),
+      },
+    },
+    sql: {
+      enabled: settings.sqlEnabled,
+      writeEnabled: settings.sqlWrites,
+    },
+  };
+}
+
+async function createConfiguredServer(
+  settings: CliSettings,
+  warehouses: readonly CliWarehouse[],
+  sharedOptions: SharedCliServerOptions,
+  fileIO: CliFileIORuntime,
+  database: ReturnType<typeof createPostgreSQLPool> | undefined,
+): Promise<IcebergCatalogServer> {
+  if (settings.warehouses) {
+    return await createMultiWarehouseServer(
+      settings,
+      warehouses,
+      sharedOptions,
+      fileIO,
+      database,
+    );
+  }
+  return await createSingleWarehouseServer(
+    settings,
+    warehouses,
+    sharedOptions,
+    fileIO,
+    database,
   );
+}
+
+async function createMultiWarehouseServer(
+  settings: CliSettings,
+  warehouses: readonly CliWarehouse[],
+  sharedOptions: SharedCliServerOptions,
+  fileIO: CliFileIORuntime,
+  database: ReturnType<typeof createPostgreSQLPool> | undefined,
+): Promise<IcebergCatalogServer> {
+  const routes: Record<string, {
+    warehouse: string;
+    fileIO: Awaited<ReturnType<CliFileIORuntime['forWarehouse']>>;
+  }> = {};
+  for (const warehouse of warehouses) {
+    routes[warehouse.id] = {
+      warehouse: warehouse.location,
+      fileIO: await fileIO.forWarehouse(warehouse),
+    };
+  }
+  const defaultWarehouse = settings.defaultWarehouse
+    ? { defaultWarehouse: settings.defaultWarehouse }
+    : {};
+  if (database) {
+    return await createPostgreSQLMultiWarehouseServer({
+      ...sharedOptions,
+      pool: database.pool,
+      warehouses: routes,
+      ...defaultWarehouse,
+    });
+  }
+  return await createSQLiteMultiWarehouseServer({
+    ...sharedOptions,
+    database: settings.database,
+    warehouses: routes,
+    ...defaultWarehouse,
+  });
+}
+
+async function createSingleWarehouseServer(
+  settings: CliSettings,
+  warehouses: readonly CliWarehouse[],
+  sharedOptions: SharedCliServerOptions,
+  fileIO: CliFileIORuntime,
+  database: ReturnType<typeof createPostgreSQLPool> | undefined,
+): Promise<IcebergCatalogServer> {
+  const warehouse = warehouses[0];
+  if (!warehouse) {
+    throw new IcebergError('INVALID_ARGUMENT', 'A warehouse is required');
+  }
+  const warehouseFileIO = await fileIO.forWarehouse(warehouse);
+  const prefix = settings.prefix ? { prefix: settings.prefix } : {};
+  if (database) {
+    return await createPostgreSQLCatalogServer({
+      ...sharedOptions,
+      pool: database.pool,
+      warehouse: settings.warehouse,
+      fileIO: warehouseFileIO,
+      ...prefix,
+    });
+  }
+  return await createSQLiteCatalogServer({
+    ...sharedOptions,
+    database: settings.database,
+    warehouse: settings.warehouse,
+    fileIO: warehouseFileIO,
+    ...prefix,
+  });
+}
+
+function installShutdownHandlers(cleanup: () => Promise<void>): void {
   let closing = false;
   const close = async () => {
     if (closing) {
@@ -324,10 +300,10 @@ async function main(): Promise<void> {
     process.off('SIGINT', close);
     process.off('SIGTERM', close);
     try {
-      await server.close();
+      await cleanup();
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
-      process.stderr.write(`Failed to close catalog: ${message}\n`);
+      process.stderr.write(`Failed to close catalog resources: ${message}\n`);
       process.exitCode = 1;
     }
   };
@@ -336,31 +312,100 @@ async function main(): Promise<void> {
 }
 
 async function runMaintenanceWorker(): Promise<void> {
-  const database = process.env.ICEBERG_DATABASE ?? './catalog.sqlite';
-  const warehouse = process.env.ICEBERG_WAREHOUSE ?? './warehouse';
+  const environment = process.env;
+  const database = environment.ICEBERG_DATABASE ?? './catalog.sqlite';
+  const warehouseSettings = readWarehouseSettings(environment, undefined);
+  const selectedWarehouse = environment.ICEBERG_MAINTENANCE_WAREHOUSE;
+  let warehouse = warehouseSettings.warehouse;
+  let name = 'iceberg';
+  if (warehouseSettings.warehouses) {
+    if (!selectedWarehouse) {
+      throw new IcebergError(
+        'INVALID_ARGUMENT',
+        'Set ICEBERG_MAINTENANCE_WAREHOUSE to a name in ICEBERG_WAREHOUSES',
+      );
+    }
+    const selectedPath = warehouseSettings.warehouses[selectedWarehouse];
+    if (!selectedPath) {
+      throw new IcebergError(
+        'INVALID_ARGUMENT',
+        'ICEBERG_MAINTENANCE_WAREHOUSE must name an entry in ' +
+          'ICEBERG_WAREHOUSES',
+      );
+    }
+    warehouse = selectedPath;
+    name = selectedWarehouse;
+  } else if (selectedWarehouse !== undefined) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'ICEBERG_MAINTENANCE_WAREHOUSE requires ICEBERG_WAREHOUSES',
+    );
+  }
   if (!database.trim() || !warehouse.trim()) {
     throw new IcebergError(
       'INVALID_ARGUMENT',
       'ICEBERG_DATABASE and ICEBERG_WAREHOUSE must be non-empty',
     );
   }
+  const allWarehouses: CliWarehouse[] = warehouseSettings.warehouses
+    ? Object.entries(warehouseSettings.warehouses).map(([id, location]) => ({
+      id,
+      location,
+    }))
+    : [{ id: name, location: warehouse }];
   const controller = new AbortController();
   const stop = () => controller.abort();
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
-  process.stdout.write(
-    `Iceberg catalog maintenance worker using ${database}\n`,
-  );
+  const closers: Array<() => void | Promise<void>> = [];
+  let handlersInstalled = false;
+  let workerStarted = false;
   try {
-    await runSQLiteCatalogMaintenanceWorker({
-      database,
-      warehouse,
-      worker: { signal: controller.signal },
-    });
+    const extension = await loadCliExtension(
+      environment.ICEBERG_CONFIG_MODULE,
+      { environment, database, warehouses: allWarehouses },
+    );
+    const fileIO = createCliFileIORuntime(environment, extension);
+    closers.push(fileIO.close);
+    const selected = { id: name, location: warehouse };
+    const warehouseFileIO = await fileIO.forWarehouse(selected);
+    const databasePool = isPostgreSQLDatabase(database)
+      ? createPostgreSQLPool(database)
+      : undefined;
+    if (databasePool) {
+      closers.push(databasePool.close);
+    }
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    handlersInstalled = true;
+    process.stdout.write(
+      `Iceberg catalog maintenance worker using ${database}\n`,
+    );
+    workerStarted = true;
+    if (databasePool) {
+      await runPostgreSQLCatalogMaintenanceWorker({
+        pool: databasePool.pool,
+        warehouse,
+        fileIO: warehouseFileIO,
+        name,
+        worker: { signal: controller.signal },
+      });
+    } else {
+      await runSQLiteCatalogMaintenanceWorker({
+        database,
+        warehouse,
+        fileIO: warehouseFileIO,
+        name,
+        worker: { signal: controller.signal },
+      });
+    }
   } finally {
-    process.off('SIGINT', stop);
-    process.off('SIGTERM', stop);
-    process.stdout.write('Iceberg catalog maintenance worker stopped\n');
+    if (handlersInstalled) {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+    }
+    await closeResources([...closers].reverse());
+    if (workerStarted) {
+      process.stdout.write('Iceberg catalog maintenance worker stopped\n');
+    }
   }
 }
 

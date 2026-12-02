@@ -1,15 +1,600 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer as createTcpServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { localFileIO } from 'iceberg-typescript/storage';
+import {
+  createCliFileIORuntime,
+  createCliMetricsRuntime,
+  createPostgreSQLPool,
+  isPostgreSQLDatabase,
+  loadCliExtension,
+} from '../dist/catalog/cli-runtime.js';
+import {
+  createCliStorageCredentialVendor,
+} from '../dist/catalog/cli-credential-vending.js';
+import {
+  authenticator,
+  readSettings,
+  readWarehouseSettings,
+} from '../dist/catalog/cli-settings.js';
+
+function cleanEnvironment(overrides = {}) {
+  const environment = { ...process.env };
+  for (const name of Object.keys(environment)) {
+    if (name.startsWith('ICEBERG_')) {
+      delete environment[name];
+    }
+  }
+  return {
+    ...environment,
+    ICEBERG_BEARER_TOKEN: 'catalog-cli-test-token',
+    ...overrides,
+  };
+}
+
+function runCli(args = [], overrides = {}) {
+  return spawnSync(process.execPath, ['dist/cli.js', ...args], {
+    encoding: 'utf8',
+    env: cleanEnvironment(overrides),
+    timeout: 5_000,
+  });
+}
+
+async function startAndStopCli(overrides, t) {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-cli-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const environment = cleanEnvironment({
+    ICEBERG_DATABASE: join(directory, 'catalog.sqlite'),
+    ICEBERG_WAREHOUSE: join(directory, 'warehouse'),
+    ICEBERG_PORT: '0',
+    ...overrides,
+  });
+  if (Object.hasOwn(overrides, 'ICEBERG_WAREHOUSES')) {
+    delete environment.ICEBERG_WAREHOUSE;
+  }
+  const child = spawn(process.execPath, ['dist/cli.js'], {
+    env: environment,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+  });
+  const closed = new Promise((resolve) => {
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(
+      () => finish(new Error('CLI did not start')),
+      10_000,
+    );
+    const finish = (error) => {
+      clearTimeout(timeout);
+      if (error) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+    child.stdout.on('data', () => {
+      if (stdout.includes('Iceberg catalog listening on ')) {
+        finish();
+      }
+    });
+    child.once('error', finish);
+    child.once('close', (code) => {
+      if (!stdout.includes('Iceberg catalog listening on ')) {
+        finish(new Error(`CLI exited before listening: ${code} ${stderr}`));
+      }
+    });
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  child.kill('SIGTERM');
+  const exit = await closed;
+  assert.equal(exit.code, 0, stderr);
+  return stdout;
+}
 
 test('prints configuration errors without a stack trace', () => {
-  const result = spawnSync(process.execPath, ['dist/cli.js'], {
-    encoding: 'utf8',
-    env: { ...process.env, ICEBERG_BEARER_TOKEN: '' },
-    timeout: 5_000,
+  const result = runCli([], { ICEBERG_BEARER_TOKEN: '' });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /ICEBERG_BEARER_TOKEN/u);
+  assert.doesNotMatch(result.stderr, /\n\s+at /u);
+});
+
+test('requires a warehouse target for a multi-warehouse worker', () => {
+  const result = runCli(['worker'], {
+    ICEBERG_WAREHOUSES: JSON.stringify({
+      analytics: './warehouse/analytics',
+      finance: './warehouse/finance',
+    }),
   });
   assert.equal(result.status, 1);
   assert.equal(result.stdout, '');
-  assert.match(result.stderr, /ICEBERG_BEARER_TOKEN must be set/u);
+  assert.match(result.stderr, /ICEBERG_MAINTENANCE_WAREHOUSE/u);
   assert.doesNotMatch(result.stderr, /\n\s+at /u);
+});
+
+test('rejects invalid CLI environment values with specific errors', () => {
+  const invalidSettings = [
+    [{ ICEBERG_WAREHOUSES: '{' }, /must be a JSON object/u],
+    [{ ICEBERG_WAREHOUSES: '{}' }, /at least one warehouse/u],
+    [{ ICEBERG_WAREHOUSES: '{"bad name":"./warehouse"}' }, /valid names/u],
+    [{ ICEBERG_WAREHOUSES: '{"analytics":" "}' }, /non-empty paths/u],
+    [
+      {
+        ICEBERG_WAREHOUSES: '{"analytics":"./warehouse"}',
+        ICEBERG_WAREHOUSE: './warehouse',
+      },
+      /Set either ICEBERG_WAREHOUSES/u,
+    ],
+    [
+      {
+        ICEBERG_WAREHOUSES: '{"analytics":"./warehouse"}',
+        ICEBERG_CATALOG_PREFIX: 'catalog',
+      },
+      /set by ICEBERG_WAREHOUSES/u,
+    ],
+    [
+      {
+        ICEBERG_WAREHOUSES: '{"analytics":"./warehouse"}',
+        ICEBERG_DEFAULT_WAREHOUSE: 'finance',
+      },
+      /must name an entry/u,
+    ],
+    [{ ICEBERG_HOST: '  ' }, /ICEBERG_HOST must be/u],
+    [
+      { ICEBERG_DATABASE: '  ' },
+      /configured warehouse path must be non-empty/u,
+    ],
+    [
+      { ICEBERG_WAREHOUSE: '  ' },
+      /configured warehouse path must be non-empty/u,
+    ],
+    [{ ICEBERG_CATALOG_PREFIX: 'catalog/path' }, /single URL path segment/u],
+    [{ ICEBERG_SQL_ENABLED: 'yes' }, /ICEBERG_SQL_ENABLED must be/u],
+    [{ ICEBERG_SQL_WRITES: '1' }, /ICEBERG_SQL_WRITES must be/u],
+    [{ ICEBERG_PORT: '1.5' }, /ICEBERG_PORT must be an integer/u],
+    [{ ICEBERG_PORT: '65536' }, /ICEBERG_PORT must be an integer/u],
+    [{ ICEBERG_MAX_REQUEST_BYTES: '0' }, /ICEBERG_MAX_REQUEST_BYTES/u],
+    [{ ICEBERG_SQL_MAX_QUEUED_REQUESTS: '-1' }, /SQL_MAX_QUEUED_REQUESTS/u],
+  ];
+
+  for (const [settings, message] of invalidSettings) {
+    const result = runCli([], settings);
+    assert.equal(result.status, 1, JSON.stringify(settings));
+    assert.match(result.stderr, message);
+    assert.doesNotMatch(result.stderr, /\n\s+at /u);
+  }
+
+  const unknown = runCli(['unknown']);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /Usage: iceberg-catalog/u);
+});
+
+test('starts and gracefully stops a configured single-warehouse server', async (t) => {
+  const output = await startAndStopCli({
+    ICEBERG_HOST: '127.0.0.1',
+    ICEBERG_ALLOWED_HOSTS: 'localhost, 127.0.0.1, ',
+    ICEBERG_MAX_REQUEST_BYTES: '1024',
+    ICEBERG_SQL_MAX_REQUEST_BYTES: '2048',
+    ICEBERG_REST_DEFAULT_PAGE_SIZE: '10',
+    ICEBERG_REST_MAX_PAGE_SIZE: '20',
+    ICEBERG_REQUEST_TIMEOUT_MS: '5000',
+    ICEBERG_SHUTDOWN_TIMEOUT_MS: '1000',
+    ICEBERG_MAX_VALIDATED_SNAPSHOTS: '25',
+    ICEBERG_SQL_TIMEOUT_MS: '1500',
+    ICEBERG_SQL_MAX_CONCURRENT_REQUESTS: '2',
+    ICEBERG_SQL_MAX_QUEUED_REQUESTS: '0',
+    ICEBERG_SQL_ENABLED: 'false',
+    ICEBERG_SQL_WRITES: 'true',
+  }, t);
+  assert.match(output, /Iceberg catalog listening on 127\.0\.0\.1:/u);
+});
+
+test('starts and gracefully stops the configured multi-warehouse server', async (t) => {
+  const output = await startAndStopCli({
+    ICEBERG_WAREHOUSES: JSON.stringify({
+      analytics: './warehouse/analytics',
+      finance: './warehouse/finance',
+    }),
+    ICEBERG_DEFAULT_WAREHOUSE: 'analytics',
+  }, t);
+  assert.match(output, /Iceberg catalog listening on 127\.0\.0\.1:/u);
+});
+
+test('loads static and factory CLI extensions and rejects invalid exports', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-cli-extension-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const context = {
+    environment: { ICEBERG_TEST: 'true' },
+    database: 'catalog.sqlite',
+    warehouses: [{ id: 'primary', location: './warehouse' }],
+  };
+  assert.deepEqual(await loadCliExtension(undefined, context), {});
+
+  const staticModule = join(directory, 'static.mjs');
+  await writeFile(staticModule, 'export default { authorize() {} };');
+  const staticConfig = await loadCliExtension(staticModule, context);
+  assert.equal(typeof staticConfig.authorize, 'function');
+
+  const factoryModule = join(directory, 'factory.mjs');
+  await writeFile(
+    factoryModule,
+    'export const configure = (context) => ({ database: context.database });',
+  );
+  assert.deepEqual(await loadCliExtension(factoryModule, context), {
+    database: 'catalog.sqlite',
+  });
+
+  const invalidFactoryValue = join(directory, 'invalid-value.mjs');
+  await writeFile(invalidFactoryValue, 'export default 42;');
+  await assert.rejects(
+    loadCliExtension(invalidFactoryValue, context),
+    { icebergCode: 'INVALID_ARGUMENT' },
+  );
+
+  const invalidFactoryResult = join(directory, 'invalid-result.mjs');
+  await writeFile(invalidFactoryResult, 'export default () => null;');
+  await assert.rejects(
+    loadCliExtension(invalidFactoryResult, context),
+    { icebergCode: 'INVALID_ARGUMENT' },
+  );
+
+  const invalidShape = join(directory, 'invalid-shape.mjs');
+  await writeFile(invalidShape, 'export default { close: true };');
+  await assert.rejects(
+    loadCliExtension(invalidShape, context),
+    { icebergCode: 'INVALID_ARGUMENT' },
+  );
+
+  const invalidFileIO = join(directory, 'invalid-file-io.mjs');
+  await writeFile(invalidFileIO, 'export default { fileIO: {} };');
+  await assert.rejects(
+    loadCliExtension(invalidFileIO, context),
+    { icebergCode: 'INVALID_ARGUMENT' },
+  );
+
+  const invalidMeterProvider = join(directory, 'invalid-meter-provider.mjs');
+  await writeFile(
+    invalidMeterProvider,
+    'export default { meterProvider: { getMeter() {}, shutdown: true } };',
+  );
+  await assert.rejects(
+    loadCliExtension(invalidMeterProvider, context),
+    { icebergCode: 'INVALID_ARGUMENT' },
+  );
+});
+
+test('validates CLI settings and authentication choices together', async () => {
+  const defaults = readSettings({});
+  assert.equal(defaults.host, '127.0.0.1');
+  assert.equal(defaults.port, 8181);
+  assert.equal(defaults.restDefaultPageSize, 100);
+  assert.equal(defaults.sqlMaxQueuedRequests, 32);
+  assert.equal(defaults.allowedHosts, undefined);
+
+  const configured = readSettings({
+    ICEBERG_WAREHOUSES: '{"primary":"s3://bucket/warehouse"}',
+    ICEBERG_DEFAULT_WAREHOUSE: 'primary',
+    ICEBERG_REST_MAX_PAGE_SIZE: '17',
+    ICEBERG_ALLOWED_HOSTS: ' first.example, , second.example ',
+    ICEBERG_CREDENTIAL_VENDING: 'false',
+  });
+  assert.equal(configured.restDefaultPageSize, 17);
+  assert.deepEqual(configured.allowedHosts, ['first.example', 'second.example']);
+  assert.deepEqual(readWarehouseSettings({}, undefined), {
+    warehouse: './warehouse',
+    warehouses: undefined,
+    defaultWarehouse: undefined,
+  });
+  assert.throws(
+    () => readWarehouseSettings({ ICEBERG_WAREHOUSES: '{"primary":"/w"}' },
+      'catalog'),
+    { icebergCode: 'INVALID_ARGUMENT' },
+  );
+  assert.throws(
+    () => readSettings({ ICEBERG_CREDENTIAL_VENDING: 'yes' }),
+    { icebergCode: 'INVALID_ARGUMENT' },
+  );
+
+  const tokenSettings = { ...defaults, token: 'secret' };
+  assert.equal(typeof await authenticator(tokenSettings, {}), 'function');
+  const extensionAuthenticator = async () => ({ subject: 'extension' });
+  assert.equal(
+    await authenticator(tokenSettings, { authenticate: extensionAuthenticator }),
+    extensionAuthenticator,
+  );
+  await assert.rejects(authenticator(defaults, {}), {
+    icebergCode: 'INVALID_ARGUMENT',
+  });
+  await assert.rejects(authenticator({
+    ...tokenSettings,
+    oidcIssuer: 'https://issuer.example',
+  }, {}), { icebergCode: 'INVALID_ARGUMENT' });
+  await assert.rejects(authenticator({
+    ...tokenSettings,
+    oidcIssuer: 'https://issuer.example',
+    oidcAudience: 'catalog',
+  }, {}), { icebergCode: 'INVALID_ARGUMENT' });
+});
+
+test('routes and closes CLI storage and metrics adapters', async () => {
+  assert.equal(isPostgreSQLDatabase('postgres://localhost/catalog'), true);
+  assert.equal(isPostgreSQLDatabase('postgresql://localhost/catalog'), true);
+  assert.equal(isPostgreSQLDatabase('./catalog.sqlite'), false);
+  const pool = createPostgreSQLPool('postgresql://127.0.0.1/catalog');
+  assert.equal(typeof pool.pool.connect, 'function');
+  await pool.close();
+
+  const localRuntime = createCliFileIORuntime({}, {});
+  assert.equal(await localRuntime.forWarehouse({
+    id: 'relative',
+    location: './warehouse',
+  }), localFileIO);
+  assert.equal(await localRuntime.forWarehouse({
+    id: 'file',
+    location: 'file:///tmp/warehouse',
+  }), localFileIO);
+  await localRuntime.close();
+
+  const customIO = {
+    async read() { return new Uint8Array(); },
+    async write() {},
+    async delete() {},
+  };
+  const warehouseCalls = [];
+  let extensionCloses = 0;
+  const customRuntime = createCliFileIORuntime({}, {
+    async fileIOForWarehouse(warehouse) {
+      warehouseCalls.push(warehouse.id);
+      return customIO;
+    },
+    async close() { extensionCloses += 1; },
+  });
+  assert.equal(await customRuntime.forWarehouse({
+    id: 'one',
+    location: 's3://bucket/one',
+  }), customIO);
+  assert.equal(await customRuntime.forWarehouse({
+    id: 'two',
+    location: 's3://bucket/two',
+  }), customIO);
+  assert.deepEqual(warehouseCalls, ['one', 'two']);
+  await customRuntime.close();
+  assert.equal(extensionCloses, 1);
+
+  const sharedRuntime = createCliFileIORuntime({}, { fileIO: customIO });
+  assert.equal(await sharedRuntime.forWarehouse({
+    id: 'shared',
+    location: 's3://bucket/shared',
+  }), customIO);
+  await sharedRuntime.close();
+
+  await assert.rejects(
+    createCliFileIORuntime({}, {}).forWarehouse({
+      id: 'unsupported',
+      location: 'ftp://server/warehouse',
+    }),
+    { icebergCode: 'UNSUPPORTED_FEATURE' },
+  );
+  await assert.rejects(
+    createCliFileIORuntime({ ICEBERG_R2_ACCOUNT_ID: 'account' }, {})
+      .forWarehouse({ id: 'r2', location: 's3://bucket/warehouse' }),
+    { icebergCode: 'INVALID_ARGUMENT' },
+  );
+
+  const cloudRuntime = createCliFileIORuntime({
+    AWS_ACCESS_KEY_ID: 'access',
+    AWS_SECRET_ACCESS_KEY: 'secret',
+    AWS_REGION: 'us-east-1',
+    ICEBERG_S3_ENDPOINT: 'http://127.0.0.1:9',
+    ICEBERG_S3_PATH_STYLE: 'true',
+    ICEBERG_GCS_ACCESS_TOKEN: 'token',
+    ICEBERG_AZURE_SAS_TOKEN: 'sas',
+  }, {});
+  const s3IO = await cloudRuntime.forWarehouse({
+    id: 's3',
+    location: 's3://bucket/warehouse',
+  });
+  assert.equal(await cloudRuntime.forWarehouse({
+    id: 's3a',
+    location: 's3a://bucket/other',
+  }), s3IO);
+  assert.ok(await cloudRuntime.forWarehouse({ id: 'gs', location: 'gs://bucket' }));
+  assert.ok(await cloudRuntime.forWarehouse({
+    id: 'azure',
+    location: 'abfs://container@account.dfs.core.windows.net/warehouse',
+  }));
+  await cloudRuntime.close();
+
+  const defaultAwsRuntime = createCliFileIORuntime({
+    AWS_DEFAULT_REGION: 'eu-central-1',
+    AWS_ACCESS_KEY_ID: 'access',
+    AWS_SECRET_ACCESS_KEY: 'secret',
+    AWS_SESSION_TOKEN: 'session',
+  }, {});
+  assert.ok(await defaultAwsRuntime.forWarehouse({
+    id: 's3n',
+    location: 's3n://bucket/warehouse',
+  }));
+  await defaultAwsRuntime.close();
+
+  const ambientAwsRuntime = createCliFileIORuntime({}, {});
+  assert.ok(await ambientAwsRuntime.forWarehouse({
+    id: 'ambient-s3',
+    location: 's3://bucket/warehouse',
+  }));
+  await ambientAwsRuntime.close();
+
+  const endpointR2Runtime = createCliFileIORuntime({
+    ICEBERG_R2_ENDPOINT: 'http://127.0.0.1:9',
+    ICEBERG_R2_ACCESS_KEY_ID: 'access',
+    ICEBERG_R2_SECRET_ACCESS_KEY: 'secret',
+    AWS_SESSION_TOKEN: 'session',
+  }, {});
+  assert.ok(await endpointR2Runtime.forWarehouse({
+    id: 'r2-endpoint',
+    location: 's3://bucket/warehouse',
+  }));
+  await endpointR2Runtime.close();
+
+  const accountR2Runtime = createCliFileIORuntime({
+    ICEBERG_R2_ACCOUNT_ID: '12345678901234567890123456789012',
+    ICEBERG_R2_ACCESS_KEY_ID: 'access',
+    ICEBERG_R2_SECRET_ACCESS_KEY: 'secret',
+  }, {});
+  assert.ok(await accountR2Runtime.forWarehouse({
+    id: 'r2-account',
+    location: 's3://bucket/warehouse',
+  }));
+  await accountR2Runtime.close();
+
+  const fallbackCloudRuntime = createCliFileIORuntime({}, {});
+  assert.ok(await fallbackCloudRuntime.forWarehouse({
+    id: 'gcs-adc',
+    location: 'gs://bucket/warehouse',
+  }));
+  assert.ok(await fallbackCloudRuntime.forWarehouse({
+    id: 'azure-identity',
+    location: 'abfss://container@account.dfs.core.windows.net/warehouse',
+  }));
+  await fallbackCloudRuntime.close();
+
+  const failingClose = createCliFileIORuntime({}, {
+    async close() {
+      throw new Error('extension cleanup failed');
+    },
+  });
+  await assert.rejects(failingClose.close(), /extension cleanup failed/u);
+
+  const aggregateClose = createCliFileIORuntime({}, {
+    async close() {
+      throw new Error('extension cleanup failed');
+    },
+  });
+  const aggregateS3 = await aggregateClose.forWarehouse({
+    id: 'aggregate-s3',
+    location: 's3://bucket/warehouse',
+  });
+  aggregateS3.destroy = async () => {
+    throw new Error('storage cleanup failed');
+  };
+  await assert.rejects(aggregateClose.close(), AggregateError);
+
+  const noMetrics = createCliMetricsRuntime({}, {});
+  assert.equal(noMetrics.endpoint, undefined);
+  await noMetrics.close();
+  assert.throws(() => createCliMetricsRuntime({
+    ICEBERG_METRICS_HOST: '  ',
+  }, {}), { icebergCode: 'INVALID_ARGUMENT' });
+  assert.throws(() => createCliMetricsRuntime({
+    ICEBERG_METRICS_PORT: '0',
+  }, {}), { icebergCode: 'INVALID_ARGUMENT' });
+  let providerShutdowns = 0;
+  const customProvider = {
+    getMeter() { return {}; },
+    async shutdown() { providerShutdowns += 1; },
+  };
+  const customMetrics = createCliMetricsRuntime({}, {
+    meterProvider: customProvider,
+  });
+  assert.equal(customMetrics.endpoint, undefined);
+  await customMetrics.close();
+  assert.equal(providerShutdowns, 1);
+  const providerWithoutShutdown = createCliMetricsRuntime({}, {
+    meterProvider: { getMeter() { return {}; } },
+  });
+  await providerWithoutShutdown.close();
+
+  const probe = createTcpServer();
+  const port = await new Promise((resolve, reject) => {
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      if (!address || typeof address === 'string') {
+        reject(new Error('Could not determine an available metrics port'));
+        return;
+      }
+      probe.close((error) => error ? reject(error) : resolve(address.port));
+    });
+  });
+  const prometheusMetrics = createCliMetricsRuntime({
+    ICEBERG_METRICS_PORT: String(port),
+  }, {});
+  assert.equal(prometheusMetrics.endpoint,
+    `http://127.0.0.1:${port}/metrics`);
+  await prometheusMetrics.close();
+});
+
+test('selects CLI credential vendors and consolidates their cleanup cases', async () => {
+  const extensionVendor = async () => ['extension'];
+  const extension = createCliStorageCredentialVendor({}, [], {
+    loadStorageCredentials: extensionVendor,
+  });
+  assert.equal(extension.vendor, extensionVendor);
+  assert.deepEqual(await extension.vendor({}), ['extension']);
+  await extension.close();
+
+  const disabled = createCliStorageCredentialVendor({}, [], {});
+  assert.equal(disabled.vendor, undefined);
+  await disabled.close();
+  assert.throws(() => createCliStorageCredentialVendor({
+    ICEBERG_CREDENTIAL_VENDING: 'invalid',
+  }, [], {}), { icebergCode: 'INVALID_ARGUMENT' });
+  assert.throws(() => createCliStorageCredentialVendor({
+    ICEBERG_CREDENTIAL_VENDING: 'true',
+  }, [{ id: 's3', location: 's3://bucket/warehouse' }], {}), {
+    icebergCode: 'INVALID_ARGUMENT',
+  });
+  assert.throws(() => createCliStorageCredentialVendor({
+    ICEBERG_CREDENTIAL_VENDING: 'true',
+    ICEBERG_S3_CREDENTIAL_ROLE_ARN: 'arn:aws:iam::123456789012:role/catalog',
+    ICEBERG_S3_ENDPOINT: 'http://127.0.0.1:9',
+  }, [{ id: 's3', location: 's3://bucket/warehouse' }], {}), {
+    icebergCode: 'UNSUPPORTED_FEATURE',
+  });
+
+  const builtIns = createCliStorageCredentialVendor({
+    ICEBERG_CREDENTIAL_VENDING: 'true',
+    ICEBERG_S3_CREDENTIAL_ROLE_ARN: 'arn:aws:iam::123456789012:role/catalog',
+  }, [
+    { id: 's3', location: 's3://bucket/warehouse' },
+    { id: 'gs', location: 'gs://bucket/warehouse' },
+    {
+      id: 'azure',
+      location: 'abfss://container@account.dfs.core.windows.net/warehouse',
+    },
+  ], {});
+  const context = {
+    metadata: { location: 's3://bucket/warehouse/table' },
+    request: {
+      signal: new AbortController().signal,
+      headers: new Headers(),
+      url: 'http://catalog/v1/tables/table',
+    },
+  };
+  for (const location of [
+    's3://bucket/warehouse/table',
+    'gs://bucket/warehouse/table',
+    'abfs://container@account.dfs.core.windows.net/table',
+    'https://example.test/table',
+  ]) {
+    assert.deepEqual(await builtIns.vendor({
+      ...context,
+      metadata: { location },
+    }), []);
+  }
+  await builtIns.close();
 });

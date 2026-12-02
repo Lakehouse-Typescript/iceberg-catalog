@@ -1,4 +1,9 @@
 export { bearerToken, createOidcJwtAuthenticator } from './catalog/auth.js';
+export type {
+  CliExtensionContext,
+  CliWarehouse,
+  IcebergCatalogCliExtension,
+} from './catalog/cli-runtime.js';
 export {
   createPostgreSQLCatalogServer,
   createSQLiteCatalogServer,
@@ -22,10 +27,14 @@ export type {
   CatalogApplicableMaintenancePolicy,
   CatalogAuditPrincipalResolver,
   CatalogAuthorizationManagementOptions,
+  CatalogDelegatedRestCatalog,
+  CatalogHttpLimits,
   CatalogFileIO,
   CatalogFunctionBackend,
   CatalogIdempotencyOptions,
   CatalogLocationLock,
+  CatalogLocationLockRequest,
+  CatalogLocationLockSet,
   CatalogManagementAuthorizer,
   CatalogMaintenancePolicy,
   CatalogMaintenancePolicyContent,
@@ -33,9 +42,11 @@ export type {
   CatalogMaintenancePolicyScope,
   CatalogMaintenancePolicyStore,
   CatalogMaintenancePolicyType,
+  CatalogMetadataLimits,
   CatalogMetricsReportContext,
   CatalogMetricsReporter,
   CatalogPrincipal,
+  CatalogRestLimits,
   OidcJwtAuthenticatorOptions,
   CatalogResource,
   CatalogScanPlanningOptions,
@@ -44,6 +55,8 @@ export type {
   CatalogTaskQueueTypeStats,
   CatalogStorageCredentialVendor,
   CatalogStorageRequestSigner,
+  CatalogServerLimits,
+  CatalogSqlLimits,
   CatalogTableEnrichmentLoader,
   CatalogTableHandle,
   CatalogTableLocation,
@@ -66,6 +79,7 @@ export type {
 } from './catalog/types.js';
 export type {
   IcebergMultiWarehouseServerOptions,
+  IcebergWarehouseRuntimeResolution,
   PostgreSQLMultiWarehouseServerOptions,
   PostgreSQLWarehouseRouteOptions,
   SQLiteMultiWarehouseServerOptions,

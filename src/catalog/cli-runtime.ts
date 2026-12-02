@@ -1,0 +1,441 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { metrics } from '@opentelemetry/api';
+import type { MeterProvider as ApiMeterProvider } from '@opentelemetry/api';
+import { PrometheusExporter } from '@opentelemetry/exporter-prometheus';
+import { MeterProvider } from '@opentelemetry/sdk-metrics';
+import { Pool } from 'pg';
+import { IcebergError } from 'iceberg-typescript';
+import { createAzureFileIO } from 'iceberg-typescript/azure';
+import { createGcsFileIO } from 'iceberg-typescript/gcs';
+import { createR2FileIO } from 'iceberg-typescript/r2';
+import { createS3FileIO } from 'iceberg-typescript/s3';
+import { localFileIO } from 'iceberg-typescript/storage';
+import type { WritableFileIO } from 'iceberg-typescript/storage';
+import type {
+  PostgreSQLPool,
+} from 'iceberg-typescript/sql';
+import type {
+  Authenticate,
+  Authorize,
+  CatalogFileIO,
+  CatalogMetricsReporter,
+  CatalogStorageCredentialVendor,
+  CatalogStorageRequestSigner,
+} from './types.js';
+import { isRecord } from '../shared/value-utils.js';
+import {
+  azureTokenProvider,
+  gcsAccessTokenProvider,
+} from './cli-cloud-credentials.js';
+
+export interface CliWarehouse {
+  id: string;
+  location: string;
+}
+
+export interface IcebergCatalogCliExtension {
+  /** Shared FileIO for every configured warehouse. */
+  fileIO?: WritableFileIO & CatalogFileIO;
+  /** Per-warehouse FileIO factory for custom storage providers. */
+  fileIOForWarehouse?: (
+    warehouse: CliWarehouse,
+  ) => WritableFileIO & CatalogFileIO | Promise<WritableFileIO & CatalogFileIO>;
+  authenticate?: Authenticate;
+  authorize?: Authorize;
+  loadStorageCredentials?: CatalogStorageCredentialVendor;
+  signStorageRequest?: CatalogStorageRequestSigner;
+  reportMetrics?: CatalogMetricsReporter;
+  meterProvider?: ApiMeterProvider & { shutdown?: () => Promise<void> };
+  close?: () => void | Promise<void>;
+}
+
+export interface CliExtensionContext {
+  environment: NodeJS.ProcessEnv;
+  database: string;
+  warehouses: readonly CliWarehouse[];
+}
+
+export async function loadCliExtension(
+  modulePath: string | undefined,
+  context: CliExtensionContext,
+): Promise<IcebergCatalogCliExtension> {
+  if (!modulePath) {
+    return {};
+  }
+  const moduleUrl = pathToFileURL(resolve(modulePath)).href;
+  const loaded: unknown = await import(moduleUrl);
+  if (!isRecord(loaded)) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT', 'ICEBERG_CONFIG_MODULE must export a config object',
+    );
+  }
+  const factory = loaded.default ?? loaded.configure;
+  if (typeof factory !== 'function' && !isRecord(factory)) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'ICEBERG_CONFIG_MODULE must default-export a config object or factory',
+    );
+  }
+  const configured: unknown = typeof factory === 'function'
+    ? await Reflect.apply(factory, undefined, [context])
+    : factory;
+  if (!isCliExtension(configured)) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT', 'CLI config module must return an object',
+    );
+  }
+  return configured;
+}
+
+function isCliExtension(
+  value: unknown,
+): value is IcebergCatalogCliExtension {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const optionalFunctions = [
+    'fileIOForWarehouse',
+    'authenticate',
+    'authorize',
+    'loadStorageCredentials',
+    'signStorageRequest',
+    'reportMetrics',
+    'close',
+  ];
+  return optionalFunctions.every((name) =>
+    value[name] === undefined || typeof value[name] === 'function'
+  ) && (value.fileIO === undefined || isWritableCatalogFileIO(value.fileIO)) &&
+    (value.meterProvider === undefined || isMeterProvider(value.meterProvider));
+}
+
+function isWritableCatalogFileIO(
+  value: unknown,
+): value is WritableFileIO & CatalogFileIO {
+  return isRecord(value) && typeof value.read === 'function' &&
+    typeof value.write === 'function' && typeof value.delete === 'function';
+}
+
+function isMeterProvider(
+  value: unknown,
+): value is ApiMeterProvider & { shutdown?: () => Promise<void> } {
+  return isRecord(value) && typeof value.getMeter === 'function' &&
+    (value.shutdown === undefined || typeof value.shutdown === 'function');
+}
+
+export function isPostgreSQLDatabase(database: string): boolean {
+  return /^postgres(?:ql)?:\/\//iu.test(database);
+}
+
+export function createPostgreSQLPool(database: string): {
+  pool: PostgreSQLPool;
+  close: () => Promise<void>;
+} {
+  const pool = new Pool({ connectionString: database });
+  return {
+    pool,
+    close: () => pool.end(),
+  };
+}
+
+export interface CliFileIORuntime {
+  forWarehouse(
+    warehouse: CliWarehouse,
+  ): Promise<WritableFileIO & CatalogFileIO>;
+  close(): Promise<void>;
+}
+
+export function createCliFileIORuntime(
+  environment: NodeJS.ProcessEnv,
+  extension: IcebergCatalogCliExtension,
+): CliFileIORuntime {
+  const adapters = new Map<string, Promise<WritableFileIO & CatalogFileIO>>();
+  const closeMethods = new Set<() => void | Promise<void>>();
+  if (extension.close) {
+    closeMethods.add(extension.close);
+  }
+  return {
+    async forWarehouse(warehouse) {
+      if (shouldSkipAdapterCache(warehouse, extension)) {
+        return await createCliFileIOAdapter(
+          environment,
+          extension,
+          warehouse,
+          closeMethods,
+        );
+      }
+      const key = adapterCacheKey(environment, warehouse.location);
+      let adapter = adapters.get(key);
+      if (!adapter) {
+        adapter = createCliFileIOAdapter(
+          environment,
+          extension,
+          warehouse,
+          closeMethods,
+        );
+        adapters.set(key, adapter);
+      }
+      return await adapter;
+    },
+    async close() {
+      await closeMethodsAndThrow(closeMethods, 'CLI storage cleanup failed');
+    },
+  };
+}
+
+function shouldSkipAdapterCache(
+  warehouse: CliWarehouse,
+  extension: IcebergCatalogCliExtension,
+): boolean {
+  return Boolean(
+    extension.fileIO || extension.fileIOForWarehouse ||
+    !/^([a-z][a-z\d+.-]*):/iu.test(warehouse.location) ||
+    /^file:/iu.test(warehouse.location),
+  );
+}
+
+function adapterCacheKey(
+  environment: NodeJS.ProcessEnv,
+  location: string,
+): string {
+  const scheme = /^([a-z][a-z\d+.-]*):/iu.exec(location)?.[1]
+    ?.toLowerCase();
+  if (!scheme || !['s3', 's3a', 's3n'].includes(scheme)) {
+    return scheme ?? 'local';
+  }
+  return `s3:${environment.ICEBERG_R2_ACCOUNT_ID ?? ''}:` +
+    `${environment.ICEBERG_R2_ENDPOINT ?? ''}:` +
+    `${environment.ICEBERG_S3_ENDPOINT ?? ''}`;
+}
+
+async function createCliFileIOAdapter(
+  environment: NodeJS.ProcessEnv,
+  extension: IcebergCatalogCliExtension,
+  warehouse: CliWarehouse,
+  closeMethods: Set<() => void | Promise<void>>,
+): Promise<WritableFileIO & CatalogFileIO> {
+  if (extension.fileIOForWarehouse) {
+    return await extension.fileIOForWarehouse(warehouse);
+  }
+  if (extension.fileIO) {
+    return extension.fileIO;
+  }
+  const scheme = /^([a-z][a-z\d+.-]*):/iu.exec(warehouse.location)?.[1]
+    ?.toLowerCase();
+  if (!scheme || scheme === 'file') {
+    return localFileIO;
+  }
+  if (['s3', 's3a', 's3n'].includes(scheme)) {
+    return createS3Adapter(environment, closeMethods);
+  }
+  if (scheme === 'gs') {
+    return createGcsAdapter(environment);
+  }
+  if (['abfs', 'abfss', 'wasb', 'wasbs'].includes(scheme)) {
+    return createAzureAdapter(environment);
+  }
+  throw new IcebergError(
+    'UNSUPPORTED_FEATURE',
+    `No CLI storage adapter is configured for warehouse scheme ${scheme}`,
+  );
+}
+
+function createS3Adapter(
+  environment: NodeJS.ProcessEnv,
+  closeMethods: Set<() => void | Promise<void>>,
+): WritableFileIO & CatalogFileIO {
+  const r2AccountId = environment.ICEBERG_R2_ACCOUNT_ID;
+  const r2Endpoint = environment.ICEBERG_R2_ENDPOINT;
+  const accessKeyId = environment.AWS_ACCESS_KEY_ID ??
+    environment.ICEBERG_R2_ACCESS_KEY_ID;
+  const secretAccessKey = environment.AWS_SECRET_ACCESS_KEY ??
+    environment.ICEBERG_R2_SECRET_ACCESS_KEY;
+  if (r2AccountId || r2Endpoint) {
+    return createR2Adapter(
+      r2AccountId,
+      r2Endpoint,
+      accessKeyId,
+      secretAccessKey,
+      environment.AWS_SESSION_TOKEN,
+      closeMethods,
+    );
+  }
+  const endpoint = environment.ICEBERG_S3_ENDPOINT;
+  const region = environment.AWS_REGION ?? environment.AWS_DEFAULT_REGION;
+  const pathStyle = booleanSetting(
+    environment,
+    'ICEBERG_S3_PATH_STYLE',
+    endpoint !== undefined,
+  );
+  const credentials = accessKeyId && secretAccessKey
+    ? {
+      accessKeyId,
+      secretAccessKey,
+      ...(environment.AWS_SESSION_TOKEN && {
+        sessionToken: environment.AWS_SESSION_TOKEN,
+      }),
+    }
+    : undefined;
+  const io = createS3FileIO({
+    ...(region && { region }),
+    ...(endpoint && { endpoint }),
+    ...(pathStyle && { pathStyle }),
+    ...(credentials && { credentials }),
+  });
+  closeMethods.add(() => io.destroy());
+  return io;
+}
+
+function createR2Adapter(
+  accountId: string | undefined,
+  endpoint: string | undefined,
+  accessKeyId: string | undefined,
+  secretAccessKey: string | undefined,
+  sessionToken: string | undefined,
+  closeMethods: Set<() => void | Promise<void>>,
+): WritableFileIO & CatalogFileIO {
+  if (!accessKeyId || !secretAccessKey || (!accountId && !endpoint)) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'R2 requires AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY',
+    );
+  }
+  const credentials = {
+    accessKeyId,
+    secretAccessKey,
+    ...(sessionToken && { sessionToken }),
+  };
+  let io: ReturnType<typeof createR2FileIO>;
+  if (accountId) {
+    io = createR2FileIO({ accountId, credentials });
+  } else if (endpoint) {
+    io = createR2FileIO({ s3Endpoint: endpoint, credentials });
+  } else {
+    throw new IcebergError(
+      'INVALID_ARGUMENT', 'R2 requires an account or endpoint',
+    );
+  }
+  closeMethods.add(() => io.destroy());
+  return io;
+}
+
+function createGcsAdapter(
+  environment: NodeJS.ProcessEnv,
+): WritableFileIO & CatalogFileIO {
+  const token = environment.ICEBERG_GCS_ACCESS_TOKEN;
+  return createGcsFileIO({ token: token ?? gcsAccessTokenProvider() });
+}
+
+function createAzureAdapter(
+  environment: NodeJS.ProcessEnv,
+): WritableFileIO & CatalogFileIO {
+  const sasToken = environment.ICEBERG_AZURE_SAS_TOKEN ??
+    environment.AZURE_STORAGE_SAS_TOKEN;
+  return createAzureFileIO({
+    credentials: sasToken ? { sasToken } : azureTokenProvider(),
+  });
+}
+
+async function closeMethodsAndThrow(
+  closeMethods: Iterable<() => void | Promise<void>, unknown, unknown>,
+  message: string,
+): Promise<void> {
+  const results = await Promise.allSettled(
+    [...closeMethods].map((close) => close()),
+  );
+  const failures: unknown[] = [];
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      failures.push(result.reason);
+    }
+  }
+  if (failures.length === 1) {
+    throw failures[0];
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(failures, message);
+  }
+}
+
+export interface CliMetricsRuntime {
+  endpoint: string | undefined;
+  close(): Promise<void>;
+}
+
+export function createCliMetricsRuntime(
+  environment: NodeJS.ProcessEnv,
+  extension: IcebergCatalogCliExtension,
+): CliMetricsRuntime {
+  const port = integerSetting(
+    environment,
+    'ICEBERG_METRICS_PORT',
+    undefined,
+    1,
+    65_535,
+  );
+  const host = (environment.ICEBERG_METRICS_HOST ?? '127.0.0.1').trim();
+  if (!host) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT', 'ICEBERG_METRICS_HOST must be non-empty',
+    );
+  }
+  if (extension.meterProvider) {
+    metrics.setGlobalMeterProvider(extension.meterProvider);
+    const provider = extension.meterProvider;
+    return {
+      endpoint: undefined,
+      close: async () => await provider.shutdown?.(),
+    };
+  }
+  if (port === undefined) {
+    return { endpoint: undefined, close: async () => undefined };
+  }
+  const exporter = new PrometheusExporter({ port, host });
+  const provider = new MeterProvider({ readers: [exporter] });
+  metrics.setGlobalMeterProvider(provider);
+  return {
+    endpoint: `http://${host}:${port}/metrics`,
+    close: () => provider.shutdown(),
+  };
+}
+
+function booleanSetting(
+  environment: NodeJS.ProcessEnv,
+  name: string,
+  fallback: boolean,
+): boolean {
+  const value = environment[name];
+  if (value === undefined) {
+    return fallback;
+  }
+  if (value === 'true') {
+    return true;
+  }
+  if (value === 'false') {
+    return false;
+  }
+  throw new IcebergError('INVALID_ARGUMENT', `${name} must be true or false`);
+}
+
+function integerSetting(
+  environment: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number | undefined,
+  minimum: number,
+  maximum: number,
+): number | undefined {
+  const value = environment[name];
+  if (value === undefined) {
+    return fallback;
+  }
+  const parsed = Number(value);
+  if (!/^\d+$/u.test(value) || !Number.isSafeInteger(parsed) ||
+    parsed < minimum || parsed > maximum) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      `${name} must be an integer from ${minimum} to ${maximum}`,
+    );
+  }
+  return parsed;
+}
+

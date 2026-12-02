@@ -1,0 +1,315 @@
+import { IcebergError } from 'iceberg-typescript';
+import { bearerToken, createOidcJwtAuthenticator } from './auth.js';
+import { isValidWarehouseRouteId } from './server/warehouse-routing.js';
+import type {
+  IcebergCatalogCliExtension,
+} from './cli-runtime.js';
+import { isRecord } from '../shared/value-utils.js';
+
+export interface CliSettings {
+  token: string | undefined;
+  oidcIssuer: string | undefined;
+  oidcAudience: string | undefined;
+  prefix: string | undefined;
+  host: string;
+  database: string;
+  warehouse: string;
+  warehouses: Readonly<Record<string, string>> | undefined;
+  defaultWarehouse: string | undefined;
+  port: number;
+  maxRequestBytes: number | undefined;
+  sqlMaxRequestBytes: number | undefined;
+  restDefaultPageSize: number;
+  restMaxPageSize: number;
+  requestTimeoutMs: number;
+  shutdownTimeoutMs: number;
+  maxValidatedSnapshots: number;
+  sqlTimeoutMs: number;
+  sqlMaxConcurrentRequests: number;
+  sqlMaxQueuedRequests: number;
+  sqlEnabled: boolean;
+  sqlWrites: boolean;
+  allowedHosts: string[] | undefined;
+}
+
+function integerSetting(
+  environment: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number | undefined,
+  minimum: number,
+  maximum: number,
+): number | undefined {
+  const rawSetting = environment[name];
+  if (rawSetting === undefined) {
+    return fallback;
+  }
+  const parsedInteger = Number(rawSetting);
+  if (!/^\d+$/u.test(rawSetting) || !Number.isSafeInteger(parsedInteger) ||
+    parsedInteger < minimum || parsedInteger > maximum) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      `${name} must be an integer from ${minimum} to ${maximum}`,
+    );
+  }
+  return parsedInteger;
+}
+
+function warehouseMapSetting(
+  rawSetting: string | undefined,
+): Readonly<Record<string, string>> | undefined {
+  if (rawSetting === undefined) {
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawSetting);
+  } catch (cause) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'ICEBERG_WAREHOUSES must be a JSON object of warehouse paths',
+      { cause },
+    );
+  }
+  if (!isRecord(parsed) || Object.keys(parsed).length === 0) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'ICEBERG_WAREHOUSES must contain at least one warehouse path',
+    );
+  }
+  const warehouses: Record<string, string> = {};
+  for (const [id, location] of Object.entries(parsed)) {
+    if (!isValidWarehouseRouteId(id) || typeof location !== 'string' ||
+      !location.trim()) {
+      throw new IcebergError(
+        'INVALID_ARGUMENT',
+        'ICEBERG_WAREHOUSES must map valid names to non-empty paths',
+      );
+    }
+    warehouses[id] = location;
+  }
+  return warehouses;
+}
+
+export interface WarehouseSettings {
+  warehouse: string;
+  warehouses: Readonly<Record<string, string>> | undefined;
+  defaultWarehouse: string | undefined;
+}
+
+export function readWarehouseSettings(
+  environment: NodeJS.ProcessEnv,
+  prefix: string | undefined,
+): WarehouseSettings {
+  const warehouse = environment.ICEBERG_WAREHOUSE ?? './warehouse';
+  const warehouses = warehouseMapSetting(environment.ICEBERG_WAREHOUSES);
+  const defaultWarehouse = environment.ICEBERG_DEFAULT_WAREHOUSE;
+  if (warehouses && environment.ICEBERG_WAREHOUSE !== undefined) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'Set either ICEBERG_WAREHOUSES or ICEBERG_WAREHOUSE, not both',
+    );
+  }
+  if (warehouses && prefix !== undefined) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'ICEBERG_CATALOG_PREFIX is set by ICEBERG_WAREHOUSES',
+    );
+  }
+  if (
+    defaultWarehouse !== undefined &&
+    (!warehouses || !Object.hasOwn(warehouses, defaultWarehouse))
+  ) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'ICEBERG_DEFAULT_WAREHOUSE must name an entry in ICEBERG_WAREHOUSES',
+    );
+  }
+  return { warehouse, warehouses, defaultWarehouse };
+}
+
+function validateSettings(
+  environment: NodeJS.ProcessEnv,
+  prefix: string | undefined,
+  host: string,
+  database: string,
+  warehouseSettings: WarehouseSettings,
+): void {
+  const { warehouse, warehouses } = warehouseSettings;
+  if (!host) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'ICEBERG_HOST must be a non-empty host name',
+    );
+  }
+  if (!database.trim() || (!warehouses && !warehouse.trim())) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'ICEBERG_DATABASE and the configured warehouse path must be non-empty',
+    );
+  }
+  if (prefix !== undefined && (!prefix || /[/?#]/u.test(prefix))) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'ICEBERG_CATALOG_PREFIX must be a single URL path segment',
+    );
+  }
+  for (const key of [
+    'ICEBERG_SQL_ENABLED',
+    'ICEBERG_SQL_WRITES',
+    'ICEBERG_CREDENTIAL_VENDING',
+  ]) {
+    const flagValue = environment[key];
+    if (flagValue !== undefined && flagValue !== 'true' &&
+      flagValue !== 'false') {
+      throw new IcebergError(
+        'INVALID_ARGUMENT',
+        `${key} must be true or false`,
+      );
+    }
+  }
+}
+
+export function readSettings(environment: NodeJS.ProcessEnv): CliSettings {
+  const token = environment.ICEBERG_BEARER_TOKEN;
+  const prefix = environment.ICEBERG_CATALOG_PREFIX;
+  const host = (environment.ICEBERG_HOST ?? '127.0.0.1').trim();
+  const database = environment.ICEBERG_DATABASE ?? './catalog.sqlite';
+  const warehouseSettings = readWarehouseSettings(environment, prefix);
+  const { warehouse, warehouses, defaultWarehouse } = warehouseSettings;
+  const restMaxPageSize = integerSetting(
+    environment,
+    'ICEBERG_REST_MAX_PAGE_SIZE',
+    1000,
+    1,
+    100_000,
+  ) ?? 1000;
+  const restDefaultPageSize = integerSetting(
+    environment,
+    'ICEBERG_REST_DEFAULT_PAGE_SIZE',
+    Math.min(100, restMaxPageSize),
+    1,
+    100_000,
+  ) ?? Math.min(100, restMaxPageSize);
+  validateSettings(
+    environment,
+    prefix,
+    host,
+    database,
+    warehouseSettings,
+  );
+  return {
+    token,
+    oidcIssuer: environment.ICEBERG_OIDC_ISSUER,
+    oidcAudience: environment.ICEBERG_OIDC_AUDIENCE,
+    prefix,
+    host,
+    database,
+    warehouse,
+    warehouses,
+    defaultWarehouse,
+    port: integerSetting(environment, 'ICEBERG_PORT', 8181, 0, 65535) ?? 8181,
+    maxRequestBytes: integerSetting(
+      environment,
+      'ICEBERG_MAX_REQUEST_BYTES',
+      undefined,
+      1,
+      1_073_741_824,
+    ),
+    sqlMaxRequestBytes: integerSetting(
+      environment,
+      'ICEBERG_SQL_MAX_REQUEST_BYTES',
+      undefined,
+      1,
+      1_073_741_824,
+    ),
+    restDefaultPageSize,
+    restMaxPageSize,
+    requestTimeoutMs: integerSetting(
+      environment,
+      'ICEBERG_REQUEST_TIMEOUT_MS',
+      120_000,
+      1,
+      2_147_483_647,
+    ) ?? 120_000,
+    shutdownTimeoutMs: integerSetting(
+      environment,
+      'ICEBERG_SHUTDOWN_TIMEOUT_MS',
+      30_000,
+      1,
+      2_147_483_647,
+    ) ?? 30_000,
+    maxValidatedSnapshots: integerSetting(
+      environment,
+      'ICEBERG_MAX_VALIDATED_SNAPSHOTS',
+      100_000,
+      1,
+      Number.MAX_SAFE_INTEGER,
+    ) ?? 100_000,
+    sqlTimeoutMs: integerSetting(
+      environment,
+      'ICEBERG_SQL_TIMEOUT_MS',
+      30_000,
+      1,
+      2_147_483_647,
+    ) ?? 30_000,
+    sqlMaxConcurrentRequests: integerSetting(
+      environment,
+      'ICEBERG_SQL_MAX_CONCURRENT_REQUESTS',
+      8,
+      1,
+      1024,
+    ) ?? 8,
+    sqlMaxQueuedRequests: integerSetting(
+      environment,
+      'ICEBERG_SQL_MAX_QUEUED_REQUESTS',
+      32,
+      0,
+      4096,
+    ) ?? 32,
+    sqlEnabled: environment.ICEBERG_SQL_ENABLED !== 'false',
+    sqlWrites: environment.ICEBERG_SQL_WRITES === 'true',
+    allowedHosts: environment.ICEBERG_ALLOWED_HOSTS?.split(',')
+      .map((host) => host.trim())
+      .filter(Boolean),
+  };
+}
+
+export async function authenticator(
+  settings: CliSettings,
+  extension: IcebergCatalogCliExtension,
+) {
+  if (extension.authenticate) {
+    return extension.authenticate;
+  }
+  const issuer = settings.oidcIssuer;
+  const audience = settings.oidcAudience;
+  const issuerSet = issuer !== undefined;
+  const audienceSet = audience !== undefined;
+  if (issuerSet || audienceSet) {
+    if (!issuerSet || !audienceSet) {
+      throw new IcebergError(
+        'INVALID_ARGUMENT',
+        'Set both ICEBERG_OIDC_ISSUER and ICEBERG_OIDC_AUDIENCE',
+      );
+    }
+    if (settings.token) {
+      throw new IcebergError(
+        'INVALID_ARGUMENT',
+        'Set either OIDC authentication or ICEBERG_BEARER_TOKEN',
+      );
+    }
+    return await createOidcJwtAuthenticator({
+      issuer,
+      audience,
+    });
+  }
+  if (!settings.token) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'Set ICEBERG_BEARER_TOKEN, OIDC issuer and audience, or an ' +
+        'authenticator in ICEBERG_CONFIG_MODULE',
+    );
+  }
+  return bearerToken(settings.token);
+}
+
