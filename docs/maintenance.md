@@ -33,6 +33,10 @@ apply, the most specific policy overrides the settings it defines. Use
 policy `type` and `scope` in the JSON body. Lists accept `pageSize` and
 `pageToken`; `GET /tasks/stats` returns task counts by type.
 
+Policy resolution returns a `policies` array. Each applicable policy includes
+`appliedAt` to show whether the setting came from the warehouse, namespace, or
+table scope, along with its effective config and policy ID.
+
 Supported actions:
 
 - `system.snapshot-expiry` removes old snapshots using table retention
@@ -42,6 +46,17 @@ Supported actions:
   It waits seven days by default. Set `older-than-ms` for the minimum age and
   `dry-run: false` to remove eligible files.
 - `system.data-compaction` rewrites data files to improve table layout.
+- `system.manifest-rewrite` rewrites table manifests. Set `target-size-bytes`
+  or choose `content` as `data`, `deletes`, or `all`. Set
+  `refresh-statistics: true` to refresh statistics while rewriting native v4
+  data manifests.
+- `system.position-delete-rewrite` consolidates position-delete files. Use
+  `min-input-files`, `max-files-to-rewrite`, `rewrite-all`, and
+  `rewrite-job-order` to shape the work.
+- `system.equality-delete-conversion` converts equality deletes into position
+  deletes on format v3 and later tables.
+- `system.dangling-delete-removal` removes delete files that no longer apply
+  to live data files.
 
 Create an enabled policy before the worker schedules an action. Orphan-file
 cleanup uses dry-run mode by default. `interval-ms` controls how often an
@@ -56,17 +71,26 @@ table's target.
 
 ## Run a worker
 
-Run the CLI worker in a separate process for a single SQLite warehouse. Use
-the same database and warehouse paths as the server. The worker uses catalog
-name `iceberg` and does not need a bearer token:
+Run the CLI worker in a separate process with the same database and warehouse
+settings as the server. A single-warehouse worker uses catalog name `iceberg`
+by default and runs locally:
 
 ```sh
 ICEBERG_DATABASE=./catalog.sqlite ICEBERG_WAREHOUSE=./warehouse npm start -- worker
 ```
 
-The worker reads queued tasks from the catalog database and stops cleanly on
-`SIGINT` or `SIGTERM`. For PostgreSQL, use
-`runPostgreSQLCatalogMaintenanceWorker` with a connection pool and warehouse
-path for the same database and storage as the server. For multiple
-warehouses, start one TypeScript worker per warehouse using the same catalog
-name and storage path as the server.
+For a named warehouse, set `ICEBERG_WAREHOUSES` and select one entry with
+`ICEBERG_MAINTENANCE_WAREHOUSE`. The worker uses that name for its catalog:
+
+```sh
+ICEBERG_DATABASE=./catalog.sqlite \
+ICEBERG_WAREHOUSES='{"analytics":"./warehouse/analytics","finance":"./warehouse/finance"}' \
+ICEBERG_MAINTENANCE_WAREHOUSE=analytics npm start -- worker
+```
+
+Start one worker per warehouse, changing `ICEBERG_MAINTENANCE_WAREHOUSE` for
+each process. The worker reads queued tasks from the catalog database and stops
+cleanly on `SIGINT` or `SIGTERM`. The CLI selects PostgreSQL from the
+`ICEBERG_DATABASE` URL and uses the configured cloud storage adapter for the
+selected warehouse. The TypeScript worker API is also available when an
+application manages its own connection pool.

@@ -12,7 +12,10 @@ access.
 Create the OIDC authenticator once when the app starts. It loads the provider
 discovery document and checks token signature, issuer, audience, and
 expiration. The verified subject is copied to `principal.subject`; verified
-claims are available through `principal.claims`.
+claims are available through `principal.claims`. By default, the authenticator
+accepts OAuth JWT access tokens with `typ` set to `at+jwt` or
+`application/at+jwt`. Configure `acceptedTokenTypes` when your provider uses a
+different access-token type, such as `JWT`.
 
 ```ts
 import {
@@ -23,6 +26,7 @@ import {
 const authenticate = await createOidcJwtAuthenticator({
   issuer: process.env.ICEBERG_OIDC_ISSUER!,
   audience: process.env.ICEBERG_OIDC_AUDIENCE!,
+  acceptedTokenTypes: ['at+jwt', 'application/at+jwt', 'JWT'],
   claimMapping: { email: 'email', tenant: 'tenant_id' },
 });
 
@@ -69,9 +73,10 @@ routes. They use `/management/v1/catalog/{catalog-name}`; the default catalog
 name is `iceberg`.
 
 The existing `authorize` callback controls catalog access. Set
-`authorizationManagement.authorize` to add action-level checks such as
-`role.create`, `grant.apply`, or `audit.list`. The default audit principal is
-the authenticated subject; set
+`authorizationManagement.authorize` to approve management actions such as
+`role.create`, `grant.apply`, or `audit.list`. Management requests require both
+catalog access and an approval from this callback. The default audit principal
+is the authenticated subject; set
 `authorizationManagement.resolveAuditPrincipal` to choose another stable ID.
 
 These routes store catalog roles, identity-provider role bindings, and

@@ -25,6 +25,16 @@ List requests return all results by default. To paginate, send an empty
 Tokens belong to one listing and namespace. The server accepts both camelCase
 and hyphenated query names, such as `pageToken` and `page-token`.
 
+Page tokens are encrypted. By default, server instances in the same process
+share an ephemeral key. Set `pageTokenEncryptionKey` to the same secret on each
+replica when tokens need to remain valid across replicas or restarts; use at
+least 32 bytes of secret material.
+
+The TypeScript server API can set `limits.rest.defaultPageSize` and
+`limits.rest.maxPageSize`. The Iceberg REST protocol's full-list behavior when
+`pageToken` is omitted stays available; these settings apply to paginated
+requests.
+
 SQLite and PostgreSQL page namespaces, tables, views, and functions from the
 catalog database. A custom backend can implement `listNamespacesPage`,
 `listTablesPage`, `listViewsPage`, or `listFunctionsPage` to page from its own
@@ -53,7 +63,8 @@ accept `snapshots=all` or `snapshots=refs`; the default is `all`. The `refs`
 option returns snapshots referenced by table refs and the current snapshot.
 
 Backends that support atomic changes across several tables advertise
-`POST /v1/{prefix}/transactions/commit`.
+`POST /v1/{prefix}/transactions/commit`. Atomic commits accept up to 100 tables
+by default; TypeScript servers can configure `limits.rest.maxTransactionTables`.
 
 ## Table locations
 
@@ -65,11 +76,50 @@ a `table-<name>` folder inside its namespace location.
 `stage-create=true` prepares a table. A later commit with an `assert-create`
 requirement publishes it as one atomic change. Renaming a table keeps its
 storage location; create a table with the old name at a different location.
+Staged location reservations expire after six hours. A new create request for
+the same table claims a fresh reservation, and only the matching staged commit
+can publish it.
 
 Backends that support unregistration advertise
 `POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/unregister`. This
 removes the table name from the catalog and returns its metadata and location;
 the metadata and data files remain in storage.
+
+## Recover deleted tables and views
+
+Catalogs with soft-delete support retain tables and views deleted with the
+regular REST `DELETE` request for seven days. Set `softDelete.retentionMs` on
+the server to choose a different period; `softDelete: false` keeps the standard
+delete behavior. Table requests with `purgeRequested=true` purge table files
+immediately.
+
+List recoverable tables and views with the warehouse management API:
+
+```sh
+curl 'http://127.0.0.1:8181/management/v1/warehouse/iceberg/deleted-tabulars?pageSize=100' \
+  -H "authorization: Bearer $ICEBERG_BEARER_TOKEN"
+```
+
+Restore a table or view by its `deleted-id`:
+
+```sh
+curl -X POST \
+  'http://127.0.0.1:8181/management/v1/warehouse/iceberg/deleted-tabulars/{deleted-id}/undrop' \
+  -H "authorization: Bearer $ICEBERG_BEARER_TOKEN"
+```
+
+The listing supports `pageSize` from 1 to 1,000 and `pageToken` pagination.
+Listing requires catalog `read` authorization; restoring requires catalog
+`write` authorization. When `authorizationManagement.authorize` is configured,
+it also checks `deleted-tabular.list` and `deleted-tabular.undrop`.
+
+Purge expired entries in batches with `POST
+/management/v1/warehouse/{catalog-name}/deleted-tabulars/purge-expired`. Send
+`{"limit":100}` to set the batch size; it defaults to 100 and accepts values
+from 1 to 1,000. The response reports `purged` and `failed` counts. Purging
+requires catalog `write` authorization and, when configured,
+`deleted-tabular.purge` authorization. The catalog maintenance worker also
+purges expired entries automatically.
 
 The [architecture guide](../ARCHITECTURE.md) describes how the server checks
 storage paths and validates table metadata.

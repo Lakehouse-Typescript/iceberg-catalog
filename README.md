@@ -41,7 +41,10 @@ curl http://127.0.0.1:8181/v1/config \
 - [Advanced REST features](docs/advanced-rest.md)
 - [SQL and TypeScript clients](docs/sql.md)
 - [Build a TypeScript server](docs/server-api.md)
+- [CLI configuration and Docker Compose](docs/configuration.md)
+- [Scheduled maintenance policies](docs/maintenance.md)
 - [Development and Java compatibility](docs/development.md)
+- [Performance workload matrix](bench/WORKLOADS.md)
 - [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ## Development

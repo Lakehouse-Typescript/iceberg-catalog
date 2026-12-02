@@ -2,7 +2,8 @@
 
 The CLI runs a SQLite-backed catalog by default. It listens on
 `127.0.0.1:8181`, stores catalog records in `./catalog.sqlite`, and stores
-table metadata and data files under `./warehouse`.
+table metadata and data files under `./warehouse`. It also accepts a
+PostgreSQL connection URL and cloud warehouse locations.
 
 Use Node.js 22.15 or later. In a source checkout, place `iceberg-typescript`,
 `iceberg-sql`, and `iceberg-catalog` folders side by side. From the catalog
@@ -16,25 +17,32 @@ export ICEBERG_WAREHOUSE=./warehouse
 npm start
 ```
 
-The CLI requires a bearer token. REST and SQL clients send it with each
-request. The `/health` readiness endpoint checks the request host and catalog
-availability without requiring a token.
+The CLI accepts either a bearer token or OIDC issuer and audience. REST and
+SQL clients send their access token with each request. The `/health` readiness
+endpoint checks the request host and catalog availability without requiring a
+token.
 
 ## Environment variables
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `ICEBERG_BEARER_TOKEN` | required | Token accepted by the CLI |
-| `ICEBERG_DATABASE` | `./catalog.sqlite` | SQLite catalog file |
-| `ICEBERG_WAREHOUSE` | `./warehouse` | Table metadata and file root |
-| `ICEBERG_WAREHOUSES` | unset | JSON map of warehouse names to file roots |
+| `ICEBERG_BEARER_TOKEN` | required unless OIDC or a config module supplies auth | Static token accepted by the CLI |
+| `ICEBERG_OIDC_ISSUER` | unset | OIDC issuer URL |
+| `ICEBERG_OIDC_AUDIENCE` | unset | Audience checked on OIDC access tokens |
+| `ICEBERG_DATABASE` | `./catalog.sqlite` | SQLite file or `postgres://` / `postgresql://` URL |
+| `ICEBERG_WAREHOUSE` | `./warehouse` | Local path or `s3://`, `gs://`, `abfss://` storage root |
+| `ICEBERG_WAREHOUSES` | unset | JSON map of warehouse names to storage roots |
 | `ICEBERG_DEFAULT_WAREHOUSE` | first configured name | Default warehouse for config requests |
+| `ICEBERG_MAINTENANCE_WAREHOUSE` | unset | Warehouse selected by a CLI worker using `ICEBERG_WAREHOUSES` |
+| `ICEBERG_CONFIG_MODULE` | unset | ESM module for custom authentication, storage, vending, or metrics |
 | `ICEBERG_HOST` | `127.0.0.1` | Listener host |
 | `ICEBERG_PORT` | `8181` | Listener port; `0` selects an available port |
 | `ICEBERG_ALLOWED_HOSTS` | loopback host names | Comma-separated HTTP Host header allowlist |
 | `ICEBERG_CATALOG_PREFIX` | unset | Prefix for catalog routes |
 | `ICEBERG_MAX_REQUEST_BYTES` | 4 MiB | Maximum REST request body size |
 | `ICEBERG_REQUEST_TIMEOUT_MS` | `120000` | Maximum REST request duration |
+| `ICEBERG_REST_DEFAULT_PAGE_SIZE` | `100` | Default size for paginated REST lists |
+| `ICEBERG_REST_MAX_PAGE_SIZE` | `1000` | Maximum size for paginated REST lists |
 | `ICEBERG_SHUTDOWN_TIMEOUT_MS` | `30000` | Maximum wait for active requests at shutdown |
 | `ICEBERG_MAX_VALIDATED_SNAPSHOTS` | `100000` | Maximum snapshot checks kept in memory |
 | `ICEBERG_SQL_ENABLED` | `true` | Enables the SQL endpoint |
@@ -43,18 +51,88 @@ availability without requiring a token.
 | `ICEBERG_SQL_TIMEOUT_MS` | `30000` | Maximum SQL request duration |
 | `ICEBERG_SQL_MAX_CONCURRENT_REQUESTS` | `8` | Maximum concurrent SQL requests |
 | `ICEBERG_SQL_MAX_QUEUED_REQUESTS` | `32` | Maximum queued SQL requests; `0` disables the queue |
+| `ICEBERG_S3_ENDPOINT` | unset | S3-compatible endpoint, such as a MinIO URL |
+| `ICEBERG_S3_PATH_STYLE` | endpoint-dependent | Use path-style S3 requests |
+| `ICEBERG_R2_ACCOUNT_ID` | unset | Cloudflare R2 account for an S3 warehouse |
+| `ICEBERG_R2_ENDPOINT` | unset | Custom R2-compatible S3 endpoint |
+| `ICEBERG_R2_ACCESS_KEY_ID` | unset | R2 access key when standard AWS keys are not set |
+| `ICEBERG_R2_SECRET_ACCESS_KEY` | unset | R2 secret key when standard AWS keys are not set |
+| `ICEBERG_GCS_ACCESS_TOKEN` | unset | Google Cloud access token; otherwise Application Default Credentials are used |
+| `ICEBERG_AZURE_SAS_TOKEN` | unset | Azure SAS token; otherwise `DefaultAzureCredential` is used |
+| `ICEBERG_CREDENTIAL_VENDING` | `false` | Enables built-in S3, GCS, or Azure storage credentials |
+| `ICEBERG_S3_CREDENTIAL_ROLE_ARN` | unset | AWS role assumed for S3 credential vending |
+| `ICEBERG_METRICS_PORT` | unset | Enables a Prometheus scrape endpoint on this port |
+| `ICEBERG_METRICS_HOST` | `127.0.0.1` | Prometheus endpoint bind address |
 
 Set SQL switches to `true` or `false`. The CLI validates numeric settings at
-startup. For a public service, use HTTPS, configure `ICEBERG_ALLOWED_HOSTS`
-with client-facing host names, and use a long random bearer token. See
-[authentication and authorization](authorization.md) for TypeScript server
-authentication and access checks.
+startup. Configure one authentication source: either `ICEBERG_BEARER_TOKEN`,
+or both OIDC variables. For a public service, use HTTPS and configure
+`ICEBERG_ALLOWED_HOSTS` with client-facing host names. See
+[authentication and authorization](authorization.md) for access checks and
+the [TypeScript server guide](server-api.md) for custom authentication.
+
+The TypeScript server API groups resource settings under `limits.http`,
+`limits.rest`, `limits.sql`, and `limits.metadata`. The CLI maps the HTTP,
+REST pagination, SQL runtime, and metadata variables above into those groups.
+Configure SQL engine query limits through `limits.sql.query` in TypeScript.
+Set `limits.rest.maxTransactionTables` to choose the maximum table count in
+one atomic transaction; it defaults to 100.
+
+## PostgreSQL and cloud storage
+
+Set `ICEBERG_DATABASE` to a PostgreSQL URL to use PostgreSQL for catalog and
+maintenance state. The CLI creates and closes its connection pool. Workers use
+the same URL and warehouse settings as the server.
+
+The CLI selects a storage adapter from the warehouse scheme. S3 uses the AWS
+credential provider chain (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`AWS_SESSION_TOKEN`, and `AWS_REGION` are supported). Set
+`ICEBERG_S3_ENDPOINT` and `ICEBERG_S3_PATH_STYLE=true` for S3-compatible
+services such as MinIO. `s3://` locations with `ICEBERG_R2_ACCOUNT_ID` use the
+R2 adapter. `gs://` uses `ICEBERG_GCS_ACCESS_TOKEN` or Google Application
+Default Credentials. `abfs://` and `abfss://` use `ICEBERG_AZURE_SAS_TOKEN` or
+Azure `DefaultAzureCredential`.
+
+Enable `ICEBERG_CREDENTIAL_VENDING=true` to return short-lived storage
+credentials to supported clients. AWS S3 also requires
+`ICEBERG_S3_CREDENTIAL_ROLE_ARN`; GCS and Azure use their configured identity
+chains. The config module can provide a custom vendor for S3-compatible
+services or organization-specific credentials.
+
+`ICEBERG_CONFIG_MODULE` is an ESM file path resolved from the current working
+directory. Its default export (or `configure` export) can be an extension
+object or a factory that receives the environment, database URL, and
+warehouses. The exported `IcebergCatalogCliExtension` type describes the
+available hooks for FileIO, authentication, authorization, credential vending,
+request signing, metrics, and cleanup.
+
+## Prometheus metrics
+
+Set `ICEBERG_METRICS_PORT` to start a Prometheus endpoint at
+`http://<ICEBERG_METRICS_HOST>:<ICEBERG_METRICS_PORT>/metrics`. The default
+host is `127.0.0.1`, so set `ICEBERG_METRICS_HOST=0.0.0.0` when a scraper runs
+in another container. A custom `meterProvider` can be supplied through
+`ICEBERG_CONFIG_MODULE`.
+
+## Docker Compose
+
+From a source checkout with `iceberg-catalog` and `iceberg-typescript` as
+sibling directories, start the PostgreSQL, MinIO, catalog, and maintenance
+worker services with:
+
+```sh
+docker compose -f iceberg-catalog/compose.yaml up --build
+```
+
+The example serves the catalog on port `8181`, MinIO's S3 API on `9000`, and
+Prometheus metrics on `9090`. It uses a development bearer token that can be
+replaced by setting `ICEBERG_BEARER_TOKEN` in the shell.
 
 ## Multiple warehouses
 
 Set `ICEBERG_WAREHOUSES` instead of `ICEBERG_WAREHOUSE` to configure named
-SQLite warehouses. They share a catalog database and use separate storage
-roots. Each name becomes a catalog prefix:
+warehouses. They share a catalog database and use separate storage roots.
+Each name becomes a catalog prefix:
 
 ```sh
 ICEBERG_DATABASE=./catalog.sqlite \
@@ -77,3 +155,13 @@ Applications can use `createSQLiteMultiWarehouseServer()` or
 `createPostgreSQLMultiWarehouseServer()` for the same routing. PostgreSQL
 warehouses share the supplied connection pool; each warehouse keeps its own
 catalog name and storage root. See the [TypeScript server guide](server-api.md).
+
+Multi-warehouse servers can also create and manage warehouses through the
+management API. Configure `authorizationManagement.authorize` to allow project
+and warehouse actions, then create a project with `POST /management/v1/project`
+and a warehouse with
+`POST /management/v1/project/{project-id}/warehouse`. The returned warehouse
+ID is available immediately as a REST prefix and can be selected with
+`GET /v1/config?warehouse={warehouse-id}`. Each API-managed warehouse uses the
+server's shared `FileIO`; its `credential-reference` is retained in registry
+metadata.

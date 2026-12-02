@@ -2,6 +2,20 @@
   "name": "iceberg-catalog",
   "version": "0.1.0",
   "description": "Iceberg REST catalog and HTTP SQL service in TypeScript",
+  "keywords": [
+    "apache-iceberg",
+    "iceberg",
+    "parquet",
+    "lakehouse",
+    "data-lake",
+    "data-engineering",
+    "iceberg-rest-catalog",
+    "catalog",
+    "typescript",
+    "node",
+    "bun",
+    "deno"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/Lakehouse-Typescript/iceberg-catalog.git"
@@ -13,6 +27,7 @@
   },
   "files": [
     "dist",
+    "src",
     "README.md",
     "docs",
     "ARCHITECTURE.md",
@@ -42,19 +57,34 @@
     "prepack": "npm run build"
   },
   "peerDependencies": {
+    "@opentelemetry/api": ">=1.10.0 <1.11.0",
     "iceberg-sql": ">=0.1.0 <0.2.0",
     "iceberg-typescript": ">=0.1.1 <0.2.0"
   },
+  "dependencies": {
+    "@opentelemetry/exporter-prometheus": "^0.301.2",
+    "@opentelemetry/sdk-metrics": "^3.1.1",
+    "pg": "^8.23.1"
+  },
+  "optionalDependencies": {
+    "@aws-sdk/client-s3": "^3.1183.0",
+    "@aws-sdk/client-sts": "^3.1183.0",
+    "@aws-sdk/credential-provider-node": "^3.972.100",
+    "@azure/identity": "^4.14.1",
+    "@azure/storage-blob": "^12.34.0",
+    "@azure/storage-file-datalake": "^12.31.0",
+    "@smithy/hash-node": "^4.5.2",
+    "@smithy/protocol-http": "^5.6.2",
+    "@smithy/signature-v4": "^5.7.5",
+    "google-auth-library": "^11.3.4"
+  },
   "devDependencies": {
+    "@opentelemetry/api": "1.10.0",
     "@types/node": "22.20.5",
+    "@types/pg": "8.23.1",
     "iceberg-sql": "file:../iceberg-sql",
     "iceberg-typescript": "file:../iceberg-typescript",
     "oxlint": "1.95.0",
-    "pg": "^8.23.1",
     "typescript": "5.9.3"
-  },
-  "dependencies": {
-    "@opentelemetry/api": "1.10.0",
-    "jose": "6.2.19"
   }
 }

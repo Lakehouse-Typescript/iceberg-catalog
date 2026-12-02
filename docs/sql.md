@@ -56,6 +56,10 @@ per result, and a final `complete` frame. Errors are sent as an `error`
 frame. Both response types preserve SQL values.
 
 By default, SQL requests can run for 30 seconds. The server runs up to eight
-requests at once and queues up to 32. It limits results to 10,000 rows, scans
+requests at once. A multi-warehouse server shares this limit across its
+warehouses; the lowest configured `maxConcurrentRequests` value sets the
+shared cap. Each warehouse queues up to 32 requests by default. The server
+limits results to 10,000 rows, scans
 to one million rows, and working memory to 64 MiB. The TypeScript API can
-change these limits.
+change these with `limits.sql.query`; request size, time, concurrency, and
+queue limits are grouped under `limits.sql`.

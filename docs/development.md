@@ -12,9 +12,10 @@ npm test
 
 ## Java REST Compatibility Kit
 
-CI checks the catalog and view APIs with Apache Iceberg's REST Compatibility
-Kit (RCK), using Java Iceberg 1.11.0 and 1.12.0, the SQLite catalog, and a
-local file warehouse. The RCK uses the same bearer token as the CLI.
+The Java compatibility workflow runs Apache Iceberg's REST Compatibility Kit
+(RCK) against Java Iceberg 1.11.0 and 1.12.0, the SQLite catalog, and a local
+file warehouse. Start it with `workflow_dispatch` in GitHub Actions. The RCK
+uses the same bearer token as the CLI.
 
 Start the CLI from the catalog source checkout:
 

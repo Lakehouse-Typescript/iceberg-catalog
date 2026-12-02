@@ -13,6 +13,16 @@ const server = await createSQLiteCatalogServer({
   warehouse: './warehouse',
   authenticate,
   authorize,
+  limits: {
+    http: { maxRequestBodyBytes: 4 * 1024 * 1024 },
+    rest: { defaultPageSize: 100, maxPageSize: 1_000 },
+    sql: {
+      maxConcurrentRequests: 8,
+      maxQueuedRequests: 32,
+      query: { maxResultRows: 10_000 },
+    },
+    metadata: { maxValidatedSnapshots: 100_000 },
+  },
 });
 
 await server.listen(8181, '127.0.0.1');
@@ -20,6 +30,33 @@ await server.listen(8181, '127.0.0.1');
 
 See [authentication and authorization](authorization.md) for authenticator
 and access callback examples.
+
+## Server limits
+
+Set `limits` by the layer that consumes each resource:
+
+- `http`: `maxRequestBodyBytes` (4 MiB default) and `requestTimeoutMs`
+  (120,000 ms default).
+- `rest`: `defaultPageSize` (100) and `maxPageSize` (1,000) for paginated
+  Iceberg REST lists, and `maxTransactionTables` (100) for atomic commits.
+- `sql`: `maxRequestBodyBytes` (1 MiB default, or the HTTP body limit when
+  set), `timeoutMs` (30,000 ms), `maxConcurrentRequests` (8),
+  `maxQueuedRequests` (32), and `query` engine limits. Multi-warehouse servers
+  share the lowest configured `maxConcurrentRequests` value across warehouses;
+  each warehouse keeps its own request queue.
+- `metadata`: `maxValidatedSnapshots` (100,000 in-memory validations).
+
+The Iceberg REST protocol returns the full listing when `pageToken` is
+omitted. When a client starts pagination with an empty `pageToken`, the server
+uses `defaultPageSize` if `pageSize` is omitted and caps the requested size at
+`maxPageSize`. Choose a `defaultPageSize` at or below `maxPageSize`.
+
+For SQL, `query` accepts the `SqlLimits` fields from `iceberg-sql`, such as
+`maxResultRows`, `maxScannedRows`, `maxSqlLength`, `maxSqlTokens`, and
+`maxWorkingMemoryBytes`.
+
+SQL behavior options such as `enabled` and `writeEnabled` stay under `sql`;
+resource bounds are configured under `limits`.
 
 ## Custom catalog backends
 
@@ -29,6 +66,11 @@ metadata so the server can check their snapshot files. The optional
 `authorize` callback receives `read` or `write` and the catalog, namespace,
 table, or SQL resource. For SQL, it checks access to each namespace and table
 used by the statement.
+
+The SQLite and PostgreSQL factories supply their REST adapter automatically.
+For `createIcebergServer()`, provide an `IcebergRestServerCatalog` as
+`delegatedRestCatalog` to enable scan planning, storage credential vending, or
+request signing alongside a custom catalog backend.
 
 To publish tables, a custom REST backend implements
 `listTableLocations({ overlappingLocation })`. The server uses this lookup
@@ -47,7 +89,7 @@ and referenced files. The in-memory cache keeps up to 100,000 snapshot checks
 by default. SQLite and PostgreSQL can save up to 1,000,000 checks in the
 catalog database. Storage adapters can provide file versions for these
 checks; otherwise, the server uses bounded file hashes. Cache misses run the
-full validation. Set `maxValidatedSnapshots` or
+full validation. Set `limits.metadata.maxValidatedSnapshots` or
 `ICEBERG_MAX_VALIDATED_SNAPSHOTS` to raise the snapshot limit.
 
 ## Metrics and shutdown

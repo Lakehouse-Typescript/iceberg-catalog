@@ -17,17 +17,19 @@ SQL writes are disabled by default in the CLI. Set
 `ICEBERG_SQL_WRITES=true` when clients need to change tables with SQL.
 
 The built-in role and grant management routes use the catalog-level
-`authorize` callback. Use `authorizationManagement.authorize` for additional
-checks on management actions. To use stored grants for REST or SQL access,
-configure the same grant store for those routes and your `authorize` callback.
-The audit route records management authorization decisions.
+`authorize` callback. Configure `authorizationManagement.authorize` to approve
+management actions; management requests need approval from both callbacks.
+To use stored grants for REST or SQL access, configure the same grant store for
+those routes and your `authorize` callback. The audit route records management
+authorization decisions.
 
-## Protect table files
+## Protect table and view files
 
 Before it uses a table, the server checks its metadata and file paths. Table
 locations stay inside the configured namespace and warehouse locations.
+View locations stay inside their configured namespace and warehouse locations.
 
 ## Report a security issue
 
-Send a private report to the repository maintainers. Include the affected
-version, steps to reproduce the issue, and its impact.
+Send a private report through the [repository security advisories page](https://github.com/Lakehouse-Typescript/iceberg-catalog/security/advisories/new).
+Include the affected version, steps to reproduce the issue, and its impact.

@@ -1,0 +1,13 @@
+**
+!iceberg-catalog/
+!iceberg-catalog/**
+!iceberg-typescript/
+!iceberg-typescript/**
+**/.git
+**/node_modules
+**/dist
+iceberg-catalog/test
+iceberg-catalog/bench
+iceberg-catalog/review-bundle
+iceberg-typescript/test
+iceberg-typescript/benchmarks

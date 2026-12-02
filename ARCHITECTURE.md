@@ -47,9 +47,10 @@ access.
 
 ## Keep table files in their storage root
 
-The server keeps every table location inside its namespace location and the
-warehouse. Before it reads or writes a file, it checks metadata and write paths
-against the table's storage root.
+New table and view locations must be inside their namespace location and the
+warehouse. A catalog rename changes the identifier and keeps the existing
+storage location. Renamed objects remain inside the warehouse, and table
+metadata and write paths stay inside each table's storage root.
 
 For local storage, the server checks the real filesystem path, including
 existing symbolic links. For remote storage, it checks the URL scheme, host,
