@@ -329,11 +329,16 @@ test(
         const crossed = await paged.rest('GET',
           `/v1/namespaces?pageSize=3&pageToken=${encodeURIComponent(token)}`);
         assert.equal(crossed.status, 400);
-        for (const size of [0, -1, 1001, 'ten']) {
+        for (const size of [0, -1, 'ten']) {
           const response = await paged.rest('GET',
             `/v1/namespaces/paged/tables?pageSize=${size}&pageToken=`);
           assert.equal(response.status, 400, String(size));
         }
+        // Above the documented maximum of 1,000 the size is clamped.
+        const clamped = await paged.rest('GET',
+          '/v1/namespaces/paged/tables?pageSize=5000&pageToken=');
+        assert.equal(clamped.status, 200);
+        assert.equal(clamped.body.identifiers.length, 7);
         // A table created mid-listing never duplicates earlier rows.
         await client.createTable({ namespace: ['paged'], name: 'a0' }, schema);
         // A replica restarted with the same key continues the listing.
