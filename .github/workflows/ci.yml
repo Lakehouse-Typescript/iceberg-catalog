@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -16,10 +18,6 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: [22.15.0, 24]
     services:
       postgres:
         image: postgres:16
@@ -46,11 +44,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-sql
-          ref: de1b8f2cb7f38ff5f25bd1cd30a767ebf6094cc0
+          ref: 5e1be8a8af600d324591cd6c2238073f800d6068
           path: iceberg-sql
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: 24
           cache: npm
           cache-dependency-path: |
             iceberg-catalog/package-lock.json
@@ -72,6 +70,125 @@ jobs:
         working-directory: iceberg-catalog
         env:
           ICEBERG_TEST_POSTGRES_URL: postgres://iceberg:iceberg@localhost:5432/iceberg
+          TMPDIR: ${{ runner.temp }}
+
+  workflows:
+    name: Workflow suite
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: iceberg-catalog
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-typescript
+          ref: 092989ad0087aa1a1ac138121753681a4bd377c6
+          path: iceberg-typescript
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-sql
+          ref: 5e1be8a8af600d324591cd6c2238073f800d6068
+          path: iceberg-sql
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            iceberg-catalog/package-lock.json
+            iceberg-typescript/package-lock.json
+            iceberg-sql/package-lock.json
+      - run: npm ci
+        working-directory: iceberg-typescript
+      - run: npm run build
+        working-directory: iceberg-typescript
+      - run: npm ci
+        working-directory: iceberg-sql
+      - run: npm run build
+        working-directory: iceberg-sql
+      - run: npm ci
+        working-directory: iceberg-catalog
+      - run: npm run test:workflows
+        working-directory: iceberg-catalog
+        env:
+          TMPDIR: ${{ runner.temp }}
+
+  scenarios:
+    name: Scenario suite
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: iceberg-catalog
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-typescript
+          ref: 092989ad0087aa1a1ac138121753681a4bd377c6
+          path: iceberg-typescript
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-sql
+          ref: 5e1be8a8af600d324591cd6c2238073f800d6068
+          path: iceberg-sql
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/delta-lake-ts
+          ref: main
+          path: delta-lake-ts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            iceberg-catalog/package-lock.json
+            iceberg-typescript/package-lock.json
+            iceberg-sql/package-lock.json
+            delta-lake-ts/package-lock.json
+      - run: npm ci
+        working-directory: iceberg-typescript
+      - run: npm run build
+        working-directory: iceberg-typescript
+      - run: npm ci
+        working-directory: iceberg-sql
+      - run: npm run build
+        working-directory: iceberg-sql
+      - run: npm ci
+        working-directory: delta-lake-ts
+      - run: npm run build
+        working-directory: delta-lake-ts
+      - run: npm ci
+        working-directory: iceberg-catalog
+      - run: npm run test:scenarios
+        working-directory: iceberg-catalog
+        env:
+          TMPDIR: ${{ runner.temp }}
+
+  container-image:
+    name: Container image
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: iceberg-catalog
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-typescript
+          ref: 092989ad0087aa1a1ac138121753681a4bd377c6
+          path: iceberg-typescript
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-sql
+          ref: 5e1be8a8af600d324591cd6c2238073f800d6068
+          path: iceberg-sql
+      - run: docker build --file iceberg-catalog/Dockerfile --tag iceberg-catalog-ci .
 
   rest-compatibility:
     if: github.event_name == 'workflow_dispatch'
@@ -94,7 +211,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-sql
-          ref: 050a411f49c5219db570ef7fb08743176fab4948
+          ref: 5e1be8a8af600d324591cd6c2238073f800d6068
           path: iceberg-sql
       - uses: actions/checkout@v4
         with:

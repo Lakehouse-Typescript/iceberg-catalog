@@ -45,14 +45,18 @@
     "iceberg-catalog": "./dist/cli.js"
   },
   "scripts": {
-    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json",
+    "build": "tsc --noEmit -p tsconfig.json && node scripts/clean-dist.mjs && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "npm run lint:code && npm run lint:lines && npm run lint:names && npm run lint:types",
     "lint:code": "oxlint .",
     "lint:lines": "node scripts/check-line-length.mjs",
     "lint:names": "node scripts/check-names.mjs",
     "lint:types": "node scripts/check-types.mjs",
-    "test": "npm run build && node --test",
+    "test": "npm run build && node --test \"test/*.test.mjs\"",
+    "test:workflows": "npm run build && node --test --test-concurrency=2 \"test/workflows/*.test.mjs\"",
+    "test:scenarios": "npm run build && node --test \"test/scenarios/*.test.mjs\"",
+    "test:scenarios-reference": "npm run build && node --test --test-concurrency=2 \"test/scenarios-reference/*.test.mjs\"",
+    "test:spark-interop": "npm run build && node --test test/reference/31-spark-catalog-interoperability.test.mjs",
     "start": "node dist/cli.js",
     "prepack": "npm run build"
   },

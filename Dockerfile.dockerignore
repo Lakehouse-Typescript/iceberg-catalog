@@ -3,6 +3,8 @@
 !iceberg-catalog/**
 !iceberg-typescript/
 !iceberg-typescript/**
+!iceberg-sql/
+!iceberg-sql/**
 **/.git
 **/node_modules
 **/dist
@@ -11,3 +13,5 @@ iceberg-catalog/bench
 iceberg-catalog/review-bundle
 iceberg-typescript/test
 iceberg-typescript/benchmarks
+iceberg-sql/test
+iceberg-sql/benchmarks

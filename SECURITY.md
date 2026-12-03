@@ -31,5 +31,7 @@ View locations stay inside their configured namespace and warehouse locations.
 
 ## Report a security issue
 
-Send a private report through the [repository security advisories page](https://github.com/Lakehouse-Typescript/iceberg-catalog/security/advisories/new).
-Include the affected version, steps to reproduce the issue, and its impact.
+Open an issue in this repository with the affected version, steps to reproduce
+the issue, and its impact. We welcome clear reports and will work with you to
+understand and address them. If you prefer to report privately, use the
+[repository security advisories page](https://github.com/Lakehouse-Typescript/iceberg-catalog/security/advisories/new).

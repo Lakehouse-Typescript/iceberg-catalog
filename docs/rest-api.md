@@ -72,6 +72,8 @@ The server keeps each table location inside its namespace and warehouse
 locations. A relative custom write path uses the table location as its root,
 and the server saves the resolved path as a full URI. By default, a table uses
 a `table-<name>` folder inside its namespace location.
+If that default folder still contains files from an earlier table, a new table
+with the same name uses a fresh folder in the namespace.
 
 `stage-create=true` prepares a table. A later commit with an `assert-create`
 requirement publishes it as one atomic change. Renaming a table keeps its
@@ -87,11 +89,10 @@ the metadata and data files remain in storage.
 
 ## Recover deleted tables and views
 
-Catalogs with soft-delete support retain tables and views deleted with the
-regular REST `DELETE` request for seven days. Set `softDelete.retentionMs` on
-the server to choose a different period; `softDelete: false` keeps the standard
-delete behavior. Table requests with `purgeRequested=true` purge table files
-immediately.
+Catalogs can retain dropped tables and views for recovery when the server is
+configured with `softDelete: { retentionMs }`. The default REST `DELETE`
+behavior frees the catalog name immediately and leaves table files in storage;
+set `purgeRequested=true` to purge table files as well.
 
 List recoverable tables and views with the warehouse management API:
 

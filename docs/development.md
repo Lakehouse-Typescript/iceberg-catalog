@@ -39,3 +39,31 @@ CATALOG_TOKEN=rck-token \
   -Drck.supports-serverside-retry=false \
   --no-daemon
 ```
+
+## Local Spark interoperability
+
+The Spark interoperability check uses the local Spark shim with the Apache
+Iceberg Java runtime. Spark and the TypeScript REST catalog share a file
+warehouse, so the check covers both write directions and reads each committed
+table through the TypeScript client and SQL service.
+At create time, the catalog assigns the table's initial field IDs and remaps
+identifier, partition, and sort references to those IDs. The workflow checks
+this with a partitioned Spark-created table.
+
+Set `ICEBERG_REFERENCE_SPARK_HOME` to a Spark 4.1 installation and
+`ICEBERG_REFERENCE_SPARK_RUNTIME_JAR` to the matching Iceberg Spark runtime
+JAR. Set `JAVA_HOME` when the required JDK is not already on `PATH`. Start the
+Spark-only shim in one terminal:
+
+```sh
+node test/reference/stack.mjs /tmp/iceberg-spark-stack.json
+```
+
+Then run the opt-in check in another terminal:
+
+```sh
+ICEBERG_REFERENCE_STACK=/tmp/iceberg-spark-stack.json \
+npm run test:spark-interop
+```
+
+The stack starts Polaris too when `ICEBERG_REFERENCE_POLARIS_HOME` is set.
