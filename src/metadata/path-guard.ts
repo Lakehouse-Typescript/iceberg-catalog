@@ -1,14 +1,21 @@
 import type { FileIO, WritableFileIO } from 'iceberg-typescript/storage';
 import { IcebergError } from 'iceberg-typescript';
+import { pathToFileURL } from 'node:url';
 import type {
   CatalogFileIO,
   CatalogTableHandle,
 } from '../catalog/types.js';
 import {
   assertLocationWithin,
+  canonicalStorageLocation,
   createLocationChecker,
   resolveTableLocation,
 } from '../catalog/locations.js';
+import {
+  localPath,
+  normalizeStorageLocation,
+  realPathOrResolve,
+} from '../catalog/storage-location.js';
 import type { LocationChecker } from '../catalog/locations.js';
 
 const pathValidationConcurrency = 128;
@@ -65,16 +72,7 @@ export async function assertWritePathsWithin(
     if (!await isWithin(resolved)) {
       throw denied();
     }
-    try {
-      const url = new URL(resolved);
-      if (url.search || url.hash) {
-        throw denied();
-      }
-    } catch (error) {
-      if (error instanceof IcebergError) {
-        throw error;
-      }
-    }
+    assertNoUrlQueryOrFragment(resolved);
   }
 }
 
@@ -82,10 +80,18 @@ export async function validateTableStorageLocations(
   warehouse: string,
   table: CatalogTableHandle,
   namespaceLocation?: string,
+  indexedTableLocation?: string,
 ): Promise<LocationChecker> {
   const metadata = table.metadata;
   const root = metadata.location;
   if (typeof root !== 'string') {
+    throw denied();
+  }
+  if (
+    indexedTableLocation !== undefined &&
+    canonicalStorageLocation(root) !==
+      canonicalStorageLocation(indexedTableLocation)
+  ) {
     throw denied();
   }
   await assertLocationWithin(warehouse, root, true);
@@ -146,8 +152,29 @@ async function scopedPath(
   withinRoot: LocationChecker = createLocationChecker(root),
 ): Promise<string> {
   const resolved = resolveTableLocation(root, path);
+  assertNoUrlQueryOrFragment(resolved);
+  if (!await withinRoot(resolved, !allowRoot)) {
+    throw denied();
+  }
+  const local = localPath(resolved);
+  if (!local) {
+    return resolved;
+  }
+  const canonical = await realPathOrResolve(local);
+  if (!await withinRoot(canonical, !allowRoot)) {
+    throw denied();
+  }
+  return resolved.startsWith('file:')
+    ? pathToFileURL(canonical).href
+    : canonical;
+}
+
+function assertNoUrlQueryOrFragment(location: string): void {
+  if (normalizeStorageLocation(location)?.kind === 'local') {
+    return;
+  }
   try {
-    const url = new URL(resolved);
+    const url = new URL(location);
     if (url.search || url.hash) {
       throw denied();
     }
@@ -155,12 +182,10 @@ async function scopedPath(
     if (error instanceof IcebergError) {
       throw error;
     }
-    throw denied();
+    if (/^[a-z][a-z\d+.-]*:/iu.test(location)) {
+      throw denied();
+    }
   }
-  if (!await withinRoot(resolved, !allowRoot)) {
-    throw denied();
-  }
-  return resolved;
 }
 
 export async function assertTableFilesWithin(

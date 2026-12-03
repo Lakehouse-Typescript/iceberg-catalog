@@ -1,6 +1,6 @@
 import type { WritableFileIO } from 'iceberg-typescript';
 import type { IcebergRestServerCatalog } from 'iceberg-typescript/server';
-import type { IcebergLocalCatalog, SqlLimits } from 'iceberg-sql';
+import type { SqlLimits } from 'iceberg-sql';
 import type {
   Authenticate,
   Authorize,
@@ -21,6 +21,7 @@ import type {
   CatalogAuthorizationManagementOptions,
   CatalogTableEnrichmentLoader,
 } from './management-types.js';
+import type { CatalogSqlCatalog } from './sql/catalog-types.js';
 
 export interface CatalogHttpLimits {
   /** Maximum bytes accepted in a REST request body. Defaults to 4 MiB. */
@@ -76,7 +77,7 @@ export interface IcebergServerOptions {
   catalog: IcebergCatalogBackend;
   /** Catalog used to delegate REST scan, credential, and signing routes. */
   delegatedRestCatalog?: CatalogDelegatedRestCatalog;
-  sqlCatalog?: IcebergLocalCatalog;
+  sqlCatalog?: CatalogSqlCatalog;
   prefix?: string;
   authenticate: Authenticate;
   authorize?: Authorize;
@@ -109,8 +110,8 @@ export interface IcebergServerOptions {
   /** Enables REST scan planning for scan-capable table handles. */
   scanPlanning?: CatalogScanPlanningOptions | false;
   /**
-   * Retain dropped tables and views for recovery. Defaults to seven days.
-   * Set to false to disable retention.
+   * Opts into retaining dropped tables and views for recovery. The configured
+   * retention period applies to both tables and views.
    */
   softDelete?: { retentionMs: number } | false;
   closeCatalog?: boolean;

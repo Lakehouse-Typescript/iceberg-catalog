@@ -1,7 +1,7 @@
 import { parseMetadata } from 'iceberg-typescript/metadata';
 import type { TableMetadata } from 'iceberg-typescript/metadata';
-import type { CatalogTableHandle } from '../types.js';
 import { localFileIO } from 'iceberg-typescript/storage';
+import type { CatalogTableHandle } from '../types.js';
 import {
   assertNamespaceLocationAvailable,
   withUniqueTableLocation,
@@ -10,7 +10,9 @@ import {
   assertLocationWithin,
   assertSafeIdentifier,
   assertTableLocationWithinNamespace,
+  canonicalStorageLocation,
   loadNamespaceLocation,
+  namespaceLocationFor,
   resolveTableLocation,
 } from '../locations.js';
 import {
@@ -21,6 +23,7 @@ import {
 } from '../../shared/http-utils.js';
 import { isRecord } from '../../shared/value-utils.js';
 import {
+  clientMetadataValidationFailure,
   identifier,
   noSuchResource,
 } from './route-utils.js';
@@ -30,6 +33,9 @@ import {
   commitStateUnknownError,
   tableResponseWithStorageCredentials,
 } from './storage-vending.js';
+import {
+  assertNoDeletedTableLocationOverlap,
+} from './deleted-table-location-security.js';
 
 export async function namespaceRegisterRoute(
   context: NamespaceRouteContext,
@@ -92,11 +98,15 @@ export async function namespaceRegisterRoute(
       namespaceLocation,
       metadata.location,
     );
-    await mutationContext.validateTable(
-      id,
-      { metadata, metadataLocation },
-      { signal: mutationContext.signal },
-    );
+    try {
+      await mutationContext.validateTable(
+        id,
+        { metadata, metadataLocation },
+        { signal: mutationContext.signal },
+      );
+    } catch (error) {
+      throw clientMetadataValidationFailure(error);
+    }
     const table = await withUniqueTableLocation(
       mutationCatalog,
       id,
@@ -117,6 +127,13 @@ export async function namespaceRegisterRoute(
         await assertNamespaceLocationIsolated(
           mutationCatalog,
           namespace,
+          mutationContext.signal,
+        );
+        await assertNoDeletedTableLocationOverlap(
+          mutationCatalog,
+          mutationContext.options.fileIO,
+          metadata.location,
+          metadataLocation,
           mutationContext.signal,
         );
         return await registerAndValidateTable(
@@ -168,15 +185,18 @@ async function assertNamespaceLocationIsolated(
   } catch (error) {
     noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
   }
-  if (properties.location !== undefined) {
-    await assertNamespaceLocationAvailable(
-      catalog,
-      namespace,
-      properties.location,
-      false,
-      signal,
-    );
-  }
+  const defaultLocation = namespaceLocationFor(catalog.warehouse, namespace);
+  const location = properties.location ?? defaultLocation;
+  const isDefaultLocation = properties.location === undefined ||
+    canonicalStorageLocation(properties.location) ===
+      canonicalStorageLocation(defaultLocation);
+  await assertNamespaceLocationAvailable(
+    catalog,
+    namespace,
+    location,
+    isDefaultLocation,
+    signal,
+  );
 }
 
 async function readRegistrationMetadata(

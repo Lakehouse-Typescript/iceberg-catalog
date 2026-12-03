@@ -132,6 +132,12 @@ export function createPostgreSQLPool(database: string): {
   close: () => Promise<void>;
 } {
   const pool = new Pool({ connectionString: database });
+  pool.on('error', (error: Error) => {
+    const code = 'code' in error && typeof error.code === 'string'
+      ? ` (${error.code})`
+      : '';
+    process.stderr.write(`PostgreSQL pool client error${code}\n`);
+  });
   return {
     pool,
     close: () => pool.end(),

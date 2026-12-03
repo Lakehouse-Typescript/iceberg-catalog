@@ -46,6 +46,30 @@ export function commitStateUnknownError(): HttpError {
   );
 }
 
+export function committedTableResponseWithoutCredentials(
+  context: NamespaceRouteContext,
+  metadata: DeepReadonly<TableMetadata>,
+  metadataLocation?: string,
+): BuiltTableResponse {
+  const etag = metadataLocation === undefined
+    ? undefined
+    : tableEtag(metadataLocation, context.url, {});
+  if (etag !== undefined) {
+    context.response.setHeader('ETag', etag);
+  }
+  return {
+    body: tableResponse(
+      metadata,
+      metadataLocation,
+      [],
+      { config: { 'table-location': metadata.location } },
+      { includeEmptyStorageCredentials: false },
+    ),
+    ...(etag !== undefined && { etag }),
+    hasVendedCredentials: false,
+  };
+}
+
 function idempotentCredentialResponse(
   context: NamespaceRouteContext,
   identifier: TableIdentifier,

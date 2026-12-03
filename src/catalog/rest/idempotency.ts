@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http';
 import { IcebergError } from 'iceberg-typescript';
 import {
+  parseIcebergJson,
   parseMetadata,
   stringifyIcebergJson,
 } from 'iceberg-typescript/metadata';
@@ -259,7 +260,7 @@ function createResponseCapture(): ResponseCapture {
       let body = Buffer.concat(chunks);
       if (headers.has(internalIdempotencyCredentialHeader)) {
         try {
-          const payload: unknown = JSON.parse(body.toString('utf8'));
+          const payload: unknown = parseIcebergJson(body.toString('utf8'));
           if (!isRecord(payload)) {
             throw new IcebergError(
               'INVALID_METADATA',
@@ -286,15 +287,59 @@ function createResponseCapture(): ResponseCapture {
   };
 }
 
+function withoutCredentialReplay(stored: Response): Response {
+  const headers = new Headers(stored.headers);
+  headers.delete(internalIdempotencyCredentialHeader);
+  const response = stored.clone();
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 async function refreshVendedCredentials(
   context: NamespaceRouteContext,
   stored: Response,
 ): Promise<Response> {
+  const request = credentialReplayRequest(stored);
+  if (!request) {
+    return stored;
+  }
+  const saved = await storedTableResponse(stored);
+  if (
+    saved.metadataLocation === undefined ||
+    !await matchesCurrentTable(context, request.identifier, saved.metadata)
+  ) {
+    return withoutCredentialReplay(stored);
+  }
+  return await createCredentialReplayResponse(
+    context,
+    stored,
+    request,
+    saved,
+  );
+}
+
+interface CredentialReplayRequest {
+  identifier: TableIdentifier;
+  access: 'read-only' | 'read-write';
+}
+
+interface SavedTableResponse {
+  body: Record<string, unknown>;
+  metadata: ReturnType<typeof parseMetadata>;
+  metadataLocation: string | undefined;
+}
+
+function credentialReplayRequest(
+  stored: Response,
+): CredentialReplayRequest | undefined {
   const encodedIdentifier = stored.headers.get(
     internalIdempotencyCredentialHeader,
   );
   if (!encodedIdentifier) {
-    return stored;
+    return;
   }
   let credentialRequest: unknown;
   try {
@@ -323,13 +368,21 @@ async function refreshVendedCredentials(
       'Stored credential response has an invalid table identifier',
     );
   }
-  const tableIdentifier: TableIdentifier = {
-    namespace: identifier.namespace,
-    name: identifier.name,
+  return {
+    identifier: {
+      namespace: identifier.namespace,
+      name: identifier.name,
+    },
+    access,
   };
+}
+
+async function storedTableResponse(
+  stored: Response,
+): Promise<SavedTableResponse> {
   let storedBody: unknown;
   try {
-    storedBody = JSON.parse(await stored.clone().text());
+    storedBody = parseIcebergJson(await stored.clone().text());
   } catch {
     throw new IcebergError(
       'INTERNAL_ERROR',
@@ -342,22 +395,56 @@ async function refreshVendedCredentials(
       'Stored credential response has invalid table metadata',
     );
   }
-  const metadata = parseMetadata(stringifyIcebergJson(storedBody.metadata));
-  const metadataLocation = typeof storedBody['metadata-location'] === 'string'
-    ? storedBody['metadata-location']
-    : undefined;
+  return {
+    body: storedBody,
+    metadata: parseMetadata(stringifyIcebergJson(storedBody.metadata)),
+    metadataLocation: typeof storedBody['metadata-location'] === 'string'
+      ? storedBody['metadata-location']
+      : undefined,
+  };
+}
+
+async function matchesCurrentTable(
+  context: NamespaceRouteContext,
+  identifier: TableIdentifier,
+  metadata: ReturnType<typeof parseMetadata>,
+): Promise<boolean> {
+  try {
+    const current = await context.options.catalog.loadTable(identifier, {
+      signal: context.signal,
+    });
+    return current.metadata['table-uuid'] === metadata['table-uuid'] &&
+      current.metadata.location === metadata.location;
+  } catch (error) {
+    if (context.signal.aborted) {
+      throw context.signal.reason ?? error;
+    }
+    return false;
+  }
+}
+
+async function createCredentialReplayResponse(
+  context: NamespaceRouteContext,
+  stored: Response,
+  request: CredentialReplayRequest,
+  saved: SavedTableResponse,
+): Promise<Response> {
+  const metadataLocation = saved.metadataLocation;
+  if (metadataLocation === undefined) {
+    return withoutCredentialReplay(stored);
+  }
   let responseBody: Awaited<
     ReturnType<typeof tableResponseWithStorageCredentials>
   >;
   try {
     responseBody = await tableResponseWithStorageCredentials(
       context,
-      tableIdentifier,
-      metadata,
+      request.identifier,
+      saved.metadata,
       metadataLocation,
       true,
       false,
-      access,
+      request.access,
     );
   } catch {
     throw commitStateUnknownError();
@@ -365,8 +452,8 @@ async function refreshVendedCredentials(
   const refreshedConfig = isRecord(responseBody.body.config)
     ? responseBody.body.config
     : {};
-  const storedConfig = isRecord(storedBody.config)
-    ? { ...storedBody.config }
+  const storedConfig = isRecord(saved.body.config)
+    ? { ...saved.body.config }
     : {};
   for (const key of [
     'client.refresh-credentials-endpoint',
@@ -379,7 +466,7 @@ async function refreshVendedCredentials(
     }
   }
   const replayBody = {
-    ...storedBody,
+    ...saved.body,
     config: storedConfig,
     ...(responseBody.body['storage-credentials'] !== undefined && {
       'storage-credentials': responseBody.body['storage-credentials'],

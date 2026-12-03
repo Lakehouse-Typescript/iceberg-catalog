@@ -275,6 +275,10 @@ export async function createSQLiteMultiWarehouseServer(
       : undefined;
     const server = createIcebergMultiWarehouseServer({
       warehouses: routeOptions,
+      authenticate: serverOptions.authenticate,
+      ...(serverOptions.allowedHosts !== undefined && {
+        allowedHosts: serverOptions.allowedHosts,
+      }),
       ...(defaultWarehouse && { defaultWarehouse }),
       ...(dynamicWarehouseResolver && {
         resolveWarehouse: dynamicWarehouseResolver,
@@ -357,6 +361,10 @@ export async function createPostgreSQLMultiWarehouseServer(
       : undefined;
     const server = createIcebergMultiWarehouseServer({
       warehouses: routeOptions,
+      authenticate: serverOptions.authenticate,
+      ...(serverOptions.allowedHosts !== undefined && {
+        allowedHosts: serverOptions.allowedHosts,
+      }),
       ...(defaultWarehouse && { defaultWarehouse }),
       ...(dynamicWarehouseResolver && {
         resolveWarehouse: dynamicWarehouseResolver,

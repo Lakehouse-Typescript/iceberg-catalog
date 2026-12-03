@@ -13,9 +13,14 @@ export interface IcebergMultiWarehouseServerOptions {
   >;
   /** Defaults to the first configured warehouse. */
   readonly defaultWarehouse?: string;
+  /** Shared preflight identity policy. Defaults to the default warehouse. */
+  readonly authenticate?: IcebergServerOptions['authenticate'];
+  /** Shared preflight Host allow-list. Defaults to the default warehouse. */
+  readonly allowedHosts?: readonly string[];
   /** Resolve and lazily open registry-managed warehouses by ID or reference. */
   readonly resolveWarehouse?: (
     reference: string,
+    signal?: AbortSignal,
   ) => Promise<IcebergWarehouseRuntimeResolution | undefined>;
 }
 

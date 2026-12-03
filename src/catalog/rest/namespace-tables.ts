@@ -16,6 +16,7 @@ import {
 import {
   assertTableLocationWithinNamespace,
   assertSafeIdentifier,
+  canonicalStorageLocation,
   loadNamespaceLocation,
   namespaceLocationFor,
   resolveTableLocation,
@@ -30,8 +31,10 @@ import {
 import { isRecord } from '../../shared/value-utils.js';
 import {
   parseCreatePartitionSpec,
-  parseCreateSchema,
+  parseCreateTableSchema,
   parseCreateSortOrder,
+  reassignCreatePartitionSpec,
+  reassignCreateSortOrder,
 } from './commit-request.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
@@ -49,6 +52,10 @@ import {
   commitStateUnknownError,
   tableResponseWithStorageCredentials,
 } from './storage-vending.js';
+import { backendValidatesTableMetadata } from '../backend-validation.js';
+import {
+  assertNoDeletedTableLocationOverlap,
+} from './deleted-table-location-security.js';
 
 export async function namespaceTablesRoute(
   context: NamespaceRouteContext,
@@ -123,7 +130,7 @@ interface TableCreationRequest {
   id: ReturnType<typeof identifier>;
   namespaceLocation: string;
   hasCustomNamespaceLocation: boolean;
-  schema: ReturnType<typeof parseCreateSchema>;
+  schema: ReturnType<typeof parseCreateTableSchema>['schema'];
   options: CreateMetadataOptions & { location?: string | URL };
   location: string;
   hasCustomLocation: boolean;
@@ -191,6 +198,13 @@ async function createStagedNamespaceTable(
         options.catalog.warehouse,
         request.namespaceLocation,
         selectedLocation,
+      );
+      await assertNoDeletedTableLocationOverlap(
+        options.catalog,
+        options.fileIO,
+        selectedLocation,
+        undefined,
+        signal,
       );
       if (selectedLocation !== request.location) {
         await assertWritePathsWithin(
@@ -350,9 +364,15 @@ async function parseTableCreationRequest(
     typeof body['stage-create'] !== 'boolean') {
     throw new HttpError(400, 'stage-create must be a boolean');
   }
-  const schema = parseCreateSchema(body.schema);
-  const partitionSpec = parseCreatePartitionSpec(body['partition-spec']);
-  const sortOrder = parseCreateSortOrder(body['write-order']);
+  const { schema, fieldIds } = parseCreateTableSchema(body.schema);
+  const partitionSpec = reassignCreatePartitionSpec(
+    parseCreatePartitionSpec(body['partition-spec']),
+    fieldIds,
+  );
+  const sortOrder = reassignCreateSortOrder(
+    parseCreateSortOrder(body['write-order']),
+    fieldIds,
+  );
   const createOptions: TableCreationRequest['options'] = {
     properties: stringMap(
       body.properties == null ? undefined : body.properties,
@@ -392,7 +412,8 @@ async function parseTableCreationRequest(
     id,
     namespaceLocation,
     hasCustomNamespaceLocation: namespaceProperties.location !== undefined &&
-      namespaceProperties.location !== defaultNamespaceLocation,
+      canonicalStorageLocation(namespaceProperties.location) !==
+        canonicalStorageLocation(defaultNamespaceLocation),
     schema,
     options: createOptions,
     location,
@@ -422,6 +443,13 @@ async function publishCreatedTable(
     request.namespaceLocation,
     selectedLocation,
   );
+  await assertNoDeletedTableLocationOverlap(
+    catalog,
+    options.fileIO,
+    selectedLocation,
+    undefined,
+    signal,
+  );
   if (selectedLocation !== request.location) {
     await assertWritePathsWithin(selectedLocation, request.options.properties);
   }
@@ -444,15 +472,17 @@ async function publishCreatedTable(
   } catch (error) {
     noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
   }
-  try {
-    await validateTable(request.id, created, { signal });
-  } catch (error) {
-    return await failInvalidPublication(
-      catalog,
-      request.id,
-      created.metadataLocation,
-      error,
-    );
+  if (!backendValidatesTableMetadata(catalog)) {
+    try {
+      await validateTable(request.id, created, { signal });
+    } catch (error) {
+      return await failInvalidPublication(
+        catalog,
+        request.id,
+        created.metadataLocation,
+        error,
+      );
+    }
   }
   return created;
 }

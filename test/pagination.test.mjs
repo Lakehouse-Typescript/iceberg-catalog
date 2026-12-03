@@ -82,6 +82,39 @@ test('does not repeat root catalog authorization on a later backend page', async
   assert.equal(emptyChecks, 0);
 });
 
+test('skips hidden-only backend pages without exposing empty page counts',
+  async () => {
+    const pageTokens = [];
+    const result = await paginated(
+      createPageSnapshotCache(),
+      new URL('http://catalog.local/v1/namespaces?pageToken=&pageSize=1'),
+      async () => [],
+      'namespaces:[]',
+      isNamespace,
+      (namespace) => namespace,
+      {
+        async isAllowed(namespace) {
+          return namespace[0] === 'public';
+        },
+        async onEmpty() {},
+      },
+      async ({ pageToken }) => {
+        pageTokens.push(pageToken);
+        if (pageToken === '') {
+          return { values: [['hidden-one']], nextPageToken: 'hidden-1' };
+        }
+        if (pageToken === 'hidden-1') {
+          return { values: [['hidden-two']], nextPageToken: 'hidden-2' };
+        }
+        return { values: [['public']], nextPageToken: null };
+      },
+    );
+
+    assert.deepEqual(pageTokens, ['', 'hidden-1', 'hidden-2']);
+    assert.deepEqual(result.values, [['public']]);
+    assert.equal(result.nextPageToken, null);
+  });
+
 test('encrypts hidden catalog names in page tokens and supports a shared key', async () => {
   const encryptionKey = 'a-stable-test-page-token-key-with-at-least-32-bytes';
   const context = 'namespaces:[]';
@@ -93,14 +126,14 @@ test('encrypts hidden catalog names in page tokens and supports a shared key', a
   };
   const firstPage = await paginated(
     createPageSnapshotCache(encryptionKey),
-    new URL('http://catalog.local/v1/namespaces?pageToken=&pageSize=1'),
-    async () => [['hidden-finance'], ['public']],
+    new URL('http://catalog.local/v1/namespaces?pageToken=&pageSize=2'),
+    async () => [['public'], ['hidden-finance'], ['z-last']],
     context,
     isNamespace,
     (namespace) => namespace,
     access,
   );
-  assert.deepEqual(firstPage.values, []);
+  assert.deepEqual(firstPage.values, [['public']]);
   assert.ok(firstPage.nextPageToken);
   assert.equal(firstPage.nextPageToken.includes('hidden-finance'), false);
   assert.equal(firstPage.nextPageToken.includes('finance'), false);
@@ -110,13 +143,13 @@ test('encrypts hidden catalog names in page tokens and supports a shared key', a
     new URL(
       `http://catalog.local/v1/namespaces?pageToken=${firstPage.nextPageToken}`,
     ),
-    async () => [['hidden-finance'], ['public']],
+    async () => [['public'], ['hidden-finance'], ['z-last']],
     context,
     isNamespace,
     (namespace) => namespace,
     access,
   );
-  assert.deepEqual(secondPage.values, [['public']]);
+  assert.deepEqual(secondPage.values, [['z-last']]);
 
   await assert.rejects(
     paginated(
@@ -239,6 +272,12 @@ test('consolidates page token and backend page validation cases', async () => {
     values: [['b'], ['a']],
   });
   assert.deepEqual(ordered.values, [['a']]);
+
+  const noTokenPageSize = await invoke('?pageSize=1', {
+    cache: createPageSnapshotCache(),
+  });
+  assert.deepEqual(noTokenPageSize.values, [['a']]);
+  assert.ok(noTokenPageSize.nextPageToken);
 
   const tableIdentifiers = [
     { namespace: ['analytics'], name: 'events' },

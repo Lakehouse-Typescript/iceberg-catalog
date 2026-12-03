@@ -421,7 +421,7 @@ async function dropView(
     const softDelete = options.catalog.softDeleteTabular;
     const retentionMs = options.softDelete === false
       ? undefined
-      : options.softDelete?.retentionMs ?? 7 * 24 * 60 * 60 * 1000;
+      : options.softDelete?.retentionMs;
     if (
       retentionMs !== undefined &&
       (softDelete !== undefined || options.softDelete !== undefined)
@@ -433,6 +433,7 @@ async function dropView(
           'UnsupportedOperationException',
         );
       }
+      const view = await catalog.loadView(id);
       const expiresAt = Date.now() + retentionMs;
       if (!Number.isSafeInteger(expiresAt)) {
         throw new HttpError(400, 'Invalid deletion expiry');
@@ -443,6 +444,8 @@ async function dropView(
         id,
         'view',
         expiresAt,
+        undefined,
+        view.metadata.location,
       );
       if (!deleted) {
         throw new HttpError(404, 'View not found', 'NoSuchViewException');

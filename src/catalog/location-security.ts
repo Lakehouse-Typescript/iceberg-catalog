@@ -16,7 +16,36 @@ import type {
 import { awaitWithSignal } from '../shared/async-utils.js';
 import { validateIndexedTableStorageLocation } from '../metadata/guard.js';
 import { compareKeyParts } from '../shared/key-order.js';
-import { catalogViews } from './view-capability.js';
+
+type CatalogViewLocationBackend = Pick<CatalogViewBackend, 'loadView'> &
+  Partial<Pick<
+    CatalogViewBackend,
+    'listViews' | 'listViewsAcrossCatalog'
+  >>;
+
+function catalogViewLocations(
+  catalog: IcebergCatalogBackend,
+): CatalogViewLocationBackend | undefined {
+  const loadView = catalog.loadView;
+  const listViews = catalog.listViews;
+  const listViewsAcrossCatalog = catalog.listViewsAcrossCatalog;
+  if (
+    typeof loadView !== 'function' ||
+    (typeof listViews !== 'function' &&
+      typeof listViewsAcrossCatalog !== 'function')
+  ) {
+    return undefined;
+  }
+  return {
+    loadView: loadView.bind(catalog),
+    ...(typeof listViews === 'function' && {
+      listViews: listViews.bind(catalog),
+    }),
+    ...(typeof listViewsAcrossCatalog === 'function' && {
+      listViewsAcrossCatalog: listViewsAcrossCatalog.bind(catalog),
+    }),
+  };
+}
 
 export const maximumLocationScanNamespaces = 100_000;
 
@@ -25,14 +54,21 @@ interface ViewStorageLocations {
   metadataLocation: string;
 }
 
+interface CachedViewStorageLocations {
+  locations: ViewStorageLocations;
+  expiresAt: number;
+}
+
+const viewStorageLocationCacheTtlMs = 5_000;
+
 const viewStorageLocations = new WeakMap<
   object,
-  Map<string, ViewStorageLocations>
+  Map<string, CachedViewStorageLocations>
 >();
 const catalogLocks = new WeakMap<object, Map<string, Promise<void>>>();
 
 function pruneViewStorageLocations(
-  cache: Map<string, ViewStorageLocations>,
+  cache: Map<string, CachedViewStorageLocations>,
   liveKeys: ReadonlySet<string>,
 ): void {
   for (const key of cache.keys()) {
@@ -64,8 +100,11 @@ export function cacheCatalogViewStorageLocations(
     viewStorageLocations.set(catalog, cache);
   }
   cache.set(viewStorageKey(identifier), {
-    location: view.metadata.location,
-    metadataLocation: view.metadataLocation,
+    locations: {
+      location: view.metadata.location,
+      metadataLocation: view.metadataLocation,
+    },
+    expiresAt: Date.now() + viewStorageLocationCacheTtlMs,
   });
 }
 
@@ -255,10 +294,10 @@ export async function assertNoOverlappingTable(
       ))
     ) {
       throw new HttpError(
-        409,
+        400,
         'Table locations cannot overlap another catalog table',
-        'AlreadyExistsException',
-        'INVALID_OPERATION',
+        'BadRequestException',
+        'INVALID_ARGUMENT',
       );
     }
   }
@@ -278,7 +317,7 @@ async function assertNoOverlappingViewLocation(
   signal: AbortSignal,
   allowSameView: boolean,
 ): Promise<void> {
-  const views = catalogViews(catalog);
+  const views = catalogViewLocations(catalog);
   if (!views) {
     return;
   }
@@ -305,7 +344,14 @@ async function assertNoOverlappingViewLocation(
       );
       return;
     }
-    const sameNamespaceViews = await views.listViews(identifier.namespace);
+    const listViews = views.listViews;
+    if (!listViews) {
+      return;
+    }
+    const sameNamespaceViews = await listViews.call(
+      views,
+      identifier.namespace,
+    );
     if (!allowSameView && sameNamespaceViews.some((viewId) =>
       viewId.name === identifier.name &&
       compareKeyParts(viewId.namespace, identifier.namespace) === 0)) {
@@ -341,7 +387,7 @@ async function assertNoOverlappingViewLocation(
         }
         pending.push([...namespace]);
         const viewIds = viewIdsByNamespace.get(key) ??
-          await views.listViews(namespace);
+          await listViews.call(views, namespace);
         viewIdsByNamespace.set(key, viewIds);
         await assertViewLocationsAvailable(
           catalog,
@@ -368,7 +414,7 @@ async function assertNoOverlappingViewLocation(
 
 async function assertViewLocationsAvailable(
   catalog: IcebergCatalogBackend,
-  views: CatalogViewBackend,
+  views: CatalogViewLocationBackend,
   identifier: TableIdentifier,
   viewIds: readonly TableIdentifier[],
   location: string,
@@ -394,7 +440,7 @@ async function assertViewLocationsAvailable(
 
 async function assertViewLocationAvailable(
   catalog: IcebergCatalogBackend,
-  views: CatalogViewBackend,
+  views: CatalogViewLocationBackend,
   identifier: TableIdentifier,
   viewId: TableIdentifier,
   location: string,
@@ -415,9 +461,15 @@ async function assertViewLocationAvailable(
       'INVALID_OPERATION',
     );
   }
-  let locations = viewStorageLocations.get(catalog)?.get(
-    viewStorageKey(viewId),
-  );
+  const cache = viewStorageLocations.get(catalog);
+  const key = viewStorageKey(viewId);
+  const cached = cache?.get(key);
+  let locations = cached && cached.expiresAt > Date.now()
+    ? cached.locations
+    : undefined;
+  if (cached && !locations) {
+    cache?.delete(key);
+  }
   if (!locations) {
     try {
       const view = await views.loadView(viewId);
@@ -430,10 +482,11 @@ async function assertViewLocationAvailable(
       if (signal.aborted) {
         throw signal.reason ?? error;
       }
-      locations = {
-        location: catalog.warehouse,
-        metadataLocation: catalog.warehouse,
-      };
+      throw new HttpError(
+        503,
+        'Unable to verify catalog view locations',
+        'ServiceUnavailableException',
+      );
     }
   }
   if (!await isLocationWithin(
@@ -455,10 +508,10 @@ async function assertViewLocationAvailable(
     await locationsOverlap(location, locations.metadataLocation)
   ) {
     throw new HttpError(
-      409,
+      400,
       'Catalog table and view locations cannot overlap',
-      'AlreadyExistsException',
-      'INVALID_OPERATION',
+      'BadRequestException',
+      'INVALID_ARGUMENT',
     );
   }
 }

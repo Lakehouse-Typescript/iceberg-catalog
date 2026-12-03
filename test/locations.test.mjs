@@ -502,7 +502,7 @@ test('covers namespace isolation, table collisions, locks, and rollback paths', 
 
   await assert.rejects(
     assertNoOverlappingTable(catalog, identifier, location, signal),
-    { status: 409 },
+    { status: 400 },
   );
   await assertNoOverlappingTable(
     catalog,
@@ -587,7 +587,7 @@ test('covers namespace isolation, table collisions, locks, and rollback paths', 
     async loadNamespace() {
       return {};
     },
-  }), otherTable, otherLocation, signal), { status: 409 });
+  }), otherTable, otherLocation, signal), { status: 503 });
   await assert.rejects(
     assertNoOverlappingTable(createViewCatalog({
       async listViewsAcrossCatalog() {
@@ -600,7 +600,7 @@ test('covers namespace isolation, table collisions, locks, and rollback paths', 
         };
       },
     }), otherTable, otherLocation, signal),
-    { status: 409 },
+    { status: 400 },
   );
   await assert.rejects(assertNoOverlappingTable(createViewCatalog({
     async listViewsAcrossCatalog() {
@@ -617,7 +617,7 @@ test('covers namespace isolation, table collisions, locks, and rollback paths', 
     async loadNamespace() {
       return {};
     },
-  }), otherTable, otherLocation, signal), { status: 409 });
+  }), otherTable, otherLocation, signal), { status: 400 });
   await assertNoOverlappingTable(createViewCatalog({
     async listViewsAcrossCatalog() {
       return [otherTable];
@@ -834,4 +834,48 @@ test('covers namespace isolation, table collisions, locks, and rollback paths', 
   );
   assert.notEqual(selectedLocation, location);
   assert.ok(selectedLocation.startsWith(`${location}-`));
+});
+
+test('expires cached view locations so later requests reload metadata', async () => {
+  const previousNow = Date.now;
+  let now = previousNow();
+  Date.now = () => now;
+  try {
+    const warehouse = join(tmpdir(), 'iceberg-view-cache-expiration');
+    const viewIdentifier = { namespace: ['analytics'], name: 'summary' };
+    let loads = 0;
+    const catalog = {
+      warehouse,
+      async listTableLocations() {
+        return [];
+      },
+      async listViewsAcrossCatalog() {
+        return [viewIdentifier];
+      },
+      async loadView() {
+        loads += 1;
+        const location = pathToFileURL(
+          join(warehouse, 'analytics', `summary-${loads}`),
+        ).href;
+        return {
+          metadata: { location },
+          metadataLocation: `${location}/metadata/v1.json`,
+        };
+      },
+    };
+    const identifier = { namespace: ['analytics'], name: 'events' };
+    const location = pathToFileURL(
+      join(warehouse, 'analytics', 'events'),
+    ).href;
+    const signal = new AbortController().signal;
+
+    await assertNoOverlappingTable(catalog, identifier, location, signal);
+    await assertNoOverlappingTable(catalog, identifier, location, signal);
+    assert.equal(loads, 1);
+    now += 5_001;
+    await assertNoOverlappingTable(catalog, identifier, location, signal);
+    assert.equal(loads, 2);
+  } finally {
+    Date.now = previousNow;
+  }
 });

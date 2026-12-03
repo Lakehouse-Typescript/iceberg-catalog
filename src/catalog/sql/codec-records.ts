@@ -5,6 +5,7 @@ import {
   unknownEntries,
 } from '../../shared/value-utils.js';
 import {
+  hasExactKeys,
   maximumSqlDecimalPrecision,
   maximumSqlDecimalScale,
 } from './codec-common.js';
@@ -92,17 +93,22 @@ function sqlRecordTimeValue(
 function sqlRecordVariantValue(
   record: Record<string, unknown>,
 ): SqlValue {
-  if (
-    record.metadata instanceof Uint8Array &&
-    record.value instanceof Uint8Array
-  ) {
-    return {
-      kind: 'variant',
-      metadata: record.metadata,
-      value: record.value,
-    };
+  const metadata = sqlBinaryBytes(record.metadata);
+  const value = sqlBinaryBytes(record.value);
+  if (!metadata || !value) {
+    throw new HttpError(400, 'Invalid variant SQL parameter');
   }
-  throw new HttpError(400, 'Invalid variant SQL parameter');
+  return { kind: 'variant', metadata, value };
+}
+
+function sqlBinaryBytes(value: unknown): Uint8Array | undefined {
+  if (value instanceof Uint8Array) {
+    return value;
+  }
+  if (isRecord(value) && value.kind === 'binary' &&
+    value.bytes instanceof Uint8Array) {
+    return value.bytes;
+  }
 }
 
 function sqlRecordTimestamp(
@@ -116,6 +122,7 @@ function sqlRecordTimestamp(
     kind: 'timestamp',
     epochNanoseconds: record.epochNanoseconds,
     withTimeZone: record.withTimeZone,
+    ...(record.formatZone === true && { formatZone: true }),
   };
 }
 
@@ -160,6 +167,20 @@ function sqlRecordMap(
   return sqlMapEntries(record.entries, depth, convert);
 }
 
+function isSqlRecordTimestamp(record: Record<string, unknown>): boolean {
+  return hasExactKeys(record, [
+    'kind',
+    'epochNanoseconds',
+    'withTimeZone',
+  ]) || (record.formatZone === true && record.withTimeZone === true &&
+    hasExactKeys(record, [
+      'kind',
+      'epochNanoseconds',
+      'withTimeZone',
+      'formatZone',
+    ]));
+}
+
 function sqlRecordVariant(
   record: Record<string, unknown>,
   depth: number,
@@ -168,28 +189,60 @@ function sqlRecordVariant(
 ): SqlValue | undefined {
   switch (record.kind) {
     case 'date':
-      return sqlRecordDate(record);
+      return hasExactKeys(record, ['kind', 'day'])
+        ? sqlRecordDate(record)
+        : undefined;
     case 'decimal':
-      return sqlRecordDecimal(record, convertDecimal);
+      return hasExactKeys(record, ['kind', 'coefficient', 'scale'])
+        ? sqlRecordDecimal(record, convertDecimal)
+        : undefined;
     case 'time':
-      return sqlRecordTimeValue(record);
+      return hasExactKeys(record, ['kind', 'microseconds'])
+        ? sqlRecordTimeValue(record)
+        : undefined;
     case 'binary':
-      return record.bytes instanceof Uint8Array
+      return hasExactKeys(record, ['kind', 'bytes']) &&
+          record.bytes instanceof Uint8Array
         ? { kind: 'binary', bytes: record.bytes }
         : undefined;
     case 'variant':
-      return sqlRecordVariantValue(record);
+      return hasExactKeys(record, ['kind', 'metadata', 'value'])
+        ? sqlRecordVariantValue(record)
+        : undefined;
     case 'interval':
+      if (!hasExactKeys(record, ['kind', 'type', 'value'])) {
+        return;
+      }
+      throw new HttpError(400, 'Unsupported interval SQL parameter');
     case 'file':
+      if (!hasExactKeys(record, [
+        'kind',
+        'uri',
+        'offset',
+        'size',
+        'content_type',
+        'checksum',
+        'inline',
+      ])) {
+        return;
+      }
       throw new HttpError(400, `Unsupported ${record.kind} SQL parameter`);
     case 'timestamp':
-      return sqlRecordTimestamp(record);
+      return isSqlRecordTimestamp(record)
+        ? sqlRecordTimestamp(record)
+        : undefined;
     case 'struct':
-      return sqlRecordStruct(record, depth, convert);
+      return hasExactKeys(record, ['kind', 'fields'])
+        ? sqlRecordStruct(record, depth, convert)
+        : undefined;
     case 'list':
-      return sqlRecordList(record, depth, convert);
+      return hasExactKeys(record, ['kind', 'elements'])
+        ? sqlRecordList(record, depth, convert)
+        : undefined;
     case 'map':
-      return sqlRecordMap(record, depth, convert);
+      return hasExactKeys(record, ['kind', 'entries'])
+        ? sqlRecordMap(record, depth, convert)
+        : undefined;
   }
 }
 

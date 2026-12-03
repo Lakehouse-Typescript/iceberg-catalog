@@ -67,10 +67,13 @@ async function createNamespace(base, headers, namespace) {
 
 function managementContext(url, method = 'GET', catalog = { name: 'plain' }) {
   return {
-    request: { method },
+    request: { method, headers: {} },
     response: {},
     url: new URL(url, 'http://catalog.local'),
-    options: { catalog },
+    options: {
+      catalog,
+      authorizationManagement: { authorize: async () => true },
+    },
     authorize: async () => {},
     signal: new AbortController().signal,
   };
@@ -165,6 +168,7 @@ test('serves maintenance policy CRUD, resolution, paging, and task stats', async
       actions.push([action, resource.kind]);
       return true;
     },
+    authorizationManagement: { authorize: async () => true },
   });
   removeAfterTest(t, app);
   const endpoint = `${app.base}/management/v1/warehouse/iceberg`;
@@ -272,7 +276,9 @@ test('serves maintenance policy CRUD, resolution, paging, and task stats', async
 });
 
 test('rejects invalid and unsupported maintenance management requests', async (t) => {
-  const app = await startServer();
+  const app = await startServer({
+    authorizationManagement: { authorize: async () => true },
+  });
   removeAfterTest(t, app);
   const endpoint = `${app.base}/management/v1/warehouse/iceberg`;
   const request = (path, method, body) => fetch(`${endpoint}${path}`, {
@@ -361,6 +367,16 @@ test('rejects invalid and unsupported maintenance management requests', async (t
     ),
     { status: 404 },
   );
+});
+
+test('denies maintenance management when its callback is missing', async (t) => {
+  const app = await startServer();
+  removeAfterTest(t, app);
+  const response = await fetch(
+    `${app.base}/management/v1/warehouse/iceberg/maintenance-policies`,
+    { headers: app.headers },
+  );
+  assert.equal(response.status, 403);
 });
 
 test('plans, reads, fetches, and cancels deferred scan tasks', async (t) => {
@@ -575,7 +591,7 @@ test('routes requests to isolated SQLite multi-warehouse catalogs', async (t) =>
       },
     },
     authenticate: bearerToken(token),
-    authorizationManagement: false,
+    authorizationManagement: { authorize: async () => true },
     logger: () => {},
   });
   const address = await server.listen(0, '127.0.0.1');

@@ -1,17 +1,18 @@
 import { createHash } from 'node:crypto';
 import { withReadSignal } from 'iceberg-typescript/storage';
-import type { FileIO } from 'iceberg-typescript/storage';
 import { readManifestList } from 'iceberg-typescript/manifests';
 import type { TableMetadata } from 'iceberg-typescript/metadata';
 import type { LocationChecker } from '../catalog/locations.js';
 import { resolveTableLocation } from '../catalog/locations.js';
 import type {
+  CatalogFileIO,
   FileVersion,
   SnapshotValidationDependency,
 } from '../catalog/types.js';
 import { fileIOWithin } from './path-guard.js';
 import {
   canonicalStoragePath,
+  parentStoragePath,
   validateSnapshot,
 } from './validation-support.js';
 import type { SnapshotValidationBatch } from './validation-support.js';
@@ -19,7 +20,7 @@ import type { SnapshotValidationBatch } from './validation-support.js';
 const snapshotValidationConcurrency = 4;
 
 export async function validateSnapshotBatch(
-  fileIO: FileIO,
+  fileIO: CatalogFileIO,
   metadata: TableMetadata,
   batch: SnapshotValidationBatch,
   root: string,
@@ -92,7 +93,7 @@ export async function validateSnapshotBatch(
 }
 
 function createSnapshotValidationIO(
-  fileIO: FileIO,
+  fileIO: CatalogFileIO,
   root: string,
   withinRoot: LocationChecker,
   signal: AbortSignal | undefined,
@@ -100,11 +101,14 @@ function createSnapshotValidationIO(
   manifestListPaths: ReadonlySet<string>,
   manifestListBytes: Map<string, Uint8Array>,
   observedVersions: Map<string, SnapshotValidationDependency> | undefined,
-): FileIO {
+): CatalogFileIO {
+  const storageProvidesVersions = Boolean(
+    fileIO.getFileVersion || fileIO.listFiles,
+  );
   const scopedIO = fileIOWithin(fileIO, root, (path, bytes) => {
     readPaths.add(path);
     const canonical = canonicalStoragePath(path);
-    if (bytes && observedVersions) {
+    if (bytes && observedVersions && !storageProvidesVersions) {
       observedVersions.set(canonical, {
         path: canonical,
         version: `content:${createHash('sha256')
@@ -117,53 +121,12 @@ function createSnapshotValidationIO(
       manifestListBytes.set(canonical, bytes);
     }
   }, withinRoot);
-  const versionedRead = async <Value>(
-    path: string,
-    requestSignal: AbortSignal | undefined,
-    read: () => Promise<Value>,
-  ): Promise<Value> => {
-    const getFileVersion = scopedIO.getFileVersion;
-    if (!getFileVersion || !observedVersions) {
-      return await read();
-    }
-    const canonical = canonicalStoragePath(resolveTableLocation(root, path));
-    let before: FileVersion | undefined;
-    try {
-      before = await getFileVersion.call(scopedIO, path, requestSignal);
-    } catch (error) {
-      if (requestSignal?.aborted) {
-        throw requestSignal.reason ?? error;
-      }
-    }
-    const value = await read();
-    let after: FileVersion | undefined;
-    try {
-      after = await getFileVersion.call(scopedIO, path, requestSignal);
-    } catch (error) {
-      if (requestSignal?.aborted) {
-        throw requestSignal.reason ?? error;
-      }
-    }
-    if (
-      before && after && before.version === after.version &&
-      before.lastModifiedMs === after.lastModifiedMs
-    ) {
-      observedVersions.set(canonical, {
-        path: canonical,
-        version: before.version,
-        lastModifiedMs: before.lastModifiedMs,
-      });
-    } else {
-      observedVersions.set(canonical, {
-        path: canonical,
-        version: 'unstable-during-validation',
-        lastModifiedMs: Number.NaN,
-      });
-    }
-    return value;
-  };
   const readRange = scopedIO.readRange;
-  const versionedIO = scopedIO.getFileVersion && observedVersions
+  const versionedRead = observedVersions
+    ? createVersionedRead(scopedIO, root, observedVersions, signal)
+    : undefined;
+  const versionedIO = versionedRead &&
+      (scopedIO.getFileVersion || scopedIO.listFiles)
     ? {
         ...scopedIO,
         read: (path: string, requestSignal?: AbortSignal) =>
@@ -195,6 +158,129 @@ function createSnapshotValidationIO(
       }
     : scopedIO;
   return withReadSignal(versionedIO, signal);
+}
+
+function createVersionedRead(
+  scopedIO: CatalogFileIO,
+  root: string,
+  observedVersions: Map<string, SnapshotValidationDependency>,
+  signal: AbortSignal | undefined,
+) {
+  const listedVersion = createListedVersionReader(scopedIO, root, signal);
+  return async <Value>(
+    path: string,
+    requestSignal: AbortSignal | undefined,
+    read: () => Promise<Value>,
+  ): Promise<Value> => {
+    const getFileVersion = scopedIO.getFileVersion;
+    const canonical = canonicalStoragePath(resolveTableLocation(root, path));
+    let before: FileVersion | SnapshotValidationDependency | undefined;
+    try {
+      before = getFileVersion
+        ? await getFileVersion.call(scopedIO, path, requestSignal)
+        : await listedVersion(path, requestSignal);
+    } catch (error) {
+      if (requestSignal?.aborted) {
+        throw requestSignal.reason ?? error;
+      }
+    }
+    const value = await read();
+    if (getFileVersion) {
+      let after: FileVersion | undefined;
+      try {
+        after = await getFileVersion.call(scopedIO, path, requestSignal);
+      } catch (error) {
+        if (requestSignal?.aborted) {
+          throw requestSignal.reason ?? error;
+        }
+      }
+      const beforeVersion = before?.version;
+      const beforeModified = before?.lastModifiedMs;
+      if (
+        beforeVersion !== undefined && beforeModified !== undefined && after &&
+        beforeVersion === after.version &&
+        beforeModified === after.lastModifiedMs
+      ) {
+        observedVersions.set(canonical, {
+          path: canonical,
+          version: beforeVersion,
+          lastModifiedMs: beforeModified,
+        });
+      } else {
+        observedVersions.set(canonical, {
+          path: canonical,
+          version: 'unstable-during-validation',
+          lastModifiedMs: Number.NaN,
+        });
+      }
+    } else {
+      observedVersions.set(canonical, {
+        path: canonical,
+        version: before?.version ?? 'unstable-during-validation',
+        lastModifiedMs: before?.lastModifiedMs ?? Number.NaN,
+      });
+    }
+    return value;
+  };
+}
+
+function createListedVersionReader(
+  scopedIO: CatalogFileIO,
+  root: string,
+  signal: AbortSignal | undefined,
+) {
+  const listFiles = scopedIO.listFiles;
+  const versionedDirectories = new Map<
+    string,
+    Promise<ReadonlyMap<string, SnapshotValidationDependency> | undefined>
+  >();
+  return async (
+    path: string,
+    requestSignal: AbortSignal | undefined,
+  ): Promise<SnapshotValidationDependency | undefined> => {
+    if (!listFiles) {
+      return;
+    }
+    const canonical = canonicalStoragePath(resolveTableLocation(root, path));
+    const directory = parentStoragePath(canonical);
+    if (!directory) {
+      return;
+    }
+    let versions = versionedDirectories.get(directory);
+    if (!versions) {
+      versions = (async () => {
+        const found = new Map<string, SnapshotValidationDependency>();
+        try {
+          for await (const file of listFiles.call(
+            scopedIO,
+            directory,
+            requestSignal ?? signal,
+          )) {
+            const filePath = canonicalStoragePath(file.path);
+            if (
+              typeof file.version !== 'string' || !file.version ||
+              !Number.isFinite(file.lastModifiedMs)
+            ) {
+              continue;
+            }
+            found.set(filePath, {
+              path: filePath,
+              version: file.version,
+              lastModifiedMs: file.lastModifiedMs,
+            });
+          }
+        } catch (error) {
+          if (requestSignal?.aborted || signal?.aborted) {
+            throw requestSignal?.reason ?? signal?.reason ?? error;
+          }
+          return;
+        }
+        return found;
+      })();
+      versionedDirectories.set(directory, versions);
+    }
+    return (await versions)?.get(canonical);
+  };
 }
 
 function getManifestListPaths(

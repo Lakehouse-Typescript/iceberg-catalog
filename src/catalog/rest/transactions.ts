@@ -25,6 +25,7 @@ import {
 } from './namespace-table.js';
 import {
   bodyIdentifier,
+  clientMetadataValidationFailure,
   empty,
   identifierKey,
   loadValidatedTable,
@@ -113,48 +114,18 @@ async function commitTransaction(
     );
   }
   const body = await readJson(request, maximumBytes, true, signal);
-  if (!isRecord(body) || !isUnknownArray(body['table-changes']) ||
-    body['table-changes'].length === 0) {
+  if (!isRecord(body)) {
     throw new HttpError(400, 'table-changes must be a non-empty array');
   }
   const maximumTables = options.limits?.rest?.maxTransactionTables ?? 100;
-  if (body['table-changes'].length > maximumTables) {
-    throw new HttpError(
-      413,
-      `Transactions may contain at most ${maximumTables} tables`,
-      'PayloadTooLargeException',
-    );
-  }
-  const tableChanges: ParsedTableChange[] = body['table-changes'].map(
-    (change) => {
-      if (!isRecord(change)) {
-        throw new HttpError(400, 'Each table change must be an object');
-      }
-      const identifier = bodyIdentifier(change.identifier, 'identifier');
-      assertSafeIdentifier(identifier);
-      return {
-        identifier,
-        body: change,
-        requirements: parseCommitRequirements(change.requirements),
-        updates: parseTableUpdates(change.updates),
-      };
-    },
-  );
-  const keys = tableChanges.map(({ identifier }) =>
-    JSON.stringify(identifierKey(identifier)));
-  if (new Set(keys).size !== keys.length) {
-    throw new HttpError(
-      400,
-      'A table cannot be declared twice in a transaction',
-    );
-  }
+  const tableChanges = parseTableChanges(body, maximumTables);
   for (const { identifier } of tableChanges) {
     await authorize('read', { kind: 'table', identifier });
     await authorize('write', { kind: 'table', identifier });
   }
   await runIdempotentMutation(context, async (mutationContext) => {
     const { signal, validateTable, response } = mutationContext;
-    const changes = await mapBounded(
+    const preparedChanges = await mapBounded(
       tableChanges,
       maximumConcurrentTransactionTableLoads,
       async (change) => {
@@ -166,11 +137,16 @@ async function commitTransaction(
         );
         assertExpectedMetadataLocation(change.body, table.metadataLocation);
         const base = parseMetadata(stringifyIcebergJson(table.metadata));
-        const metadata = applyTableCommit(
-          base,
-          change.requirements,
-          change.updates,
-        );
+        let metadata: ReturnType<typeof applyTableCommit>;
+        try {
+          metadata = applyTableCommit(
+            base,
+            change.requirements,
+            change.updates,
+          );
+        } catch (error) {
+          throw clientMetadataValidationFailure(error);
+        }
         if (metadata.location !== base.location) {
           throw new HttpError(
             406,
@@ -186,26 +162,86 @@ async function commitTransaction(
         if (properties !== undefined) {
           metadata.properties = properties;
         }
-        await validateTable(change.identifier, {
-          metadata,
-          metadataLocation: table.metadataLocation,
-        }, { signal });
+        try {
+          await validateTable(change.identifier, {
+            metadata,
+            metadataLocation: table.metadataLocation,
+          }, { signal });
+        } catch (error) {
+          throw clientMetadataValidationFailure(error);
+        }
         const result: MetastoreTableMetadataChange = {
           identifier: change.identifier,
           expectedMetadataLocation: table.metadataLocation,
           metadata,
         };
-        return result;
+        return change.updates.length ? result : undefined;
       },
     );
+    const changes = preparedChanges.filter(
+      (change): change is MetastoreTableMetadataChange =>
+        change !== undefined,
+    );
+    if (!changes.length) {
+      empty(response);
+      return;
+    }
     try {
       await commitTableMetadataTransaction.call(catalog, changes, { signal });
     } catch (error) {
-      if (getIcebergErrorCode(error) === 'COMMIT_STATE_UNKNOWN') {
-        throw commitStateUnknownError();
-      }
-      throw error;
+      throwTransactionCommitError(error);
     }
     empty(response);
   });
+}
+
+function parseTableChanges(
+  body: Record<string, unknown>,
+  maximumTables: number,
+): ParsedTableChange[] {
+  const rawChanges = body['table-changes'];
+  if (!isUnknownArray(rawChanges) || rawChanges.length === 0) {
+    throw new HttpError(400, 'table-changes must be a non-empty array');
+  }
+  if (rawChanges.length > maximumTables) {
+    throw new HttpError(
+      413,
+      `Transactions may contain at most ${maximumTables} tables`,
+      'PayloadTooLargeException',
+    );
+  }
+  const tableChanges: ParsedTableChange[] = rawChanges.map(
+    (change) => {
+      if (!isRecord(change)) {
+        throw new HttpError(400, 'Each table change must be an object');
+      }
+      const identifier = bodyIdentifier(change.identifier, 'identifier');
+      assertSafeIdentifier(identifier);
+      return {
+        identifier,
+        body: change,
+        requirements: parseCommitRequirements(
+          change.requirements,
+          change['expected-metadata-location'],
+        ),
+        updates: parseTableUpdates(change.updates),
+      };
+    },
+  );
+  const keys = tableChanges.map(({ identifier }) =>
+    JSON.stringify(identifierKey(identifier)));
+  if (new Set(keys).size !== keys.length) {
+    throw new HttpError(
+      400,
+      'A table cannot be declared twice in a transaction',
+    );
+  }
+  return tableChanges;
+}
+
+function throwTransactionCommitError(error: unknown): never {
+  if (getIcebergErrorCode(error) === 'COMMIT_STATE_UNKNOWN') {
+    throw commitStateUnknownError();
+  }
+  throw error;
 }

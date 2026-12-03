@@ -17,6 +17,7 @@ import {
   loadValidatedTable,
   matchesIfNoneMatch,
   noSuchResource,
+  storedMetadataFailure,
 } from './route-utils.js';
 import { commitTable } from './namespace-table-commit.js';
 import type {
@@ -129,11 +130,15 @@ async function getTable(
   await authorize('read', { kind: 'table', identifier: id });
   const table = await loadTableHandle(options.catalog, id, signal);
   const metadata = metadataForSnapshotMode(url, table.metadata);
-  await validateTable(
-    id,
-    metadata === table.metadata ? table : { ...table, metadata },
-    { signal },
-  );
+  try {
+    await validateTable(
+      id,
+      metadata === table.metadata ? table : { ...table, metadata },
+      { signal },
+    );
+  } catch (error) {
+    throw storedMetadataFailure(error);
+  }
   const builtResponse = await tableResponseWithStorageCredentials(
     context,
     id,
@@ -178,7 +183,7 @@ async function deleteTable(
     const purge = purgeValue === 'true';
     const retentionMs = options.softDelete === false
       ? undefined
-      : options.softDelete?.retentionMs ?? 7 * 24 * 60 * 60 * 1000;
+      : options.softDelete?.retentionMs;
     const softDelete = catalog.softDeleteTabular;
     if (
       !purge && retentionMs !== undefined &&
@@ -196,11 +201,11 @@ async function deleteTable(
         throw new HttpError(400, 'Invalid deletion expiry');
       }
       signal.throwIfAborted();
-      const deleted = await softDelete.call(
-        catalog,
+      const deleted = await softDeleteTableWithLocationLock(
+        mutationContext,
         id,
-        'table',
         expiresAt,
+        softDelete,
       );
       if (!deleted) {
         throw new HttpError(404, 'Table not found', 'NoSuchTableException');
@@ -221,6 +226,63 @@ async function deleteTable(
     empty(response);
   });
 }
+
+async function softDeleteTableWithLocationLock(
+  context: NamespaceRouteContext,
+  id: ReturnType<typeof identifier>,
+  expiresAt: number,
+  softDelete: NonNullable<
+    NamespaceRouteContext['options']['catalog']['softDeleteTabular']
+  >,
+): Promise<boolean> {
+  const { options, signal } = context;
+  const catalog = options.catalog;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const table = await loadTableHandle(catalog, id, signal);
+    const lockRequests = await tableLocationLockRequests(
+      catalog.warehouse,
+      table.metadata.location,
+    );
+    const outcome = await withCatalogLocationLockRequests<
+      SoftDeleteTableLocationOutcome
+    >(
+      catalog,
+      signal,
+      async () => {
+        const current = await loadTableHandle(catalog, id, signal);
+        if (current.metadata.location !== table.metadata.location) {
+          return { retry: true };
+        }
+        return {
+          retry: false,
+          deleted: (await softDelete.call(
+            catalog,
+            id,
+            'table',
+            expiresAt,
+            undefined,
+            current.metadata.location,
+          )) !== undefined,
+        };
+      },
+      options.catalogLocationLock,
+      options.catalogLocationLockSet,
+      lockRequests,
+    );
+    if (!outcome.retry) {
+      return outcome.deleted;
+    }
+  }
+  throw new HttpError(
+    409,
+    'Table storage location changed during deletion',
+    'ConflictException',
+  );
+}
+
+type SoftDeleteTableLocationOutcome =
+  | { retry: true }
+  | { retry: false; deleted: boolean };
 
 interface PurgeDetails {
   location: string;

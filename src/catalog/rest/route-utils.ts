@@ -5,6 +5,7 @@ import type { TableMetadataValidator } from '../../metadata/guard.js';
 import {
   getIcebergErrorCode,
   HttpError,
+  isFilesystemNotFound,
   type HttpResponseWriter,
   requiredString,
   sendJson,
@@ -162,8 +163,7 @@ export function noSuchResource(
 ): never {
   const code = getIcebergErrorCode(error);
   if (code === 'CATALOG_NOT_FOUND' || code === 'FILE_NOT_FOUND' ||
-    (error !== null && typeof error === 'object' && 'code' in error &&
-      error.code === 'ENOENT')) {
+    isFilesystemNotFound(error)) {
     throw new HttpError(404, `${label} not found`, type);
   }
   throw error;
@@ -176,7 +176,11 @@ export async function loadValidatedTable(
   validateTable: TableMetadataValidator,
 ): Promise<CatalogTableHandle> {
   const table = await loadTableHandle(catalog, id, signal);
-  await validateTable(id, table, { signal });
+  try {
+    await validateTable(id, table, { signal });
+  } catch (error) {
+    throw storedMetadataFailure(error);
+  }
   return table;
 }
 
@@ -188,8 +192,36 @@ export async function loadTableHandle(
   try {
     return await catalog.loadTable(id, { signal });
   } catch (error) {
+    const failure = storedMetadataFailure(error);
+    if (failure !== error) {
+      throw failure;
+    }
     noSuchResource(error, 'NoSuchTableException', 'Table');
   }
+}
+
+export function storedMetadataFailure(error: unknown): unknown {
+  if (getIcebergErrorCode(error) === 'INVALID_METADATA') {
+    return new HttpError(
+      500,
+      'Stored table metadata is invalid',
+      'InternalServerError',
+    );
+  }
+  return error;
+}
+
+export function clientMetadataValidationFailure(error: unknown): unknown {
+  const code = getIcebergErrorCode(error);
+  if (code !== 'CORRUPT_DATA' && code !== 'INVALID_METADATA') {
+    return error;
+  }
+  return new HttpError(
+    400,
+    error instanceof Error ? error.message : 'Client table metadata is corrupt',
+    'BadRequestException',
+    'INVALID_METADATA',
+  );
 }
 
 export function pathSegments(request: IncomingMessage, parsedUrl?: URL): {

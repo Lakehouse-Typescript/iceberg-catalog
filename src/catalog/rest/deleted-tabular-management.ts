@@ -3,6 +3,17 @@ import type {
   CatalogManagementAction,
 } from '../management-types.js';
 import type { NamespaceRouteContext } from './context.js';
+import { localFileIO } from 'iceberg-typescript/storage';
+import {
+  assertLocationWithin,
+  isLocationWithin,
+  loadNamespaceLocation,
+  tableLocationLockRequests,
+} from '../locations.js';
+import { withCatalogLocationLockRequests } from '../location-security.js';
+import {
+  deletedTabularStorageLocation,
+} from './deleted-table-location-security.js';
 import {
   HttpError,
   readJson,
@@ -15,6 +26,7 @@ import { createServerFetchRequest } from './server-rest-bridge.js';
 const defaultPageSize = 100;
 const maximumPageSize = 1000;
 const maximumPurgeBatchSize = 1000;
+const maximumRestoreLookupPages = 100_000;
 
 type DeletedTabularManagementContext = Pick<
   NamespaceRouteContext,
@@ -147,12 +159,131 @@ async function restoreDeletedTabular(
     );
   }
   context.signal.throwIfAborted();
-  if (!await restore.call(context.options.catalog, deletedId)) {
+  const deleted = await findDeletedTabular(context, deletedId);
+  if (!deleted) {
     throw new HttpError(404, 'Deleted object not found', 'NotFoundException');
   }
+  const location = await deletedTabularStorageLocation(
+    context.options.fileIO ?? localFileIO,
+    context.options.catalog.warehouse,
+    deleted,
+    context.signal,
+  );
+  const namespaceLocation = await loadNamespaceLocation(
+    context.options.catalog,
+    context.options.catalog.warehouse,
+    deleted.identifier.namespace,
+    context.signal,
+  );
+  const warehouse = context.options.catalog.warehouse;
+  const lockRequests = [
+    ...await tableLocationLockRequests(warehouse, namespaceLocation),
+    ...await tableLocationLockRequests(warehouse, location),
+  ];
+  await withCatalogLocationLockRequests(
+    context.options.catalog,
+    context.signal,
+    async () => {
+      const currentNamespaceLocation = await loadNamespaceLocation(
+        context.options.catalog,
+        warehouse,
+        deleted.identifier.namespace,
+        context.signal,
+      );
+      if (currentNamespaceLocation !== namespaceLocation) {
+        throw new HttpError(
+          409,
+          'Namespace location changed during deleted object restore',
+          'ConflictException',
+        );
+      }
+      await assertLocationWithin(warehouse, location, true);
+      if (!await isLocationWithin(namespaceLocation, location, true)) {
+        throw new HttpError(
+          409,
+          'Deleted table location is outside the current namespace location',
+          'ConflictException',
+        );
+      }
+      if (
+        typeof deleted.metadataLocation === 'string' &&
+        !await isLocationWithin(
+          namespaceLocation,
+          deleted.metadataLocation,
+          true,
+        )
+      ) {
+        throw new HttpError(
+          409,
+          'Deleted table metadata is outside the current namespace location',
+          'ConflictException',
+        );
+      }
+      if (!await restore.call(context.options.catalog, deletedId)) {
+        throw new HttpError(
+          404,
+          'Deleted object not found',
+          'NotFoundException',
+        );
+      }
+    },
+    context.options.catalogLocationLock,
+    context.options.catalogLocationLockSet,
+    lockRequests,
+  );
   context.signal.throwIfAborted();
   context.response.setHeader('cache-control', 'no-store');
   empty(context.response);
+}
+
+async function findDeletedTabular(
+  context: DeletedTabularManagementContext,
+  deletedId: string,
+): Promise<DeletedCatalogTabular | undefined> {
+  const listPage = context.options.catalog.listDeletedTabularsPage;
+  if (!listPage) {
+    throw new HttpError(
+      406,
+      'Safe deleted object restore requires deleted object lookup',
+      'UnsupportedOperationException',
+    );
+  }
+  let pageToken = '';
+  const seenTokens = new Set<string>();
+  for (
+    let pageCount = 0;
+    pageCount < maximumRestoreLookupPages;
+    pageCount += 1
+  ) {
+    context.signal.throwIfAborted();
+    const page = await listPage.call(context.options.catalog, {
+      catalogName: context.options.catalog.name,
+      pageToken,
+      pageSize: maximumPageSize,
+    });
+    const deleted = page.values.find((value) => value.id === deletedId);
+    if (deleted) {
+      return deleted;
+    }
+    const nextPageToken = page.nextPageToken;
+    if (nextPageToken === null) {
+      return undefined;
+    }
+    if (nextPageToken === pageToken || seenTokens.has(nextPageToken)) {
+      throw new HttpError(
+        503,
+        'Deleted object listing did not advance',
+        'ServiceUnavailableException',
+      );
+    }
+    seenTokens.add(nextPageToken);
+    pageToken = nextPageToken;
+  }
+  throw new HttpError(
+    503,
+    'Deleted object lookup limit exceeded',
+    'ServiceUnavailableException',
+  );
 }
 
 async function authorizeManagementAction(
@@ -164,7 +295,11 @@ async function authorizeManagementAction(
   const management = context.options.authorizationManagement;
   const authorize = management ? management.authorize : undefined;
   if (!authorize) {
-    return;
+    throw new HttpError(
+      403,
+      'This management action is not allowed',
+      'ForbiddenException',
+    );
   }
   const allowed = await authorize({
     request: createServerFetchRequest(context),

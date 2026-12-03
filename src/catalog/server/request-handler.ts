@@ -37,6 +37,8 @@ const healthProbeTimeoutMs = 5_000;
 
 interface RequestLogContext {
   url: URL | undefined;
+  clientDisconnected: boolean;
+  updateTimeoutMs: (timeoutMs: number) => void;
 }
 
 async function healthCheck(
@@ -138,11 +140,18 @@ function authorizer(
   identity: CatalogPrincipal,
   request: IncomingMessage,
   signal: AbortSignal,
+  warehouseId: string,
 ): ResourceAuthorizer {
   const authorize: ResourceAuthorizer = async (action, resource) => {
     const allowed = options.authorize
       ? await awaitWithSignal(
-        Promise.resolve(options.authorize(identity, action, request, resource)),
+        Promise.resolve(options.authorize(
+          identity,
+          action,
+          request,
+          resource,
+          warehouseId,
+        )),
         signal,
       )
       : true;
@@ -195,7 +204,6 @@ async function dispatchRequest(
   }
   logContext.url = url;
   assertNoEmptyPathSegments(url.pathname);
-  assertAllowedHost(request, options);
   if (url.pathname === '/health' && request.method === 'GET') {
     await healthCheck(
       context.healthCatalogs,
@@ -205,6 +213,7 @@ async function dispatchRequest(
     );
     return;
   }
+  assertAllowedHost(request, options);
   const identity = await principal(
     request,
     response,
@@ -212,25 +221,33 @@ async function dispatchRequest(
     controller.signal,
   );
   if (!identity) {
-    logError(
-      options,
-      requestId,
-      request,
-      logContext.url,
-      new HttpError(
-        401,
-        'Authentication is required',
-        'NotAuthorizedException',
-      ),
-    );
+    if (!logContext.clientDisconnected) {
+      logError(
+        options,
+        requestId,
+        request,
+        logContext.url,
+        new HttpError(
+          401,
+          'Authentication is required',
+          'NotAuthorizedException',
+        ),
+      );
+    }
     return;
   }
-  validateWarehouseConfigSelection(context.warehouseRoute, request, url);
+  const activeContext = context.resolveRuntime
+    ? await context.resolveRuntime(request, controller.signal)
+    : context;
+  logContext.updateTimeoutMs(activeContext.requestTimeoutMs);
+  const activeOptions = activeContext.options;
+  validateWarehouseConfigSelection(activeContext.warehouseRoute, request, url);
   const authorize = authorizer(
-    options,
+    activeOptions,
     identity,
     request,
     controller.signal,
+    activeContext.warehouseRoute?.id ?? activeOptions.catalog.name,
   );
   await runWithCatalogChangeEventContext({
     principal: { id: identity.subject },
@@ -240,11 +257,11 @@ async function dispatchRequest(
       path: url.pathname,
     },
   }, async () => {
-    if (sqlPath(url, options.prefix) && request.method === 'POST') {
+    if (sqlPath(url, activeOptions.prefix) && request.method === 'POST') {
       await handleSqlRoute(
         request,
         response,
-        context,
+        activeContext,
         controller.signal,
         requestId,
         authorize,
@@ -253,23 +270,27 @@ async function dispatchRequest(
       return;
     }
     const handled = await handleRestRequest(request, response, {
-      options,
+      options: activeOptions,
       url,
-      pageSnapshots: context.pageSnapshots,
+      pageSnapshots: activeContext.pageSnapshots,
       signal: controller.signal,
       principal: identity,
       authorize,
-      validateTable: context.validateTable,
-      idempotency: context.idempotency,
-      serverRestHandler: context.serverRestHandler,
+      validateTable: activeContext.validateTable,
+      idempotency: activeContext.idempotency,
+      serverRestHandler: activeContext.serverRestHandler,
       idempotencyRequest: await prepareIdempotencyRequest(
         request,
-        context.idempotency,
-        options.limits?.http?.maxRequestBodyBytes ?? 4 * 1024 * 1024,
+        activeContext.idempotency,
+        activeOptions.limits?.http?.maxRequestBodyBytes ?? 4 * 1024 * 1024,
         controller.signal,
         identity.subject,
       ),
-      onError: (error) => logError(options, requestId, request, url, error),
+      onError: (error) => {
+        if (!logContext.clientDisconnected) {
+          logError(activeOptions, requestId, request, url, error);
+        }
+      },
     });
     if (!handled) {
       throw new HttpError(404, 'Route not found', 'NotFoundException');
@@ -285,8 +306,10 @@ async function handleCatalogRequest(
   const { options, state, requestTimeoutMs } = context;
   const shuttingDown = state.closingOrClosed;
   const controller = new AbortController();
+  const startedAt = performance.now();
   let responseTimeout: NodeJS.Timeout | undefined;
-  const requestTimeout = setTimeout(() => {
+  let requestTimeout: NodeJS.Timeout | undefined;
+  const abortForTimeout = () => {
     const error = new HttpError(
       504,
       'Request exceeded its time limit',
@@ -299,12 +322,22 @@ async function handleCatalogRequest(
       }
     }, 1_000);
     responseTimeout.unref();
-  }, requestTimeoutMs);
-  requestTimeout.unref();
+  };
+  const updateTimeoutMs = (timeoutMs: number) => {
+    if (requestTimeout) {
+      clearTimeout(requestTimeout);
+    }
+    const remainingMs = Math.max(
+      1,
+      timeoutMs - (performance.now() - startedAt),
+    );
+    requestTimeout = setTimeout(abortForTimeout, remainingMs);
+    requestTimeout.unref();
+  };
+  updateTimeoutMs(requestTimeoutMs);
   state.activeRequests.add(controller);
   state.requestCount += 1;
   const requestId = randomUUID();
-  const startedAt = performance.now();
   const recordRequestMetrics = startCatalogRequestMetrics(request);
   response.setHeader('x-request-id', requestId);
   response.once('finish', () => {
@@ -328,11 +361,13 @@ async function handleCatalogRequest(
   });
   const onRequestClose = () => {
     if (!request.complete) {
-      controller.abort();
+      logContext.clientDisconnected = true;
+      controller.abort(new HttpError(400, 'Request body was interrupted'));
     }
   };
   const onResponseClose = () => {
     if (!response.writableFinished) {
+      logContext.clientDisconnected = true;
       state.failedRequestCount += 1;
       controller.abort();
       recordRequestMetrics(
@@ -344,7 +379,11 @@ async function handleCatalogRequest(
   };
   request.once('close', onRequestClose);
   response.once('close', onResponseClose);
-  const logContext: RequestLogContext = { url: undefined };
+  const logContext: RequestLogContext = {
+    url: undefined,
+    clientDisconnected: false,
+    updateTimeoutMs,
+  };
   try {
     await dispatchRequest(
       request,
@@ -356,15 +395,19 @@ async function handleCatalogRequest(
       logContext,
     );
   } catch (error) {
-    logError(options, requestId, request, logContext.url, error);
-    if (!response.headersSent) {
-      sendIcebergError(response, error);
-    } else {
-      response.destroy(error instanceof Error ? error : undefined);
+    if (!logContext.clientDisconnected) {
+      logError(options, requestId, request, logContext.url, error);
+      if (!response.headersSent) {
+        sendIcebergError(response, error);
+      } else {
+        response.destroy(error instanceof Error ? error : undefined);
+      }
     }
   } finally {
     await waitForResponseCompletion(response);
-    clearTimeout(requestTimeout);
+    if (requestTimeout) {
+      clearTimeout(requestTimeout);
+    }
     if (responseTimeout) {
       clearTimeout(responseTimeout);
     }

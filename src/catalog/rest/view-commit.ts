@@ -13,7 +13,6 @@ import type {
   ViewRequirement,
   ViewUpdate,
 } from 'iceberg-typescript/rest';
-import { sameViewVersion } from './view-version.js';
 import { stringMap } from '../../shared/http-utils.js';
 import { isUnknownArray } from '../../shared/value-utils.js';
 import {
@@ -24,8 +23,10 @@ import {
   stringArray,
   text,
 } from './view-commit-values.js';
+import { sameViewVersion } from './view-version.js';
 
 interface ViewCommitState {
+  addedVersionIds: Set<number>;
   lastAddedSchema?: number;
   lastAddedVersion?: number;
 }
@@ -352,7 +353,26 @@ function addVersion(
   state: ViewCommitState,
 ): boolean {
   const version = structuredClone(update['view-version']);
-  const versionId = integer(version['version-id'], 'view version ID');
+  let versionId = integer(version['version-id'], 'view version ID');
+  for (const existingVersion of metadata.versions) {
+    if (sameViewVersion(existingVersion, version)) {
+      versionId = existingVersion['version-id'];
+      break;
+    }
+    if (existingVersion['version-id'] >= versionId) {
+      versionId = existingVersion['version-id'] + 1;
+    }
+  }
+  versionId = integer(versionId, 'view version ID');
+  version['version-id'] = versionId;
+  if (metadata.versions.some((item) => item['version-id'] === versionId)) {
+    if (state.addedVersionIds.has(versionId)) {
+      state.lastAddedVersion = versionId;
+    } else {
+      delete state.lastAddedVersion;
+    }
+    return false;
+  }
   const schemaId = version['schema-id'] === -1
     ? state.lastAddedSchema
     : integer(version['schema-id'], 'view schema ID');
@@ -363,19 +383,8 @@ function addVersion(
   if (!metadata.schemas.some((item) => item['schema-id'] === schemaId)) {
     conflict(`View schema ID does not exist: ${schemaId}`);
   }
-  const existingId = metadata.versions.find(
-    (item) => item['version-id'] === versionId,
-  );
-  if (existingId && !sameViewVersion(existingId, version)) {
-    conflict(`View version ID already exists: ${versionId}`);
-  }
-  const equivalent = existingId ?? metadata.versions.find((item) =>
-    item['schema-id'] === schemaId && sameViewVersion(item, version));
-  if (equivalent) {
-    state.lastAddedVersion = equivalent['version-id'];
-    return false;
-  }
   metadata.versions.push(version);
+  state.addedVersionIds.add(versionId);
   state.lastAddedVersion = versionId;
   return true;
 }
@@ -461,7 +470,7 @@ export function applyViewCommit(
 ): ViewMetadata {
   checkRequirements(base, requirements);
   const metadata = structuredClone(base);
-  const state: ViewCommitState = {};
+  const state: ViewCommitState = { addedVersionIds: new Set() };
   let changed = false;
   for (const update of updates) {
     changed = applyUpdate(metadata, update, state) || changed;

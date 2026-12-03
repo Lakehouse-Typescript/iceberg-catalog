@@ -2,6 +2,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { IcebergError } from 'iceberg-typescript';
 import {
+  escapeLiteralFileDelimiters,
   isStorageLocationWithin,
   localPath,
   normalizeStorageLocation,
@@ -117,7 +118,10 @@ export function tableLocationFor(
 
 export function resolveTableLocation(root: string, path: string): string {
   if (uriScheme.test(path)) {
-    return path;
+    if (!/^file:/iu.test(path) || /^file:\/(?!\/)/iu.test(path)) {
+      return path;
+    }
+    return escapeLiteralFileDelimiters(path);
   }
   const remote = remoteLocation(root);
   if (remote) {

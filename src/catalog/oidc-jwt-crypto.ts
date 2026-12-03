@@ -248,7 +248,14 @@ function createRemoteJwksResolver(uri: URL, timeoutMs: number) {
       throw new OidcJwksUnavailable();
     }
     if (pendingFetch) {
-      return pendingFetch;
+      try {
+        return await pendingFetch;
+      } catch (error) {
+        if (cachedKeys && Date.now() - cachedAt < jwksStaleMaxAgeMs) {
+          return cachedKeys;
+        }
+        throw error;
+      }
     }
     const currentFetch = fetchRemoteJwks(uri, timeoutMs);
     pendingFetch = currentFetch;

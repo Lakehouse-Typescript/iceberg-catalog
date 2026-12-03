@@ -31,6 +31,10 @@ type PartitionFieldDraft = {
   'field-id'?: number | null;
 } & PartitionFieldSource;
 
+export type CreateTableFieldIdMap = ReadonlyMap<number, readonly number[]>;
+
+const MAX_ICEBERG_FIELD_ID = 2_147_483_447;
+
 function validateSchema(
   schemaCandidate: unknown,
 ): asserts schemaCandidate is Schema {
@@ -219,6 +223,179 @@ export function isEncryptedKey(candidate: unknown): candidate is EncryptedKey {
 export function parseCreateSchema(schemaInput: unknown): Schema {
   validateSchema(schemaInput);
   return schemaInput;
+}
+
+export function parseCreateTableSchema(schemaInput: unknown): {
+  schema: Schema;
+  fieldIds: CreateTableFieldIdMap;
+} {
+  if (!isRecord(schemaInput) || schemaInput.type !== 'struct' ||
+    !isUnknownArray(schemaInput.fields)) {
+    return {
+      schema: parseCreateSchema(schemaInput),
+      fieldIds: new Map<number, readonly number[]>(),
+    };
+  }
+
+  const fieldIds = new Map<number, number[]>();
+  let lastAssignedId = 0;
+  const assignId = (candidate: unknown): number => {
+    if (!safeInteger(candidate) || candidate < 0 ||
+      candidate > MAX_ICEBERG_FIELD_ID) {
+      throw new HttpError(400, 'Field IDs must be non-negative integers');
+    }
+    lastAssignedId += 1;
+    if (lastAssignedId > MAX_ICEBERG_FIELD_ID) {
+      throw new HttpError(400, 'Table schema has too many fields');
+    }
+    const ids = fieldIds.get(candidate) ?? [];
+    ids.push(lastAssignedId);
+    fieldIds.set(candidate, ids);
+    return lastAssignedId;
+  };
+
+  const assignField = (candidate: unknown): unknown => {
+    if (!isRecord(candidate)) {
+      return candidate;
+    }
+    return {
+      ...candidate,
+      id: assignId(candidate.id),
+      type: assignType(candidate.type),
+    };
+  };
+
+  const assignType = (candidate: unknown): unknown => {
+    if (!isRecord(candidate)) {
+      return candidate;
+    }
+    switch (candidate.type) {
+      case 'struct':
+        return {
+          ...candidate,
+          ...(isUnknownArray(candidate.fields) && {
+            fields: candidate.fields.map(assignField),
+          }),
+        };
+      case 'list':
+        return {
+          ...candidate,
+          'element-id': assignId(candidate['element-id']),
+          element: assignType(candidate.element),
+        };
+      case 'map':
+        return {
+          ...candidate,
+          'key-id': assignId(candidate['key-id']),
+          key: assignType(candidate.key),
+          'value-id': assignId(candidate['value-id']),
+          value: assignType(candidate.value),
+        };
+      default:
+        return candidate;
+    }
+  };
+
+  const remapFieldId = (candidate: unknown, label: string): number => {
+    if (!safeInteger(candidate) || candidate < 0 ||
+      candidate > MAX_ICEBERG_FIELD_ID) {
+      throw new HttpError(400, `${label} must reference a schema field ID`);
+    }
+    const matches = fieldIds.get(candidate);
+    if (matches?.length !== 1) {
+      throw new HttpError(
+        400,
+        `${label} references an unknown or ambiguous field ID ${candidate}`,
+      );
+    }
+    const freshId = matches[0];
+    if (freshId === undefined) {
+      throw new HttpError(400, `${label} does not reference a schema field`);
+    }
+    return freshId;
+  };
+
+  const candidate: Record<string, unknown> = {
+    ...schemaInput,
+    'schema-id': 0,
+    fields: schemaInput.fields.map(assignField),
+  };
+  if (isUnknownArray(schemaInput['identifier-field-ids'])) {
+    candidate['identifier-field-ids'] =
+      schemaInput['identifier-field-ids'].map((id) =>
+        remapFieldId(id, 'Identifier field ID'));
+  }
+  const schema = parseCreateSchema(candidate);
+  return { schema, fieldIds };
+}
+
+export function reassignCreatePartitionSpec(
+  spec: PartitionSpec | undefined,
+  fieldIds: CreateTableFieldIdMap,
+): PartitionSpec | undefined {
+  if (!spec) {
+    return;
+  }
+  const sourceId = (id: number): number => remapCreateFieldId(
+    id,
+    fieldIds,
+    'Partition source ID',
+  );
+  return {
+    'spec-id': 0,
+    fields: spec.fields.map((field, index) => ({
+      'field-id': 1000 + index,
+      name: field.name,
+      transform: field.transform,
+      ...('source-id' in field
+        ? { 'source-id': sourceId(field['source-id']) }
+        : { 'source-ids': field['source-ids'].map(sourceId) }),
+    })),
+  };
+}
+
+export function reassignCreateSortOrder(
+  order: SortOrder | undefined,
+  fieldIds: CreateTableFieldIdMap,
+): SortOrder | undefined {
+  if (!order) {
+    return;
+  }
+  const sourceId = (id: number): number => remapCreateFieldId(
+    id,
+    fieldIds,
+    'Sort source ID',
+  );
+  return {
+    'order-id': order.fields.length === 0 ? 0 : 1,
+    fields: order.fields.map((field) => ({
+      transform: field.transform,
+      direction: field.direction,
+      'null-order': field['null-order'],
+      ...('source-id' in field
+        ? { 'source-id': sourceId(field['source-id']) }
+        : { 'source-ids': field['source-ids'].map(sourceId) }),
+    })),
+  };
+}
+
+function remapCreateFieldId(
+  candidate: number,
+  fieldIds: CreateTableFieldIdMap,
+  label: string,
+): number {
+  const matches = fieldIds.get(candidate);
+  if (matches?.length !== 1) {
+    throw new HttpError(
+      400,
+      `${label} references an unknown or ambiguous field ID ${candidate}`,
+    );
+  }
+  const freshId = matches[0];
+  if (freshId === undefined) {
+    throw new HttpError(400, `${label} does not reference a schema field`);
+  }
+  return freshId;
 }
 
 export function parseCreatePartitionSpec(

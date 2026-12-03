@@ -114,6 +114,36 @@ test('round-trips tagged SQL values, maps, and nested containers', () => {
   });
 });
 
+test('round-trips timezone-aware SQL timestamps as UTC wall-clock values', () => {
+  const value = {
+    kind: 'timestamp',
+    epochNanoseconds: 1_700_000_000_123_456_789n,
+    withTimeZone: true,
+  };
+  const encoded = encodeSqlValue({ ...value, formatZone: true });
+  assert.equal(encoded.withTimeZone, true);
+  assert.doesNotMatch(encoded.value, /Z$/u);
+
+  const [decoded] = decodeSqlParameters([encoded]);
+  assert.equal(decoded.kind, 'timestamp');
+  assert.equal(decoded.withTimeZone, true);
+  assert.equal(decoded.epochNanoseconds, value.epochNanoseconds);
+});
+
+test('decodes offset timestamps with the formatting marker', () => {
+  for (const value of [
+    '1970-01-01T02:00:00+02:00',
+    '1970-01-01T00:00:00+00:00',
+  ]) {
+    const [decoded] = decodeSqlParameters([{
+      $type: 'timestamp', value, withTimeZone: true, formatZone: true,
+    }]);
+    assert.equal(decoded.kind, 'timestamp');
+    assert.equal(decoded.withTimeZone, true);
+    assert.equal(decoded.epochNanoseconds, 0n);
+  }
+});
+
 test('encodes structured SQL values and preserves unmatched record shapes', () => {
   const decimalValue = encodeSqlValue({
     kind: 'decimal',
@@ -198,6 +228,12 @@ test('rejects malformed tagged and record SQL parameters', () => {
       value: '1970-01-01T00:00:00.000Z',
       withTimeZone: 1,
     },
+    {
+      $type: 'timestamp',
+      value: '1970-01-01T00:00:00Z',
+      withTimeZone: true,
+      extra: true,
+    },
   ]) {
     assert.throws(() => decodeSqlValue(value), { status: 400 });
   }
@@ -224,8 +260,16 @@ test('rejects malformed tagged and record SQL parameters', () => {
   for (const parameter of [
     { kind: 'variant', metadata: [1], value: [2] },
     { kind: 'variant', metadata: 'AA==', value: 'AQ==' },
-    { kind: 'interval', months: 1, days: 2, microseconds: '3' },
-    { kind: 'file', path: 'file:///tmp/data.parquet' },
+    { kind: 'interval', type: 'interval day', value: 3n },
+    {
+      kind: 'file',
+      uri: 'file:///tmp/data.parquet',
+      offset: null,
+      size: null,
+      content_type: null,
+      checksum: null,
+      inline: null,
+    },
   ]) {
     assert.throws(
       () => decodeSqlParameters([parameter]),
@@ -361,9 +405,22 @@ test('covers legacy SQL record variants and struct fallbacks', () => {
   assert.deepEqual(recordValue({
     kind: 'variant', metadata: bytes, value: bytes,
   }), { kind: 'variant', metadata: bytes, value: bytes });
-  assert.throws(() => recordValue({ kind: 'variant' }), { status: 400 });
+  assert.throws(() => recordValue({
+    kind: 'variant', metadata: 'AA==', value: 'AQ==',
+  }), { status: 400 });
   for (const kind of ['interval', 'file']) {
-    assert.throws(() => recordValue({ kind }), { status: 400 });
+    const record = kind === 'interval'
+      ? { kind, type: 'interval day', value: 3n }
+      : {
+        kind,
+        uri: 'file:///tmp/data.parquet',
+        offset: null,
+        size: null,
+        content_type: null,
+        checksum: null,
+        inline: null,
+      };
+    assert.throws(() => recordValue(record), { status: 400 });
   }
 
   assert.deepEqual(recordValue({
@@ -559,7 +616,7 @@ test('maps HTTP and Iceberg errors into SQL error codes', () => {
     ['CATALOG_NOT_FOUND', 'CATALOG_NOT_FOUND'],
     ['INTERNAL_ERROR', 'INTERNAL_ERROR'],
     ['INVALID_ARGUMENT', 'INVALID_ARGUMENT'],
-    ['INVALID_METADATA', 'INVALID_RESPONSE'],
+    ['INVALID_METADATA', 'INVALID_ARGUMENT'],
     ['INVALID_RESPONSE', 'INVALID_RESPONSE'],
     ['INVALID_OPERATION', 'INVALID_OPERATION'],
     ['UNSUPPORTED_FEATURE', 'UNSUPPORTED_FEATURE'],

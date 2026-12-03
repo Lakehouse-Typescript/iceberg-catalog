@@ -1,4 +1,6 @@
 import type { IcebergLocalCatalog } from 'iceberg-sql';
+import type { CatalogSqlCatalog } from './catalog-types.js';
+import { IcebergError } from 'iceberg-typescript';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import { canAuthorize, filterAuthorized } from '../access-control.js';
 import type {
@@ -11,10 +13,8 @@ import {
   assertWritePathsWithin,
   type TableMetadataValidator,
 } from '../../metadata/guard.js';
-import {
-  failInvalidPublication,
-  withUniqueTableLocation,
-} from '../security.js';
+import { failInvalidPublication, withUniqueTableLocation } from
+  '../security.js';
 import {
   assertTableLocationWithinNamespace,
   assertSafeIdentifier,
@@ -31,16 +31,23 @@ import {
   authorizeSqlTableRead,
   guardWritableSqlTable,
   isSqlCatalogTable,
-  isTableMetadata,
+  isSqlMetadataTableCandidate,
   tableResource,
   validatePublishedTable,
 } from './table-access.js';
 import type { MetadataSqlCatalogTable } from './table-access.js';
 import { createAuthorizedNamespace } from './authorized-namespace.js';
+import { createAuthorizedSqlView, loadAuthorizedSqlView } from
+  './authorized-views.js';
+import { createAuthorizedTransaction } from
+  './authorized-transactions.js';
+import { ensureSelectedLocation } from './authorized-locations.js';
+import {
+  backendValidatesTableMetadata,
+  inheritBackendTableMetadataValidation,
+} from '../backend-validation.js';
 
 type CreateTableArguments = Parameters<IcebergLocalCatalog['createTable']>;
-type TransactionCreator = NonNullable<IcebergLocalCatalog['createTransaction']>;
-type TransactionArguments = Parameters<TransactionCreator>;
 
 async function iterableToArray<T>(
   values:
@@ -117,20 +124,66 @@ async function visibleTables(
 async function loadAuthorizedSqlTable(
   catalog: IcebergLocalCatalog,
   identifier: TableIdentifier,
+  defaultNamespace: readonly string[],
   options: Parameters<IcebergLocalCatalog['loadTable']>[1],
   authorize: ResourceAuthorizer,
   validateTable: TableMetadataValidator,
   defaultSignal: AbortSignal,
 ): Promise<MetadataSqlCatalogTable> {
   assertSafeIdentifier(identifier);
-  await authorize(
-    'read',
-    identifier.namespace.length
-      ? { kind: 'namespace', namespace: identifier.namespace }
-      : { kind: 'catalog' },
-  );
-  await authorizeSqlTableRead(identifier, authorize);
-  const table = await catalog.loadTable(identifier, options);
+  if (!isSqlMetadataTableCandidate(identifier, defaultNamespace)) {
+    await authorize(
+      'read',
+      identifier.namespace.length
+        ? { kind: 'namespace', namespace: identifier.namespace }
+        : { kind: 'catalog' },
+    );
+  }
+  if (
+    !isSqlMetadataTableCandidate(identifier, defaultNamespace) &&
+    catalog.loadView
+  ) {
+    let viewExists = false;
+    try {
+      await catalog.loadView(identifier, options);
+      viewExists = true;
+    } catch (error) {
+      const code = getIcebergErrorCode(error);
+      if (
+        code !== 'CATALOG_NOT_FOUND' && code !== 'FILE_NOT_FOUND' &&
+        !(error instanceof HttpError && error.status === 404)
+      ) {
+        throw error;
+      }
+    }
+    if (viewExists) {
+      await authorize('read', { kind: 'view', identifier });
+      throw new IcebergError(
+        'CATALOG_NOT_FOUND',
+        'SQL views resolve through the view catalog',
+      );
+    }
+  }
+  await authorizeSqlTableRead(identifier, authorize, defaultNamespace);
+  if (isSqlMetadataTableCandidate(identifier, defaultNamespace)) {
+    throw new IcebergError(
+      'CATALOG_NOT_FOUND',
+      'SQL metadata tables resolve through their parent table',
+    );
+  }
+  let table: Awaited<ReturnType<IcebergLocalCatalog['loadTable']>>;
+  try {
+    table = await catalog.loadTable(identifier, options);
+  } catch (error) {
+    if (getIcebergErrorCode(error) === 'INVALID_METADATA') {
+      throw new HttpError(
+        500,
+        'Stored table metadata is invalid',
+        'InternalServerError',
+      );
+    }
+    throw error;
+  }
   if (!isSqlCatalogTable(table)) {
     throw new HttpError(
       503,
@@ -138,10 +191,21 @@ async function loadAuthorizedSqlTable(
       'ServiceUnavailableException',
     );
   }
-  await validateTable(identifier, {
-    metadata: table.metadata,
-    metadataLocation: table.metadataLocation,
-  }, options);
+  try {
+    await validateTable(identifier, {
+      metadata: table.metadata,
+      metadataLocation: table.metadataLocation,
+    }, options);
+  } catch (error) {
+    if (getIcebergErrorCode(error) === 'INVALID_METADATA') {
+      throw new HttpError(
+        500,
+        'Stored table metadata is invalid',
+        'InternalServerError',
+      );
+    }
+    throw error;
+  }
   return guardWritableSqlTable(
     table,
     identifier,
@@ -150,24 +214,6 @@ async function loadAuthorizedSqlTable(
     options?.signal ?? defaultSignal,
     (signal) => catalog.loadTable(identifier, { signal }),
   );
-}
-
-async function ensureSelectedLocation(
-  backend: IcebergCatalogBackend,
-  namespaceLocation: string,
-  selectedLocation: string,
-  expectedLocation: string,
-  properties: Record<string, string> | undefined,
-): Promise<void> {
-  if (selectedLocation === expectedLocation) {
-    return;
-  }
-  await assertTableLocationWithinNamespace(
-    backend.warehouse,
-    namespaceLocation,
-    selectedLocation,
-  );
-  await assertWritePathsWithin(selectedLocation, properties);
 }
 
 async function createAuthorizedTable(
@@ -240,6 +286,7 @@ async function createAuthorizedTable(
           published,
           definition?.signal,
           validateTable,
+          backendValidatesTableMetadata(catalog),
         );
       } catch (error) {
         return await failInvalidPublication(
@@ -255,186 +302,22 @@ async function createAuthorizedTable(
     definition?.location === undefined,
     location,
     catalogLocationLockSet,
-  );
-}
-
-async function validateExistingTransactionTable(
-  catalog: IcebergLocalCatalog,
-  identifier: TableIdentifier,
-  signal: AbortSignal,
-  validateTable: TableMetadataValidator,
-): Promise<void> {
-  try {
-    const existingTable = await catalog.loadTable(identifier, { signal });
-    if (!isTableMetadata(existingTable.metadata) ||
-      typeof existingTable.metadataLocation !== 'string') {
-      throw new HttpError(
-        503,
-        'The SQL catalog must expose complete table metadata',
-        'ServiceUnavailableException',
-      );
-    }
-    await validateTable(identifier, {
-      metadata: existingTable.metadata,
-      metadataLocation: existingTable.metadataLocation,
-    }, { signal });
-  } catch (error) {
-    if (getIcebergErrorCode(error) !== 'CATALOG_NOT_FOUND') {
-      throw error;
-    }
-  }
-}
-
-async function publishTransactionTable(
-  catalog: IcebergLocalCatalog,
-  createTransaction: TransactionCreator,
-  backend: IcebergCatalogBackend,
-  authorize: ResourceAuthorizer,
-  validateTable: TableMetadataValidator,
-  catalogLocationLock: CatalogLocationLock | undefined,
-  catalogLocationLockSet: CatalogLocationLockSet | undefined,
-  identifier: TransactionArguments[0],
-  schema: TransactionArguments[1],
-  work: TransactionArguments[2],
-  definition: TransactionArguments[3],
-  options: TransactionArguments[4],
-  signal: AbortSignal,
-  location: string,
-) {
-  return withUniqueTableLocation(
-    backend,
-    identifier,
-    location,
-    signal,
-    async (selectedLocation) => {
-      const currentNamespaceLocation = await loadNamespaceLocation(
-        backend,
-        backend.warehouse,
-        identifier.namespace,
-        signal,
-      );
-      await assertTableLocationWithinNamespace(
-        backend.warehouse,
-        currentNamespaceLocation,
-        selectedLocation,
-      );
-      await ensureSelectedLocation(
-        backend,
-        currentNamespaceLocation,
-        selectedLocation,
-        location,
-        definition?.properties,
-      );
-      const published = await createTransaction.call(
-        catalog,
-        identifier,
-        schema,
-        async (transaction) => {
-          await authorize('write', tableResource(identifier));
-          await work(transaction);
-        },
-        { ...definition, location: selectedLocation },
-        options,
-      );
-      try {
-        await validatePublishedTable(
-          identifier,
-          published,
-          signal,
-          validateTable,
-        );
-      } catch (error) {
-        return await failInvalidPublication(
-          backend,
-          identifier,
-          published.metadataLocation,
-          error,
-        );
-      }
-      return published;
-    },
-    catalogLocationLock,
-    definition?.location === undefined,
-    location,
-    catalogLocationLockSet,
-  );
-}
-
-async function createAuthorizedTransaction(
-  catalog: IcebergLocalCatalog,
-  createTransaction: TransactionCreator,
-  backend: IcebergCatalogBackend,
-  authorize: ResourceAuthorizer,
-  validateTable: TableMetadataValidator,
-  catalogLocationLock: CatalogLocationLock | undefined,
-  catalogLocationLockSet: CatalogLocationLockSet | undefined,
-  defaultSignal: AbortSignal,
-  identifier: TransactionArguments[0],
-  schema: TransactionArguments[1],
-  work: TransactionArguments[2],
-  definition: TransactionArguments[3],
-  options: TransactionArguments[4],
-) {
-  assertSafeIdentifier(identifier);
-  await authorize('write', {
-    kind: 'namespace',
-    namespace: identifier.namespace,
-  });
-  await authorize('write', tableResource(identifier));
-  const signal = options?.signal ?? defaultSignal;
-  const namespaceLocation = await loadNamespaceLocation(
-    backend,
-    backend.warehouse,
-    identifier.namespace,
-    signal,
-  );
-  const location = resolveTableLocation(
-    backend.warehouse,
-    definition?.location ??
-      tableLocationFor(namespaceLocation, identifier.name),
-  );
-  await assertTableLocationWithinNamespace(
-    backend.warehouse,
-    namespaceLocation,
-    location,
-  );
-  await assertWritePathsWithin(location, definition?.properties);
-  await validateExistingTransactionTable(
-    catalog,
-    identifier,
-    signal,
-    validateTable,
-  );
-  return publishTransactionTable(
-    catalog,
-    createTransaction,
-    backend,
-    authorize,
-    validateTable,
-    catalogLocationLock,
-    catalogLocationLockSet,
-    identifier,
-    schema,
-    work,
-    definition,
-    options,
-    signal,
-    location,
   );
 }
 
 export function authorizedSqlCatalog(
-  catalog: IcebergLocalCatalog,
+  catalog: CatalogSqlCatalog,
   backend: IcebergCatalogBackend,
   authorize: ResourceAuthorizer,
   validateTable: TableMetadataValidator,
   catalogLocationLock: CatalogLocationLock | undefined,
   catalogLocationLockSet: CatalogLocationLockSet | undefined,
-): IcebergLocalCatalog {
+  defaultNamespace: readonly string[] = [],
+): CatalogSqlCatalog {
   const defaultSignal = new AbortController().signal;
   const createTransaction = catalog.createTransaction;
   const createNamespace = catalog.createNamespace;
-  return {
+  const authorized: CatalogSqlCatalog = {
     async listNamespaces(parent, options) {
       return visibleNamespaces(catalog, authorize, parent, options);
     },
@@ -445,12 +328,21 @@ export function authorizedSqlCatalog(
       return loadAuthorizedSqlTable(
         catalog,
         identifier,
+        defaultNamespace,
         options,
         authorize,
         validateTable,
         defaultSignal,
       );
     },
+    ...authorizedSqlViewMethods(
+      catalog,
+      backend,
+      authorize,
+      catalogLocationLock,
+      defaultNamespace,
+      defaultSignal,
+    ),
     async createNamespace(namespace, properties, options) {
       assertSafeNamespace(namespace);
       await authorize('write', { kind: 'namespace', namespace });
@@ -502,6 +394,53 @@ export function authorizedSqlCatalog(
           work,
           definition,
           options,
+        );
+      },
+    }),
+  };
+  return inheritBackendTableMetadataValidation(catalog, authorized);
+}
+
+function authorizedSqlViewMethods(
+  catalog: CatalogSqlCatalog,
+  backend: IcebergCatalogBackend,
+  authorize: ResourceAuthorizer,
+  catalogLocationLock: CatalogLocationLock | undefined,
+  defaultNamespace: readonly string[],
+  defaultSignal: AbortSignal,
+): Pick<CatalogSqlCatalog, 'loadView' | 'createView'> {
+  const loadView = catalog.loadView;
+  const createView = catalog.createView;
+  return {
+    ...(loadView && {
+      async loadView(identifier, options) {
+        if (isSqlMetadataTableCandidate(identifier, defaultNamespace)) {
+          throw new IcebergError(
+            'CATALOG_NOT_FOUND',
+            'SQL metadata tables resolve through their parent table',
+          );
+        }
+        return loadAuthorizedSqlView(
+          catalog,
+          backend,
+          identifier,
+          options,
+          authorize,
+          defaultSignal,
+        );
+      },
+    }),
+    ...(createView && {
+      createView(identifier, definition, options) {
+        return createAuthorizedSqlView(
+          catalog,
+          backend,
+          authorize,
+          catalogLocationLock,
+          identifier,
+          definition,
+          options,
+          defaultSignal,
         );
       },
     }),

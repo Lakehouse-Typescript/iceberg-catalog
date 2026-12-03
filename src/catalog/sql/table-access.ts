@@ -32,6 +32,52 @@ const metadataTableNames = new Set([
   'snapshots',
 ]);
 
+export function isSqlMetadataTableCandidate(
+  identifier: TableIdentifier,
+  defaultNamespace?: readonly string[],
+): boolean {
+  return metadataTableBase(identifier, defaultNamespace) !== undefined;
+}
+
+function metadataTableBase(
+  identifier: TableIdentifier,
+  defaultNamespace?: readonly string[],
+): TableIdentifier | undefined {
+  for (const name of metadataTableNames) {
+    const suffix = `.${name}`;
+    if (identifier.name.endsWith(suffix)) {
+      return {
+        ...identifier,
+        name: identifier.name.slice(0, -suffix.length),
+      };
+    }
+  }
+  if (!metadataTableNames.has(identifier.name)) {
+    return;
+  }
+  const namespace = identifier.namespace;
+  if (
+    defaultNamespace && namespace.length === defaultNamespace.length &&
+    namespace.every((level, index) => level === defaultNamespace[index])
+  ) {
+    return;
+  }
+  const tableName = namespace.at(-1);
+  if (tableName === undefined) {
+    return;
+  }
+  if (defaultNamespace && namespace.length === 1) {
+    return { ...identifier, namespace: defaultNamespace, name: tableName };
+  }
+  if (namespace.length > 1) {
+    return {
+      ...identifier,
+      namespace: namespace.slice(0, -1),
+      name: tableName,
+    };
+  }
+}
+
 export function isTableMetadata(
   candidate: unknown,
 ): candidate is TableMetadata {
@@ -55,12 +101,15 @@ export function tableResource(identifier: TableIdentifier): CatalogResource {
 export async function authorizeSqlTableRead(
   identifier: TableIdentifier,
   authorize: ResourceAuthorizer,
+  defaultNamespace?: readonly string[],
 ): Promise<void> {
+  const metadataBase = metadataTableBase(identifier, defaultNamespace);
+  const resourceIdentifier = metadataBase ?? identifier;
   try {
-    await authorize('read', tableResource(identifier));
+    await authorize('read', tableResource(resourceIdentifier));
   } catch (error) {
-    if (metadataTableNames.has(identifier.name) && error instanceof HttpError &&
-      error.status === 403) {
+    if (!metadataBase && metadataTableNames.has(identifier.name) &&
+      error instanceof HttpError && error.status === 403) {
       throw new IcebergError(
         'CATALOG_NOT_FOUND',
         'The metadata table lookup does not name a physical table',
@@ -133,6 +182,7 @@ export async function validatePublishedTable(
   },
   signal: AbortSignal | undefined,
   validateTable: TableMetadataValidator,
+  alreadyValidatedByBackend = false,
 ): Promise<void> {
   if (!isTableMetadata(published.metadata) ||
     typeof published.metadataLocation !== 'string') {
@@ -142,10 +192,12 @@ export async function validatePublishedTable(
       'ServiceUnavailableException',
     );
   }
-  await validateTable(identifier, {
-    metadata: published.metadata,
-    metadataLocation: published.metadataLocation,
-  }, { signal });
+  if (!alreadyValidatedByBackend) {
+    await validateTable(identifier, {
+      metadata: published.metadata,
+      metadataLocation: published.metadataLocation,
+    }, { signal });
+  }
 }
 
 async function validatePropertyUpdate(

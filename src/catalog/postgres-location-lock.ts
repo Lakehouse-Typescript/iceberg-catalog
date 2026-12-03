@@ -40,6 +40,7 @@ export async function acquireLocationLock(
 
 export interface PostgreSQLLockScope {
   readonly client: PostgreSQLClient;
+  readonly active: boolean;
   query(
     text: string,
     values?: unknown[],
@@ -71,6 +72,9 @@ function createPostgreSQLLockScope(
   };
   return {
     client,
+    get active() {
+      return acceptingQueries;
+    },
     query,
     async stopAndDrain() {
       acceptingQueries = false;
@@ -105,13 +109,13 @@ export function scopedPostgreSQLPool(
   return {
     query(text, values) {
       const lockScope = scope.getStore();
-      return lockScope
+      return lockScope?.active
         ? lockScope.query(text, values)
         : pool.query(text, values);
     },
     async connect() {
       const lockScope = scope.getStore();
-      if (!lockScope) {
+      if (!lockScope?.active) {
         return await pool.connect();
       }
       return {

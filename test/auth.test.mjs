@@ -686,7 +686,7 @@ test('covers OIDC JWT parsing, key filtering, and claim validation', async () =>
       { exp: 'later' },
       { exp: now - 5 },
       { nbf: 'now' },
-      { nbf: now + 6 },
+      { nbf: now + 10 },
       { sub: undefined },
       { sub: '' },
       { sub: 'r'.repeat(256) },
@@ -824,6 +824,55 @@ test('refreshes and coalesces OIDC JWKS downloads', async () => {
           identity?.payload.sub),
         ['reader', 'reader'],
       );
+
+      fetchCount = 0;
+      const staleVerifier = createOidcJwtVerifier(
+        new URL('https://issuer.example/stale-concurrent-keys'),
+        {
+          issuer,
+          audience: 'iceberg',
+          algorithms: ['RS256'],
+          clockToleranceSeconds: 0,
+          jwksTimeoutMs: 1_000,
+        },
+      );
+      globalThis.fetch = async () => {
+        fetchCount += 1;
+        return new Response(JSON.stringify({ keys: [newJwk] }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      };
+      const staleToken = token(newKey, 'new-key');
+      assert.equal((await staleVerifier(staleToken))?.payload.sub, 'reader');
+      assert.equal(fetchCount, 1);
+      now += 600_001;
+
+      let releaseFailure;
+      let markRefreshStarted;
+      const refreshStarted = new Promise((resolve) => {
+        markRefreshStarted = resolve;
+      });
+      const failedRefresh = new Promise((resolve) => {
+        releaseFailure = resolve;
+      });
+      globalThis.fetch = async () => {
+        fetchCount += 1;
+        markRefreshStarted();
+        await failedRefresh;
+        throw new Error('temporary JWKS outage');
+      };
+      fetchCount = 0;
+      const joined = [
+        staleVerifier(staleToken),
+        staleVerifier(staleToken),
+      ];
+      await refreshStarted;
+      assert.equal(fetchCount, 1);
+      releaseFailure();
+      const joinedResults = await Promise.allSettled(joined);
+      assert.deepEqual(joinedResults.map((result) =>
+        result.status === 'fulfilled' ? result.value?.payload.sub : 'rejected'),
+      ['reader', 'reader']);
     });
   } finally {
     Date.now = previousNow;

@@ -1,14 +1,17 @@
 import { locationsOverlap } from '../locations.js';
 import type { IcebergServerOptions } from '../types.js';
 import type { createRequestHandler } from './request-handler.js';
+import type { RequestContext } from './request-context.js';
 import type { ServerRuntimeState } from './state.js';
 
 export interface PreparedCatalogRuntime {
   options: IcebergServerOptions;
   state: ServerRuntimeState;
   handler: ReturnType<typeof createRequestHandler>;
+  context: RequestContext;
   requestTimeoutMs: number;
   shutdownTimeoutMs: number;
+  disposeValidation: () => void;
 }
 
 export async function closeWarehouseResources(
@@ -17,6 +20,7 @@ export async function closeWarehouseResources(
   const errors: unknown[] = [];
   const closedResources = new Set<object>();
   for (const runtime of runtimes) {
+    runtime.disposeValidation();
     const { options } = runtime;
     if (options.closeCatalog && !closedResources.has(options.catalog)) {
       closedResources.add(options.catalog);

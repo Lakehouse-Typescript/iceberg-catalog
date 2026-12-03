@@ -229,6 +229,7 @@ export interface CatalogFunctionBackend {
 }
 
 export interface SnapshotValidationDependency {
+  /** Canonical storage path used as the validation cache key. */
   readonly path: string;
   readonly version: string;
   readonly lastModifiedMs: number;
@@ -386,7 +387,11 @@ export interface IcebergCatalogBackend
   ): CatalogPage<TableIdentifier> | Promise<CatalogPage<TableIdentifier>>;
   /** Required to publish tables with indexed location-overlap checks. */
   listTableLocations?(
-    options?: { signal?: AbortSignal; overlappingLocation?: string },
+    options?: {
+      signal?: AbortSignal;
+      overlappingLocation?: string;
+      identifier?: TableIdentifier;
+    },
   ): readonly CatalogTableLocation[] | Promise<readonly CatalogTableLocation[]>;
   loadTable(
     identifier: TableIdentifier,
@@ -486,6 +491,7 @@ export type Authorize = (
   action: CatalogAction,
   request: IncomingMessage,
   resource: CatalogResource,
+  warehouseId?: string,
 ) => boolean | Promise<boolean>;
 
 export type CatalogResource =

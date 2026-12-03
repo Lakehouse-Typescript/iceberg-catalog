@@ -3,6 +3,7 @@ import { IcebergError } from 'iceberg-typescript';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import { getIcebergErrorCode, HttpError } from '../shared/http-utils.js';
 import {
+  canonicalStorageLocation,
   locationsOverlap,
   namespaceLocationFor,
   tableLocationLockRequests,
@@ -42,11 +43,14 @@ export async function assertNamespaceLocationAvailable(
     if (compareKeyParts(otherNamespace, namespace) === 0) {
       return;
     }
-    const otherIsDefault = otherLocationValue === undefined;
-    const otherLocation = otherLocationValue ?? namespaceLocationFor(
+    const otherDefaultLocation = namespaceLocationFor(
       catalog.warehouse,
       otherNamespace,
     );
+    const otherLocation = otherLocationValue ?? otherDefaultLocation;
+    const otherIsDefault = otherLocationValue === undefined ||
+      canonicalStorageLocation(otherLocationValue) ===
+        canonicalStorageLocation(otherDefaultLocation);
     if (!await locationsOverlap(location, otherLocation)) {
       return;
     }
@@ -54,10 +58,10 @@ export async function assertNamespaceLocationAvailable(
       isNamespacePathPrefix(otherNamespace, namespace);
     if (!(isDefaultLocation && otherIsDefault && related)) {
       throw new HttpError(
-        409,
+        400,
         'Namespace locations cannot overlap',
-        'NamespaceAlreadyExistsException',
-        'INVALID_OPERATION',
+        'BadRequestException',
+        'INVALID_ARGUMENT',
       );
     }
   };
@@ -103,6 +107,13 @@ export async function assertNamespaceLocationAvailable(
   const pending: string[][] = [[]];
   const seen = new Set<string>();
   let parentIndex = 0;
+  if (typeof catalog.listNamespaces !== 'function') {
+    throw new HttpError(
+      501,
+      'Namespace location validation requires namespace listing support',
+      'UnsupportedOperationException',
+    );
+  }
   while (parentIndex < pending.length) {
     signal.throwIfAborted();
     const parent = pending[parentIndex++];
@@ -200,8 +211,8 @@ export async function withUniqueTableLocation<T>(
       } catch (error) {
         if (
           !allowAlternateLocation || !(error instanceof HttpError) ||
-          error.status !== 409 ||
-          error.errorType !== 'AlreadyExistsException'
+          error.status !== 400 || error.errorType !== 'BadRequestException' ||
+          error.icebergCode !== 'INVALID_ARGUMENT'
         ) {
           throw error;
         }
@@ -213,12 +224,37 @@ export async function withUniqueTableLocation<T>(
           signal,
         );
       }
-      return await action(selectedLocation);
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          return await action(selectedLocation);
+        } catch (error) {
+          if (
+            !allowAlternateLocation || attempt >= 2 ||
+            !isNonEmptyTableLocationError(error)
+          ) {
+            throw error;
+          }
+          selectedLocation =
+            `${location.replace(/\/+$/u, '')}-${randomUUID()}`;
+          await assertNoOverlappingTable(
+            catalog,
+            identifier,
+            selectedLocation,
+            signal,
+          );
+        }
+      }
     },
     sharedLock,
     lockSet,
     locks,
   );
+}
+
+function isNonEmptyTableLocationError(error: unknown): boolean {
+  return getIcebergErrorCode(error) === 'INVALID_ARGUMENT' &&
+    error instanceof Error &&
+    error.message === 'Table locations must be empty when created';
 }
 
 export async function rollbackPublishedTable(

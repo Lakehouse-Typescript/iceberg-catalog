@@ -211,7 +211,7 @@ function readPageRequest(
     : url.searchParams.get('page-size');
   if (!hasToken) {
     if (hasSize) {
-      pageSize(sizeValue, limits);
+      return { token: '', size: pageSize(sizeValue, limits) };
     }
     return;
   }
@@ -416,18 +416,23 @@ async function pageValues<T>(
     }
   }
   const start = cursor ? firstAfter(snapshot, cursor.key, keyOf) : 0;
-  const candidates = snapshot.slice(start, start + request.size);
-  const authorized = access
-    ? await filterAuthorized(candidates, access.isAllowed)
-    : candidates;
+  let candidates: readonly T[] = [];
+  let authorized: readonly T[] = [];
+  let end = start;
+  do {
+    candidates = snapshot.slice(end, end + request.size);
+    end += candidates.length;
+    authorized = access
+      ? await filterAuthorized(candidates, access.isAllowed)
+      : candidates;
+  } while (access && !authorized.length && end < snapshot.length);
   if (
-    access && !cursor && !authorized.length &&
-    start + candidates.length === snapshot.length
+    access && !authorized.length && !cursor && end === snapshot.length
   ) {
     await access.onEmpty();
   }
   const lastCandidate = candidates.at(-1);
-  const hasNextPage = start + candidates.length < snapshot.length;
+  const hasNextPage = end < snapshot.length;
   return {
     values: [...authorized],
     nextPageToken: hasNextPage && lastCandidate !== undefined
@@ -445,25 +450,37 @@ async function backendPageValues<T>(
   access: PageAccess<T> | undefined,
   encryptionKey: Buffer,
 ): Promise<PageResult<T>> {
-  const page = await loadPage({
-    pageToken: cursor,
-    pageSize: request.size,
-  });
-  if (!isPageValueArray(page.values, isValue)) {
-    throw new HttpError(500, 'Catalog returned an invalid page');
+  let pageToken = cursor;
+  const seenTokens = new Set([cursor]);
+  while (true) {
+    const page = await loadPage({
+      pageToken,
+      pageSize: request.size,
+    });
+    if (!isPageValueArray(page.values, isValue)) {
+      throw new HttpError(500, 'Catalog returned an invalid page');
+    }
+    const values = access
+      ? await filterAuthorized(page.values, access.isAllowed)
+      : [...page.values];
+    if (access && values.length === 0 && page.nextPageToken !== null) {
+      if (seenTokens.has(page.nextPageToken)) {
+        throw new HttpError(500, 'Catalog page listing did not advance');
+      }
+      seenTokens.add(page.nextPageToken);
+      pageToken = page.nextPageToken;
+      continue;
+    }
+    if (access && !cursor && !values.length) {
+      await access.onEmpty();
+    }
+    return {
+      values,
+      nextPageToken: page.nextPageToken === null
+        ? null
+        : backendPageToken(context, page.nextPageToken, encryptionKey),
+    };
   }
-  const values = access
-    ? await filterAuthorized(page.values, access.isAllowed)
-    : [...page.values];
-  if (access && !cursor && !values.length && page.nextPageToken === null) {
-    await access.onEmpty();
-  }
-  return {
-    values,
-    nextPageToken: page.nextPageToken === null
-      ? null
-      : backendPageToken(context, page.nextPageToken, encryptionKey),
-  };
 }
 
 export async function paginated<T>(

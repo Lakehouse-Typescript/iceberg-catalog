@@ -377,7 +377,9 @@ async function runMaintenanceWorker(): Promise<void> {
     process.once('SIGTERM', stop);
     handlersInstalled = true;
     process.stdout.write(
-      `Iceberg catalog maintenance worker using ${database}\n`,
+      `Iceberg catalog maintenance worker using ${
+        isPostgreSQLDatabase(database) ? 'PostgreSQL' : 'SQLite'
+      }\n`,
     );
     workerStarted = true;
     if (databasePool) {

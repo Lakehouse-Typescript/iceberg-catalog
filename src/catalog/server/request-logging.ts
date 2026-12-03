@@ -33,10 +33,11 @@ export function logError(
   request: IncomingMessage,
   url: URL | undefined,
   error: unknown,
+  statusOverride?: number,
 ): void {
-  const status = icebergStatus(error);
+  const status = statusOverride ?? icebergStatus(error);
   writeLog(options, {
-    level: status >= 500 ? 'error' : 'warn',
+    level: status >= 500 && status !== 501 ? 'error' : 'warn',
     requestId,
     method: request.method ?? 'UNKNOWN',
     path: url?.pathname ?? '/',

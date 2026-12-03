@@ -3,6 +3,7 @@ import type { NamespaceRouteContext } from './context.js';
 import { assertSafeIdentifier } from '../locations.js';
 import {
   HttpError,
+  assertJsonContentType,
   readBody,
 } from '../../shared/http-utils.js';
 import {
@@ -101,11 +102,20 @@ export async function namespaceScanPlanningRoute(
   }
 
   const body = operation === 'plan' || operation === 'fetch-tasks'
-    ? await readBody(request, context.maximumBytes, context.signal)
+    ? await readJsonScanBody(request, context.maximumBytes, context.signal)
     : undefined;
   await sendServerRestResponse(
     context,
     await forwardServerRestRequest(context, body),
   );
   return true;
+}
+
+async function readJsonScanBody(
+  request: NamespaceRouteContext['request'],
+  maximumBytes: number,
+  signal: AbortSignal,
+): Promise<Buffer> {
+  assertJsonContentType(request);
+  return await readBody(request, maximumBytes, signal);
 }

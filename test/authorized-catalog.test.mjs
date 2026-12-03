@@ -54,7 +54,7 @@ test('checks namespace locations before SQL namespace creation', async () => {
         { location: existingLocation },
         { signal: new AbortController().signal },
       ),
-      { status: 409 },
+      { status: 400 },
     );
     assert.equal(created, undefined);
 

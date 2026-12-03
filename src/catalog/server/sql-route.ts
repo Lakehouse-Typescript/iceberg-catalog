@@ -19,6 +19,7 @@ import type { RequestContext } from './request-context.js';
 
 interface SqlRequestLogContext {
   url: URL | undefined;
+  clientDisconnected: boolean;
 }
 
 function createSqlWorkCounter(onIdle: () => void): {
@@ -134,6 +135,7 @@ async function readSqlRequestBody(
         request,
         logContext.url,
         responseError,
+        sqlStatus(responseError),
       );
     }
     sendSqlError(response, responseError);
@@ -155,7 +157,10 @@ export async function handleSqlRoute(
     configuration = sqlRouteConfiguration(context);
   } catch (error) {
     if (sqlStatus(error) >= 500) {
-      logError(context.options, requestId, request, logContext.url, error);
+      logError(
+        context.options, requestId, request, logContext.url, error,
+        sqlStatus(error),
+      );
     }
     sendSqlError(response, error);
     return;
@@ -195,6 +200,7 @@ export async function handleSqlRoute(
         request,
         logContext.url,
         responseError,
+        sqlStatus(responseError),
       );
     }
     sendSqlError(response, responseError);
@@ -222,8 +228,18 @@ export async function handleSqlRoute(
       catalogLocationLock: context.options.catalogLocationLock,
       catalogLocationLockSet: context.options.catalogLocationLockSet,
       trackWork: sqlWork.track,
-      onError: (error) =>
-        logError(context.options, requestId, request, logContext.url, error),
+      onError: (error) => {
+        if (!logContext.clientDisconnected) {
+          logError(
+            context.options,
+            requestId,
+            request,
+            logContext.url,
+            error,
+            sqlStatus(error),
+          );
+        }
+      },
     });
   } finally {
     sqlWork.finish();

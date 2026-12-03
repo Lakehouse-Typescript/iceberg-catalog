@@ -13,10 +13,8 @@ import type {
 } from '../types.js';
 import type {
   IcebergMultiWarehouseServerOptions,
-  IcebergWarehouseRuntimeResolution,
 } from '../multi-warehouse-types.js';
-import { HttpError, sendIcebergError } from '../../shared/http-utils.js';
-import { locationsOverlap } from '../locations.js';
+import { awaitWithSignal } from '../../shared/async-utils.js';
 import { validateServerOptions } from './config.js';
 import {
   delegatedAuthorization,
@@ -24,7 +22,6 @@ import {
   validatedRestCatalog,
 } from './delegated-rest.js';
 import {
-  closeUnpreparedWarehouse,
   createServerLifecycle,
 } from './lifecycle.js';
 import {
@@ -39,6 +36,7 @@ import {
   routeIdForRequest,
   warehouseReferenceForRequest,
 } from './warehouse-routing.js';
+import { loadDynamicRuntime } from './dynamic-warehouse-runtime.js';
 import {
   createSqlAdmissionCoordinator,
   createServerRuntimeState,
@@ -139,8 +137,10 @@ function prepareCatalogRuntime(
     options,
     state,
     handler: createRequestHandler(requestContext),
+    context: requestContext,
     requestTimeoutMs,
     shutdownTimeoutMs,
+    disposeValidation: () => validateTable.dispose?.(),
   };
 }
 export function createIcebergServer(
@@ -156,6 +156,8 @@ export function createIcebergServer(
     state,
     runtime.options,
     runtime.shutdownTimeoutMs,
+    [],
+    async () => runtime.disposeValidation(),
   );
   return {
     ...lifecycle,
@@ -189,6 +191,8 @@ function prepareMultiWarehouseRuntimes(
   const allowedOptions = new Set([
     'warehouses',
     'defaultWarehouse',
+    'authenticate',
+    'allowedHosts',
     'resolveWarehouse',
   ]);
   const renamedOptions: Readonly<Record<string, string>> = {
@@ -228,6 +232,14 @@ function prepareMultiWarehouseRuntimes(
       'defaultWarehouse must identify a configured warehouse',
     );
   }
+  const defaultOptions = options.warehouses[defaultWarehouse];
+  if (!defaultOptions) {
+    throw new TypeError(
+      'defaultWarehouse must identify a configured warehouse',
+    );
+  }
+  const authenticate = options.authenticate ?? defaultOptions.authenticate;
+  const allowedHosts = options.allowedHosts ?? defaultOptions.allowedHosts;
   const warehouseNames = new Map<string, string>();
   const runtimes: PreparedCatalogRuntime[] = [];
   const runtimeById = new Map<string, PreparedCatalogRuntime>();
@@ -251,8 +263,13 @@ function prepareMultiWarehouseRuntimes(
     }
     const routeOptions: IcebergServerOptions = {
       ...serverOptions,
+      authenticate,
       prefix: id,
     };
+    delete routeOptions.allowedHosts;
+    if (allowedHosts !== undefined) {
+      routeOptions.allowedHosts = allowedHosts;
+    }
     const runtime = prepareCatalogRuntime(
       routeOptions,
       createServerRuntimeState(sqlAdmission),
@@ -269,6 +286,9 @@ function prepareMultiWarehouseRuntimes(
       'defaultWarehouse must identify a configured warehouse',
     );
   }
+  defaultRuntime.context.requestTimeoutMs = Math.max(
+    ...runtimes.map((runtime) => runtime.requestTimeoutMs),
+  );
   return {
     defaultWarehouse,
     defaultRuntime,
@@ -289,46 +309,56 @@ export function createIcebergMultiWarehouseServer(
     warehouseNames,
   } = prepareMultiWarehouseRuntimes(options);
   const states = runtimes.map((runtime) => runtime.state);
+  const authenticate = defaultRuntime.options.authenticate;
+  const allowedHosts = defaultRuntime.options.allowedHosts;
   const dynamicRuntimes = new Map<string, PreparedCatalogRuntime>();
   const dynamicLoads = new Map<string, Promise<PreparedCatalogRuntime>>();
-  const server = createServer((request, response) => {
-    const dispatch = async (): Promise<void> => {
-      try {
-        const routeId = routeIdForRequest(
-          request,
-          defaultWarehouse,
+  defaultRuntime.context.resolveRuntime = async (request, signal) => {
+    signal.throwIfAborted();
+    const routeId = routeIdForRequest(
+      request,
+      defaultWarehouse,
+      warehouseNames,
+    );
+    let runtime = runtimeById.get(routeId);
+    const reference = warehouseReferenceForRequest(request) ??
+      (dynamicRuntimes.has(routeId) ? routeId : undefined);
+    const referenceSelectsConfiguredWarehouse = reference !== undefined &&
+      (runtimeById.has(reference) || warehouseNames.has(reference));
+    if (
+      reference !== undefined && options.resolveWarehouse &&
+      (dynamicRuntimes.has(routeId) ||
+        !referenceSelectsConfiguredWarehouse)
+    ) {
+      const resolution = await awaitWithSignal(
+        Promise.resolve(options.resolveWarehouse(reference, signal)),
+        signal,
+      );
+      signal.throwIfAborted();
+      runtime = resolution
+        ? await awaitWithSignal(loadDynamicRuntime(
+          resolution,
+          dynamicRuntimes,
+          dynamicLoads,
+          runtimeById,
           warehouseNames,
-        );
-        let runtime = runtimeById.get(routeId);
-        const reference = warehouseReferenceForRequest(request) ??
-          (dynamicRuntimes.has(routeId) ? routeId : undefined);
-        const referenceSelectsConfiguredWarehouse = reference !== undefined &&
-          (runtimeById.has(reference) || warehouseNames.has(reference));
-        if (
-          reference !== undefined && options.resolveWarehouse &&
-          (dynamicRuntimes.has(routeId) ||
-            !referenceSelectsConfiguredWarehouse)
-        ) {
-          const resolved = await options.resolveWarehouse(reference);
-          runtime = resolved
-            ? await loadDynamicRuntime(
-              resolved,
-              dynamicRuntimes,
-              dynamicLoads,
-              runtimeById,
-              warehouseNames,
-              runtimes,
-              defaultRuntime,
-              defaultWarehouse,
-            )
-            : undefined;
-        }
-        await (runtime ?? defaultRuntime).handler(request, response);
-      } catch (error) {
-        sendIcebergError(response, error);
-      }
-    };
-    trackHandler(defaultRuntime.state, dispatch());
+          runtimes,
+          defaultRuntime,
+          defaultWarehouse,
+          authenticate,
+          allowedHosts,
+          prepareCatalogRuntime,
+        ), signal)
+        : undefined;
+    }
+    signal.throwIfAborted();
+    return (runtime ?? defaultRuntime).context;
+  };
+  const server = createServer((request, response) => {
+    trackHandler(
+      defaultRuntime.state,
+      defaultRuntime.handler(request, response),
+    );
   });
   const lifecycleOptions: IcebergServerOptions = {
     ...defaultRuntime.options,
@@ -344,10 +374,13 @@ export function createIcebergMultiWarehouseServer(
     lifecycleOptions,
     shutdownTimeoutMs,
     states.filter((state) => state !== defaultRuntime.state),
-    () => closeWarehouseResources([
-      ...runtimes,
-      ...dynamicRuntimes.values(),
-    ]),
+    async () => {
+      await Promise.allSettled(dynamicLoads.values());
+      await closeWarehouseResources([
+        ...runtimes,
+        ...dynamicRuntimes.values(),
+      ]);
+    },
     () => validateWarehouseRoots([
       ...runtimes,
       ...dynamicRuntimes.values(),
@@ -376,111 +409,4 @@ export function createIcebergMultiWarehouseServer(
       };
     },
   };
-}
-
-async function loadDynamicRuntime(
-  resolution: IcebergWarehouseRuntimeResolution,
-  dynamicRuntimes: Map<string, PreparedCatalogRuntime>,
-  dynamicLoads: Map<string, Promise<PreparedCatalogRuntime>>,
-  runtimeById: Map<string, PreparedCatalogRuntime>,
-  warehouseNames: Map<string, string>,
-  configuredRuntimes: readonly PreparedCatalogRuntime[],
-  defaultRuntime: PreparedCatalogRuntime,
-  defaultWarehouse: string,
-): Promise<PreparedCatalogRuntime> {
-  if (!isValidWarehouseRouteId(resolution.id)) {
-    throw new HttpError(
-      400,
-      'Warehouse registry returned an invalid warehouse ID',
-      'BadRequestException',
-    );
-  }
-  if (runtimeById.has(resolution.id) && !dynamicRuntimes.has(resolution.id)) {
-    throw new HttpError(
-      409,
-      'Warehouse ID conflicts with a configured warehouse',
-      'ConflictException',
-    );
-  }
-  const existing = dynamicRuntimes.get(resolution.id);
-  if (existing) {
-    return existing;
-  }
-  const pending = dynamicLoads.get(resolution.id);
-  if (pending) {
-    return await pending;
-  }
-  const loading = (async () => {
-    const serverOptions = await resolution.load();
-    try {
-      for (const configured of configuredRuntimes) {
-        if (await locationsOverlap(
-          configured.options.catalog.warehouse,
-          serverOptions.catalog.warehouse,
-        )) {
-          throw new HttpError(
-            400,
-            'Warehouse storage root overlaps a configured warehouse',
-            'BadRequestException',
-          );
-        }
-      }
-      for (const dynamic of dynamicRuntimes.values()) {
-        if (await locationsOverlap(
-          dynamic.options.catalog.warehouse,
-          serverOptions.catalog.warehouse,
-        )) {
-          throw new HttpError(
-            400,
-            'Warehouse storage root overlaps another warehouse',
-            'BadRequestException',
-          );
-        }
-      }
-      const catalogName = serverOptions.catalog.name;
-      const existingCatalogRoute = warehouseNames.get(catalogName);
-      if (existingCatalogRoute && existingCatalogRoute !== resolution.id) {
-        throw new HttpError(
-          409,
-          'Warehouse catalog name is already in use',
-          'ConflictException',
-        );
-      }
-      const runtime = prepareCatalogRuntime(
-        { ...serverOptions, prefix: resolution.id },
-        defaultRuntime.state,
-        {
-          id: resolution.id,
-          defaultId: defaultWarehouse,
-          registryManaged: true,
-        },
-        [
-          ...configuredRuntimes.map((runtime) => runtime.options.catalog),
-          serverOptions.catalog,
-        ],
-      );
-      dynamicRuntimes.set(resolution.id, runtime);
-      runtimeById.set(resolution.id, runtime);
-      warehouseNames.set(catalogName, resolution.id);
-      return runtime;
-    } catch (error) {
-      try {
-        await closeUnpreparedWarehouse(serverOptions);
-      } catch (closeError) {
-        throw new AggregateError(
-          [error, closeError],
-          'Dynamic warehouse setup and cleanup failed',
-        );
-      }
-      throw error;
-    }
-  })();
-  dynamicLoads.set(resolution.id, loading);
-  try {
-    return await loading;
-  } finally {
-    if (dynamicLoads.get(resolution.id) === loading) {
-      dynamicLoads.delete(resolution.id);
-    }
-  }
 }

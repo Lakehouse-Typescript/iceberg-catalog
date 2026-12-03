@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -17,6 +17,12 @@ import {
   createSnapshotBatches,
   snapshotValidationBatchSize,
 } from '../dist/metadata/validation-support.js';
+import { scopedPurgeFileIO } from '../dist/metadata/path-guard.js';
+import {
+  disposeValidationWatchers,
+  settleValidationWatchEvents,
+  watchValidationDependencies,
+} from '../dist/metadata/validation-watch.js';
 
 test('rejects snapshots that reference another table manifest', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-metadata-guard-'));
@@ -136,6 +142,64 @@ test('rechecks changed snapshots after validating frozen metadata', async () => 
   }
 });
 
+test('bounds manifest rereads to one batch when a table gains snapshots', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-metadata-append-'));
+  let validate;
+  try {
+    const warehouse = join(directory, 'warehouse');
+    const tableRoot = join(warehouse, 'tenant-a', 'events');
+    const schema = {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [{ id: 1, name: 'id', required: true, type: 'long' }],
+    };
+    let table = await LocalTable.create(tableRoot, schema, {
+      formatVersion: 2,
+    });
+    for (let id = 0; id < 20; id += 1) {
+      table = await table.append([{ id: BigInt(id) }]);
+    }
+
+    const reads = new Map();
+    const fileIO = {
+      ...localFileIO,
+      getFileVersion: localFileVersion,
+      async read(path, signal) {
+        reads.set(path, (reads.get(path) ?? 0) + 1);
+        return await localFileIO.read(path, signal);
+      },
+    };
+    validate = createTableMetadataValidator(warehouse, fileIO);
+    const identifier = { namespace: ['tenant-a'], name: 'events' };
+    const validateCurrent = () => validate(identifier, {
+      metadata: table.metadata,
+      metadataLocation: table.metadataLocation,
+    });
+    await validateCurrent();
+
+    for (let id = 20n; id < 25n; id += 1n) {
+      const oldManifestLists = table.metadata.snapshots.map((snapshot) =>
+        snapshot['manifest-list']);
+      const oldReadCounts = new Map(oldManifestLists.map((path) =>
+        [path, reads.get(path) ?? 0]));
+      table = await table.append([{ id }]);
+      await validateCurrent();
+
+      const rereadOldManifests = oldManifestLists.filter((path) =>
+        (reads.get(path) ?? 0) > oldReadCounts.get(path));
+      assert.ok(
+        rereadOldManifests.length <= snapshotValidationBatchSize,
+        `re-read ${rereadOldManifests.length} old manifest lists`,
+      );
+      const newestManifest = table.metadata.snapshots.at(-1)['manifest-list'];
+      assert.ok(reads.get(newestManifest) > 0);
+    }
+  } finally {
+    validate?.dispose?.();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('warms independent validation batches that share manifest files', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-metadata-batches-'));
   try {
@@ -228,7 +292,11 @@ test('warms independent validation batches that share manifest files', async () 
         readsByPath.set(location, (readsByPath.get(location) ?? 0) + 1);
         return await localFileIO.read(location, signal);
       },
-      getFileVersion: localFileVersion,
+      async *listFiles(location, signal) {
+        for await (const file of localFileIO.listFiles(location, signal)) {
+          yield { ...file, version: `etag:${file.version}` };
+        }
+      },
     };
     const validate = createTableMetadataValidator(
       warehouse,
@@ -263,6 +331,246 @@ test('warms independent validation batches that share manifest files', async () 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('does not cache successful batches when another batch fails validation', async () => {
+  const directory = await mkdtemp(join(
+    tmpdir(),
+    'iceberg-metadata-failed-batch-',
+  ));
+  try {
+    const warehouse = join(directory, 'warehouse');
+    const tableRoot = join(warehouse, 'tenant-a', 'events');
+    const schema = {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [{ id: 1, name: 'id', required: true, type: 'long' }],
+    };
+    let table = await LocalTable.create(tableRoot, schema, {
+      formatVersion: 2,
+    });
+    for (let id = 0; id <= snapshotValidationBatchSize; id += 1) {
+      table = await table.append([{ id: BigInt(id) }]);
+    }
+
+    const metadata = structuredClone(table.metadata);
+    const batches = createSnapshotBatches(metadata, metadata.location);
+    assert.ok(batches.length > 1);
+    const firstBatchSnapshots = new Set(batches[0].snapshots);
+    const failedSnapshotIndex = metadata.snapshots.findIndex((snapshot) =>
+      !firstBatchSnapshots.has(snapshot));
+    assert.notEqual(failedSnapshotIndex, -1);
+    const failedManifestList = pathToFileURL(join(
+      tableRoot,
+      'metadata',
+      'missing-manifest-list.avro',
+    )).href;
+    metadata.snapshots[failedSnapshotIndex]['manifest-list'] =
+      failedManifestList;
+
+    const persisted = new Map();
+    let saveCalls = 0;
+    const persistentCache = {
+      async load() {
+        return new Map();
+      },
+      async save(entries) {
+        saveCalls += 1;
+        for (const entry of entries) {
+          persisted.set(entry.key, entry.dependencies);
+        }
+      },
+    };
+    const firstBatchFiles = new Set();
+    for (const snapshot of batches[0].snapshots) {
+      firstBatchFiles.add(snapshot['manifest-list']);
+      for (const manifest of readManifestList(await localFileIO.read(
+        snapshot['manifest-list'],
+      ))) {
+        firstBatchFiles.add(manifest.path);
+      }
+    }
+    let resolveFirstBatchFilesRead;
+    const firstBatchFilesReadPromise = new Promise((resolve) => {
+      resolveFirstBatchFilesRead = resolve;
+    });
+    let releaseFailure;
+    const failureGate = new Promise((resolve) => {
+      releaseFailure = resolve;
+    });
+    let resolveFailureReadStarted;
+    const failureReadStarted = new Promise((resolve) => {
+      resolveFailureReadStarted = resolve;
+    });
+    const fileIO = {
+      ...localFileIO,
+      async read(location, signal) {
+        if (location === failedManifestList) {
+          resolveFailureReadStarted();
+          await failureGate;
+          throw new Error('manifest list read failed');
+        }
+        const contents = await localFileIO.read(location, signal);
+        if (firstBatchFiles.delete(location) && !firstBatchFiles.size) {
+          resolveFirstBatchFilesRead();
+        }
+        return contents;
+      },
+      async *listFiles(location, signal) {
+        for await (const file of localFileIO.listFiles(location, signal)) {
+          yield { ...file, version: `etag:${file.version}` };
+        }
+      },
+    };
+    const validate = createTableMetadataValidator(
+      warehouse,
+      fileIO,
+      100_000,
+      persistentCache,
+    );
+    const validation = validate(
+      { namespace: ['tenant-a'], name: 'events' },
+      { metadata, metadataLocation: table.metadataLocation },
+    );
+
+    try {
+      await failureReadStarted;
+      await firstBatchFilesReadPromise;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    } finally {
+      releaseFailure();
+    }
+    await assert.rejects(validation);
+    assert.equal(saveCalls, 0);
+    assert.equal(persisted.size, 0);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('keeps the validation cache warm beyond 420 snapshots', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-metadata-many-'));
+  let validate;
+  try {
+    const warehouse = join(directory, 'warehouse');
+    const tableRoot = join(warehouse, 'tenant-a', 'events');
+    const schema = {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [{ id: 1, name: 'id', required: true, type: 'long' }],
+    };
+    let table = await LocalTable.create(tableRoot, schema, {
+      formatVersion: 2,
+    });
+    for (let id = 0; id < 450; id += 1) {
+      table = await table.append([{ id: BigInt(id) }]);
+    }
+    assert.equal(table.metadata.snapshots.length, 450);
+
+    let reads = 0;
+    const fileIO = {
+      ...localFileIO,
+      async read(location, signal) {
+        reads += 1;
+        return await localFileIO.read(location, signal);
+      },
+    };
+    validate = createTableMetadataValidator(warehouse, fileIO);
+    const identifier = { namespace: ['tenant-a'], name: 'events' };
+    const handle = {
+      metadata: table.metadata,
+      metadataLocation: table.metadataLocation,
+    };
+
+    await validate(identifier, handle);
+    const readsAfterValidation = reads;
+    assert.ok(readsAfterValidation >= table.metadata.snapshots.length);
+    await validate(identifier, handle);
+    assert.equal(reads, readsAfterValidation);
+  } finally {
+    validate?.dispose?.();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('watches validation dependencies reached through a symlink', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-metadata-watch-'));
+  const warehouse = join(directory, 'warehouse');
+  const realDirectory = join(warehouse, 'tenant-a', 'real');
+  const linkedDirectory = join(warehouse, 'tenant-a', 'linked');
+  const target = join(realDirectory, 'manifest.avro');
+  const dependency = pathToFileURL(join(linkedDirectory, 'manifest.avro')).href;
+  const context = {
+    warehouse,
+    watchLocalFiles: true,
+    watchedDependencies: new Map(),
+    dirtyDependencies: new Set(),
+    unwatchedDependencies: new Set(),
+    fileWatchers: new Map(),
+    failedWatchDirectories: new Set(),
+  };
+  try {
+    await mkdir(realDirectory, { recursive: true });
+    await symlink(realDirectory, linkedDirectory, 'dir');
+    await writeFile(target, 'initial');
+    await watchValidationDependencies(context, [{
+      path: dependency,
+      version: '1',
+      lastModifiedMs: 1,
+    }]);
+
+    await writeFile(target, 'changed');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await settleValidationWatchEvents(context, warehouse);
+    assert.ok(context.dirtyDependencies.has(dependency));
+  } finally {
+    disposeValidationWatchers(context);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('pins a symlinked write path before storage opens the file', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-path-race-'));
+  const tableRoot = join(directory, 'warehouse', 'tenant-a', 'events');
+  const realDirectory = join(tableRoot, 'data');
+  const outsideDirectory = join(directory, 'outside');
+  const linkedDirectory = join(tableRoot, 'current-data');
+  const aliasedFile = pathToFileURL(
+    join(linkedDirectory, 'part.parquet'),
+  ).href;
+  const actualFile = pathToFileURL(
+    join(realDirectory, 'part.parquet'),
+  ).href;
+  const outsideFile = pathToFileURL(
+    join(outsideDirectory, 'part.parquet'),
+  ).href;
+  try {
+    await mkdir(realDirectory, { recursive: true });
+    await mkdir(outsideDirectory, { recursive: true });
+    await symlink(realDirectory, linkedDirectory, 'dir');
+    const racingFileIO = {
+      ...localFileIO,
+      async createWriter(location, signal) {
+        await rm(linkedDirectory, { force: true });
+        await symlink(outsideDirectory, linkedDirectory, 'dir');
+        return await localFileIO.createWriter(location, signal);
+      },
+    };
+    const guarded = scopedPurgeFileIO(racingFileIO, tableRoot);
+    const writer = await guarded.createWriter(aliasedFile);
+    assert.ok(writer);
+    await writer.append(new TextEncoder().encode('payload'));
+    await writer.finish();
+
+    assert.equal(
+      Buffer.from(await localFileIO.read(actualFile)).toString(),
+      'payload',
+    );
+    await assert.rejects(localFileIO.read(outsideFile));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('returns stable version data for paths and file URLs', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-file-version-'));
   const filename = join(directory, 'table metadata.json');

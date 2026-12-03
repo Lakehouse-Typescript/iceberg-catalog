@@ -43,6 +43,7 @@ export async function renameTableRoute(
   await authorizeDestinationNamespace(context, source, destination);
   await authorize('write', { kind: 'table', identifier: source });
   await authorize('write', { kind: 'table', identifier: destination });
+  await assertSameNamespaceRename(context, source, destination);
   await runIdempotentMutation(context, async (mutationContext) => {
     const { options, signal, validateTable, response } = mutationContext;
     const sourceTable = await loadValidatedTable(
@@ -125,6 +126,32 @@ export async function renameTableRoute(
     empty(response);
   });
   return true;
+}
+
+async function assertSameNamespaceRename(
+  context: NamespaceRouteContext,
+  source: ReturnType<typeof bodyIdentifier>,
+  destination: ReturnType<typeof bodyIdentifier>,
+): Promise<void> {
+  if (compareKeyParts(source.namespace, destination.namespace) === 0) {
+    return;
+  }
+  const { options, signal } = context;
+  try {
+    await loadNamespaceLocation(
+      options.catalog,
+      options.catalog.warehouse,
+      destination.namespace,
+      signal,
+    );
+  } catch (error) {
+    noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
+  }
+  throw new HttpError(
+    406,
+    'Renaming a table across namespaces is not supported',
+    'UnsupportedOperationException',
+  );
 }
 
 async function authorizeDestinationNamespace(

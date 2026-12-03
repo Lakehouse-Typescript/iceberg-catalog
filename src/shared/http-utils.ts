@@ -10,6 +10,10 @@ import {
   type IcebergErrorCode,
 } from 'iceberg-typescript';
 import { isRecord } from './value-utils.js';
+import {
+  assertJsonNestingBounded,
+  assertValidJsonStrings,
+} from './json-safety.js';
 
 const bufferedRequestBodies = new WeakMap<IncomingMessage, Buffer>();
 
@@ -69,6 +73,16 @@ export function isSQLiteBusy(error: unknown): boolean {
   return code === 5 || code === 6;
 }
 
+export function isFilesystemNameTooLong(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && 'code' in error &&
+    error.code === 'ENAMETOOLONG';
+}
+
+export function isFilesystemNotFound(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && 'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'ENOTDIR');
+}
+
 function oversizedRequestError(): HttpError {
   return new HttpError(
     413,
@@ -87,6 +101,7 @@ export async function readBody(
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1) {
     throw new HttpError(500, 'Request size limit is not configured correctly');
   }
+  assertSupportedContentEncoding(request);
   const bufferedBody = bufferedRequestBodies.get(request);
   if (bufferedBody !== undefined) {
     if (bufferedBody.byteLength > maximumBytes) {
@@ -189,20 +204,7 @@ export async function readBody(
   });
 }
 
-export async function readJson(
-  request: IncomingMessage,
-  maximumBytes: number,
-  icebergNumbers = false,
-  signal?: AbortSignal,
-): Promise<unknown> {
-  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1) {
-    throw new HttpError(500, 'Request size limit is not configured correctly');
-  }
-  const declaredLength = Number(request.headers['content-length']);
-  if (Number.isSafeInteger(declaredLength) && declaredLength > maximumBytes) {
-    request.pause();
-    throw oversizedRequestError();
-  }
+export function assertJsonContentType(request: IncomingMessage): void {
   const contentType = request.headers['content-type']
     ?.split(';', 1)[0]
     ?.trim()
@@ -220,20 +222,58 @@ export async function readJson(
       true,
     );
   }
+}
+
+function assertSupportedContentEncoding(request: IncomingMessage): void {
+  const contentEncoding = request.headers['content-encoding']
+    ?.trim()
+    .toLowerCase();
+  if (contentEncoding === undefined || contentEncoding === '' ||
+    contentEncoding === 'identity') {
+    return;
+  }
+  request.pause();
+  throw new HttpError(
+    415,
+    'Request body uses an unsupported content encoding',
+    'UnsupportedMediaTypeException',
+    undefined,
+    true,
+  );
+}
+
+export async function readJson(
+  request: IncomingMessage,
+  maximumBytes: number,
+  icebergNumbers = false,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1) {
+    throw new HttpError(500, 'Request size limit is not configured correctly');
+  }
+  const declaredLength = Number(request.headers['content-length']);
+  if (Number.isSafeInteger(declaredLength) && declaredLength > maximumBytes) {
+    request.pause();
+    throw oversizedRequestError();
+  }
+  assertJsonContentType(request);
   const body = await readBody(request, maximumBytes, signal);
   if (!body.byteLength) {
     return {};
   }
+  const source = body.toString('utf8');
+  let parsed: unknown;
   try {
-    return icebergNumbers
-      ? parseIcebergJson(body.toString('utf8'))
-      : JSON.parse(body.toString('utf8'));
+    assertJsonNestingBounded(source);
+    parsed = icebergNumbers ? parseIcebergJson(source) : JSON.parse(source);
+    assertValidJsonStrings(parsed);
   } catch (error) {
     throw new HttpError(
       400,
       error instanceof Error ? error.message : 'Malformed JSON body',
     );
   }
+  return parsed;
 }
 
 export function sendJson(
@@ -259,6 +299,12 @@ export function icebergStatus(error: unknown): number {
   }
   if (isSQLiteBusy(error)) {
     return 503;
+  }
+  if (isFilesystemNameTooLong(error)) {
+    return 400;
+  }
+  if (isFilesystemNotFound(error)) {
+    return 404;
   }
   switch (getIcebergErrorCode(error)) {
     case 'INVALID_ARGUMENT':

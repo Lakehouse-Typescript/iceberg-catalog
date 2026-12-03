@@ -3,7 +3,7 @@ import {
   icebergLocalCatalog,
   SqlSession,
 } from 'iceberg-sql';
-import type { IcebergLocalCatalog, SqlLimits } from 'iceberg-sql';
+import type { SqlLimits } from 'iceberg-sql';
 import type { Namespace } from 'iceberg-typescript/sql';
 import type {
   CatalogLocationLock,
@@ -12,6 +12,7 @@ import type {
   ResourceAuthorizer,
 } from '../types.js';
 import type { TableMetadataValidator } from '../../metadata/guard.js';
+import type { CatalogSqlCatalog } from './catalog-types.js';
 import { assertSafeNamespace } from '../locations.js';
 import {
   HttpError,
@@ -42,7 +43,10 @@ import {
   writeSqlLine,
   writeSqlStream,
 } from './streaming.js';
-import { awaitWithSignal } from '../../shared/async-utils.js';
+import {
+  awaitWithSignal,
+  linkAbortSignals,
+} from '../../shared/async-utils.js';
 import { parseSqlPropertyUpdate } from './property-update.js';
 
 const defaultLimits = {
@@ -63,7 +67,7 @@ interface SqlRequestSettings {
 }
 
 export interface SqlRequestContext {
-  catalog: IcebergLocalCatalog;
+  catalog: CatalogSqlCatalog;
   settings: SqlRequestSettings;
   signal: AbortSignal;
   authorize: ResourceAuthorizer;
@@ -186,6 +190,7 @@ function createSession(
       context.validateTable,
       context.catalogLocationLock,
       context.catalogLocationLockSet,
+      namespace,
     )),
     namespace,
   );
@@ -209,9 +214,23 @@ async function runSqlStatement(
     sendJson(response, 200, encodeSqlValue(executionResult));
     return;
   }
-  const acceptsNdjson = request.headers.accept
-    ?.split(',')
-    .some((part) => part.trim().startsWith('application/x-ndjson'));
+  const acceptsNdjson = request.headers.accept?.split(',').some((part) => {
+    const [mediaType, ...parameters] = part.split(';');
+    if (mediaType?.trim().toLowerCase() !== 'application/x-ndjson') {
+      return false;
+    }
+    const quality = parameters.find((parameter) =>
+      /^\s*q\s*=/iu.test(parameter),
+    );
+    if (quality === undefined) {
+      return true;
+    }
+    const value = quality.slice(quality.indexOf('=') + 1).trim();
+    if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/u.test(value)) {
+      return false;
+    }
+    return Number(value) > 0;
+  });
   if (acceptsNdjson) {
     const streamResult = await awaitWithSignal(trackWork(session.stream(
       statement.sql,
@@ -318,9 +337,10 @@ export async function handleSqlRequest(
       'RequestTimeoutException',
     )), settings.timeoutMs);
   timeout?.unref();
-  const operationSignal = timeout === undefined
-    ? signal
-    : AbortSignal.any([signal, timeoutController.signal]);
+  const linkedSignal = timeout === undefined
+    ? undefined
+    : linkAbortSignals(signal, timeoutController.signal);
+  const operationSignal = linkedSignal?.signal ?? signal;
   const authorize: ResourceAuthorizer = (action, resource) =>
     awaitWithSignal(
       context.authorize(action, resource),
@@ -361,5 +381,6 @@ export async function handleSqlRequest(
     if (timeout !== undefined) {
       clearTimeout(timeout);
     }
+    linkedSignal?.dispose();
   }
 }

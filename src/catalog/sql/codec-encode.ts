@@ -27,6 +27,22 @@ function encodeNonFiniteNumber(number: number): unknown | undefined {
   return { $type: 'double', value: encodedValue };
 }
 
+function isTimestampValue(
+  record: Record<string, unknown>,
+): record is Record<string, unknown> & {
+  kind: 'timestamp';
+  epochNanoseconds: bigint;
+  withTimeZone: boolean;
+} {
+  return record.kind === 'timestamp' &&
+    typeof record.epochNanoseconds === 'bigint' &&
+    typeof record.withTimeZone === 'boolean' &&
+    (hasExactKeys(record, ['kind', 'epochNanoseconds', 'withTimeZone']) ||
+      (record.formatZone === true && hasExactKeys(record, [
+        'kind', 'epochNanoseconds', 'withTimeZone', 'formatZone',
+      ])));
+}
+
 function encodeStructuredValue(
   record: Record<string, unknown>,
 ): unknown | undefined {
@@ -88,12 +104,7 @@ function encodeStructuredValue(
       base64: Buffer.from(record.bytes).toString('base64'),
     };
   }
-  if (
-    record.kind === 'timestamp' &&
-    typeof record.epochNanoseconds === 'bigint' &&
-    typeof record.withTimeZone === 'boolean' &&
-    hasExactKeys(record, ['kind', 'epochNanoseconds', 'withTimeZone'])
-  ) {
+  if (isTimestampValue(record)) {
     return {
       $type: 'timestamp',
       value: formatTimestamp({

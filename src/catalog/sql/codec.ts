@@ -20,6 +20,8 @@ import {
 import { sqlRecordValue } from './codec-records.js';
 
 const maximumSqlValueDepth = 64;
+const minimumSqlBigint = -(1n << 63n);
+const maximumSqlBigint = (1n << 63n) - 1n;
 
 function decimalDigits(value: string | bigint): number {
   const digits = String(value).replace(/^[+-]/u, '').replace(/^0+/u, '');
@@ -105,10 +107,67 @@ function decodeBigintTag(tag: Record<string, unknown>): DecodedValue {
     throw new HttpError(400, 'Invalid bigint SQL parameter');
   }
   try {
-    return { matched: true, value: BigInt(tag.value) };
+    const value = BigInt(tag.value);
+    if (value < minimumSqlBigint || value > maximumSqlBigint) {
+      throw new RangeError('bigint parameter is outside signed 64-bit range');
+    }
+    return { matched: true, value };
   } catch {
     throw new HttpError(400, 'Invalid bigint SQL parameter');
   }
+}
+
+function daysFromCivil(year: bigint, month: number, day: number): bigint {
+  const adjustedYear = year - (month <= 2 ? 1n : 0n);
+  const era = adjustedYear >= 0n
+    ? adjustedYear / 400n
+    : (adjustedYear - 399n) / 400n;
+  const yearOfEra = adjustedYear - era * 400n;
+  const monthOfYear = BigInt(month) + (month > 2 ? -3n : 9n);
+  const dayOfYear = (153n * monthOfYear + 2n) / 5n + BigInt(day) - 1n;
+  const dayOfEra = yearOfEra * 365n + yearOfEra / 4n - yearOfEra / 100n +
+    dayOfYear;
+  return era * 146_097n + dayOfEra - 719_468n;
+}
+
+function decodeExpandedDate(
+  value: string,
+): ReturnType<typeof date> | undefined {
+  const match = /^([+-])(\d{6,})-(\d{2})-(\d{2})$/u.exec(value);
+  if (!match) {
+    return;
+  }
+  const sign = match[1];
+  const digits = match[2];
+  const month = Number(match[3]);
+  const day = Number(match[4]);
+  if (!sign || !digits) {
+    throw new HttpError(400, 'Invalid date SQL parameter');
+  }
+  let year = BigInt(digits);
+  if ((sign === '+' && year <= 9_999n) ||
+    (sign === '-' && year === 0n)) {
+    throw new HttpError(400, 'Invalid date SQL parameter');
+  }
+  if (sign === '-') {
+    year = -year;
+  }
+  const leap = year % 4n === 0n &&
+    (year % 100n !== 0n || year % 400n === 0n);
+  const monthLengths = [
+    31, leap ? 29 : 28, 31, 30, 31, 30,
+    31, 31, 30, 31, 30, 31,
+  ];
+  const monthLength = monthLengths[month - 1];
+  if (monthLength === undefined || day < 1 || day > monthLength) {
+    throw new HttpError(400, 'Invalid date SQL parameter');
+  }
+  const epochDay = daysFromCivil(year, month, day);
+  if (epochDay < BigInt(Number.MIN_SAFE_INTEGER) ||
+    epochDay > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new HttpError(400, 'Invalid date SQL parameter');
+  }
+  return date(Number(epochDay));
 }
 
 function decodeBinaryTag(tag: Record<string, unknown>): DecodedValue {
@@ -130,7 +189,19 @@ function decodeDateTag(tag: Record<string, unknown>): DecodedValue {
     !hasExactKeys(tag, ['$type', 'value'])) {
     throw new HttpError(400, 'Invalid date SQL parameter');
   }
-  return { matched: true, value: date(tag.value) };
+  try {
+    return { matched: true, value: date(tag.value) };
+  } catch {
+    try {
+      const expanded = decodeExpandedDate(tag.value);
+      if (expanded) {
+        return { matched: true, value: expanded };
+      }
+    } catch {
+      // Normalize parser and calendar errors to the SQL parameter contract.
+    }
+    throw new HttpError(400, 'Invalid date SQL parameter');
+  }
 }
 
 function decodeDecimalTag(tag: Record<string, unknown>): DecodedValue {
@@ -168,14 +239,21 @@ function decodeTimestampTag(tag: Record<string, unknown>): DecodedValue {
   if (tag.$type !== 'timestamp') {
     return noDecodedValue;
   }
+  const requiredKeys = ['$type', 'value', 'withTimeZone'];
+  const hasFormatZoneMarker = tag.formatZone === true &&
+    hasExactKeys(tag, [...requiredKeys, 'formatZone']);
   if (typeof tag.value !== 'string' ||
-    !hasExactKeys(tag, ['$type', 'value', 'withTimeZone']) ||
+    !(hasExactKeys(tag, requiredKeys) || hasFormatZoneMarker) ||
     typeof tag.withTimeZone !== 'boolean') {
     throw new HttpError(400, 'Invalid timestamp SQL parameter');
   }
+  const text = tag.withTimeZone &&
+      !/(?:Z|[+-]\d{2}:\d{2}(?::\d{2})?)$/iu.test(tag.value)
+    ? `${tag.value}Z`
+    : tag.value;
   return {
     matched: true,
-    value: timestamp(tag.value, tag.withTimeZone),
+    value: timestamp(text, tag.withTimeZone),
   };
 }
 
@@ -230,17 +308,18 @@ function decodeMapTag(
     !hasExactKeys(tag, ['$type', 'entries'])) {
     throw new HttpError(400, 'Invalid map SQL parameter');
   }
-  const entries: [unknown, unknown][] = [];
+  const value = new Map<unknown, unknown>();
   for (const pair of tag.entries) {
     if (!isUnknownArray(pair) || pair.length !== 2) {
       throw new HttpError(400, 'Invalid map SQL parameter');
     }
-    entries.push([
-      decodeSqlValueAtDepth(pair[0], depth + 1),
-      decodeSqlValueAtDepth(pair[1], depth + 1),
-    ]);
+    const key = decodeSqlValueAtDepth(pair[0], depth + 1);
+    if (value.has(key)) {
+      throw new HttpError(400, 'Duplicate map key in SQL parameter');
+    }
+    value.set(key, decodeSqlValueAtDepth(pair[1], depth + 1));
   }
-  return { matched: true, value: new Map(entries) };
+  return { matched: true, value };
 }
 
 function decodeRecordTag(
@@ -335,9 +414,14 @@ function toSqlValue(candidate: unknown, depth = 0): SqlValue {
       'SQL parameter nesting exceeds the supported depth',
     );
   }
+  if (typeof candidate === 'bigint') {
+    if (candidate < minimumSqlBigint || candidate > maximumSqlBigint) {
+      throw new HttpError(400, 'Invalid bigint SQL parameter');
+    }
+    return candidate;
+  }
   if (candidate === null || typeof candidate === 'boolean' ||
-    typeof candidate === 'number' || typeof candidate === 'bigint' ||
-    typeof candidate === 'string') {
+    typeof candidate === 'number' || typeof candidate === 'string') {
     return candidate;
   }
   if (isUnknownMap(candidate)) {

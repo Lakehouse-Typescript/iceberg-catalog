@@ -4,6 +4,8 @@ import type { SqlErrorCode } from 'iceberg-sql';
 import {
   getIcebergErrorCode,
   HttpError,
+  isFilesystemNameTooLong,
+  isFilesystemNotFound,
   isSQLiteBusy,
   sendJson,
 } from '../../shared/http-utils.js';
@@ -12,8 +14,9 @@ export function sqlStatus(error: unknown): number {
   if (error instanceof HttpError) {
     return error.status;
   }
-  if (isSQLiteBusy(error)) {
-    return 503;
+  const fileStatus = sqlFileSystemStatus(error);
+  if (fileStatus !== undefined) {
+    return fileStatus;
   }
   const icebergCode = getIcebergErrorCode(error);
   if (icebergCode === 'FILE_NOT_FOUND') {
@@ -54,6 +57,18 @@ export function sqlStatus(error: unknown): number {
       return 501;
     default:
       return 500;
+  }
+}
+
+function sqlFileSystemStatus(error: unknown): number | undefined {
+  if (isSQLiteBusy(error)) {
+    return 503;
+  }
+  if (isFilesystemNameTooLong(error)) {
+    return 400;
+  }
+  if (isFilesystemNotFound(error)) {
+    return 404;
   }
 }
 
@@ -182,6 +197,7 @@ function sqlCodeForIcebergError(error: unknown): SqlErrorCode | undefined {
     case 'INVALID_ARGUMENT':
       return 'INVALID_ARGUMENT';
     case 'INVALID_METADATA':
+      return 'INVALID_ARGUMENT';
     case 'INVALID_RESPONSE':
       return 'INVALID_RESPONSE';
     case 'INVALID_OPERATION':
@@ -202,6 +218,9 @@ function sqlCodeForIcebergError(error: unknown): SqlErrorCode | undefined {
 }
 
 export function sqlErrorCode(error: unknown): SqlErrorCode {
+  if (isFilesystemNotFound(error)) {
+    return 'TABLE_NOT_FOUND';
+  }
   const code = getSqlErrorCode(error);
   if (code) {
     return code;

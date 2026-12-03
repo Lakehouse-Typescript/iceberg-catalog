@@ -1,3 +1,4 @@
+import type { FSWatcher } from 'node:fs';
 import type { FileIO } from 'iceberg-typescript/storage';
 import { localFileIO } from 'iceberg-typescript/storage';
 import {
@@ -5,13 +6,11 @@ import {
   stringifyIcebergJson,
 } from 'iceberg-typescript/metadata';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
-import type { TableMetadata } from 'iceberg-typescript/metadata';
 import type {
   CatalogFileIO,
   CatalogTableHandle,
   IcebergCatalogBackend,
   SnapshotValidationCache,
-  SnapshotValidationCacheEntry,
   SnapshotValidationDependency,
 } from '../catalog/types.js';
 import {
@@ -21,12 +20,14 @@ import {
 import {
   assertSafeIdentifier,
   loadNamespaceLocation,
+  resolveTableLocation,
 } from '../catalog/locations.js';
 import type { LocationChecker } from '../catalog/locations.js';
 import { LruMap } from '../shared/lru-map.js';
 import {
   hasValidMetadataCache,
   loadValidSnapshotBatches,
+  metadataCacheFreshness,
 } from './cache-lookups.js';
 import type {
   InFlightMetadataValidation,
@@ -36,26 +37,29 @@ import {
   canonicalStoragePath,
   createMetadataCacheKey,
   createSnapshotBatches,
-  currentFileVersions,
   parentStoragePath,
   referencedMetadataPaths,
   snapshotValidationBatchSize,
-  snapshotManifestRoots,
 } from './validation-support.js';
 import type {
   MetadataValidationRecord,
   SnapshotValidationBatch,
   SnapshotValidationRecord,
 } from './validation-support.js';
-import { validateSnapshotBatch } from './validation-batch.js';
 import { HttpError } from '../shared/http-utils.js';
+import {
+  validatedIndexedTableLocation,
+} from './validation-location-fallback.js';
 import { localFileVersion } from './local-file-version.js';
-import { stableBatchDependencies } from './validation-stability.js';
 import { coalesceMetadataValidation } from './validation-flight.js';
+import { validatePendingBatches } from './validation-pending.js';
+import {
+  disposeValidationWatchers,
+  settleValidationWatchEvents,
+  watchValidationDependencies,
+} from './validation-watch.js';
 
 const defaultMaximumValidatedSnapshots = 100_000;
-const maximumSnapshotValidationEntries = 10_000_000;
-const defaultMaximumPersistedSnapshots = 1_000_000;
 const maximumCachedMetadataEntries = 10_000;
 const maximumSnapshotValidationCacheBytes = 32 * 1024 * 1024;
 const maximumMetadataValidationCacheBytes = 16 * 1024 * 1024;
@@ -74,8 +78,9 @@ function estimatedSnapshotRecordBytes(
   record: SnapshotValidationRecord,
   key: string,
 ): number {
-  return 64 + key.length * 2 + record.snapshotCount * 8 +
-    estimatedDependencyBytes(record.dependencies);
+  return 64 + key.length * 2 + (record.root?.length ?? 0) * 2 +
+    record.snapshotCount * 8 +
+    64 + (record.dependencies?.length ?? 0) * 8;
 }
 
 function estimatedMetadataRecordBytes(
@@ -83,7 +88,10 @@ function estimatedMetadataRecordBytes(
   key: string,
 ): number {
   return 64 + key.length * 2 + record.root.length * 2 +
-    estimatedDependencyBytes(record.dependencies);
+    estimatedDependencyBytes(record.dependencies) +
+    record.guardedPaths.reduce((bytes, path) => bytes + path.length * 2, 0) +
+    record.snapshotKeys.reduce((bytes, snapshotKey) =>
+      bytes + snapshotKey.length * 2, 0);
 }
 
 export interface TableMetadataValidator {
@@ -92,17 +100,7 @@ export interface TableMetadataValidator {
     table: CatalogTableHandle,
     options?: { signal?: AbortSignal | undefined },
   ): Promise<void>;
-}
-
-interface PendingValidationContext {
-  readonly context: ValidationContext;
-  readonly metadata: TableMetadata;
-  readonly batches: readonly SnapshotValidationBatch[];
-  readonly pendingBatches: readonly SnapshotValidationBatch[];
-  readonly root: string;
-  readonly directDirectories: ReadonlySet<string>;
-  readonly withinRoot: LocationChecker;
-  readonly signal: AbortSignal | undefined;
+  dispose?(): void;
 }
 
 export function createTableMetadataValidator(
@@ -110,7 +108,10 @@ export function createTableMetadataValidator(
   fileIO: FileIO,
   maximumValidatedSnapshots = defaultMaximumValidatedSnapshots,
   persistentCache?: SnapshotValidationCache,
-  catalog?: Pick<IcebergCatalogBackend, 'loadNamespace'>,
+  catalog?: Pick<
+    IcebergCatalogBackend,
+    'loadNamespace' | 'listTableLocations' | 'listTables' | 'loadTable'
+  >,
 ): TableMetadataValidator {
   const maximumSnapshots = Number.isSafeInteger(maximumValidatedSnapshots) &&
       maximumValidatedSnapshots > 0
@@ -140,10 +141,20 @@ export function createTableMetadataValidator(
       maximumMetadataValidationCacheBytes,
       estimatedMetadataRecordBytes,
     ),
+    latestMetadataCacheKeys: new Map<string, string>(),
     inFlight: new Map<string, InFlightMetadataValidation>(),
+    validationDependencyPool: new Map<string, SnapshotValidationDependency>(),
+    watchLocalFiles: fileIO === localFileIO,
+    fileWatchers: new Map<string, FSWatcher>(),
+    failedWatchDirectories: new Set<string>(),
+    watchedDependencies: new Map<string, Set<string>>(),
+    dirtyDependencies: new Set<string>(),
+    unwatchedDependencies: new Set<string>(),
   };
-  return (identifier, table, options = {}) =>
+  const validate: TableMetadataValidator = (identifier, table, options = {}) =>
     validateTableMetadata(context, identifier, table, options.signal);
+  validate.dispose = () => disposeValidationWatchers(context);
+  return validate;
 }
 
 async function validateTableMetadata(
@@ -208,16 +219,28 @@ async function validateTableMetadataUnshared(
       signal,
     )
     : undefined;
-  const withinRoot = await validateTableStorageLocations(
+  const baseWithinRoot = await validateTableStorageLocations(
     context.warehouse,
     table,
     namespaceLocation,
   );
-  await assertPathsWithin(
+  const indexedTableLocation = await validatedIndexedTableLocation(
+    context.catalog,
+    identifier,
     root,
-    referencedMetadataPaths(tableMetadata),
-    withinRoot,
     signal,
+  );
+  const withinRoot = indexedTableLocation === undefined
+    ? baseWithinRoot
+    : await validateTableStorageLocations(
+      context.warehouse,
+      table,
+      namespaceLocation,
+      indexedTableLocation,
+    );
+  const referencedPaths = referencedMetadataPaths(tableMetadata);
+  const guardedPaths = [...referencedPaths].map((path) =>
+    canonicalStoragePath(resolveTableLocation(root, path))
   );
   const serializedMetadata = stringifyIcebergJson(tableMetadata);
   const metadataCacheKey = createMetadataCacheKey(
@@ -229,258 +252,173 @@ async function validateTableMetadataUnshared(
   const directDirectories = new Set(
     metadataDirectory ? [metadataDirectory] : [],
   );
+  await settleValidationWatchEvents(context, context.warehouse);
   if (await hasValidMetadataCache(
     context,
     metadataCacheKey,
     root,
-    withinRoot,
-    signal,
-    directDirectories,
   )) {
     return;
   }
+  await assertPathsWithin(root, referencedPaths, withinRoot, signal);
+  for (const path of guardedPaths) {
+    context.dirtyDependencies.delete(path);
+  }
+  await validateSnapshotMetadata(
+    context,
+    serializedMetadata,
+    metadataCacheKey,
+    root,
+    directDirectories,
+    withinRoot,
+    signal,
+    guardedPaths,
+  );
+}
+
+async function validateSnapshotMetadata(
+  context: ValidationContext,
+  serializedMetadata: string,
+  metadataCacheKey: string,
+  root: string,
+  directDirectories: ReadonlySet<string>,
+  withinRoot: LocationChecker,
+  signal: AbortSignal | undefined,
+  guardedPaths: readonly string[],
+): Promise<void> {
   const metadata = parseMetadata(serializedMetadata);
   const batches = createSnapshotBatches(metadata, root);
-  const validBatches = await loadValidSnapshotBatches(
+  const previousMetadata = findReusableMetadataRecord(
     context,
+    canonicalStoragePath(root),
     batches,
+  );
+  const previousSnapshotKeys = new Set(
+    previousMetadata?.snapshotKeys ?? [],
+  );
+  const batchesToValidate = previousMetadata
+    ? batches.filter((batch) => !previousSnapshotKeys.has(batch.key))
+    : batches;
+  const cachedBatches = await loadValidSnapshotBatches(
+    context,
+    batchesToValidate,
     root,
     withinRoot,
     signal,
     directDirectories,
   );
-  const pendingBatches = batches.filter(
-    (batch) => !validBatches.has(batch.key),
+  const knownVersions = new Map(
+    previousMetadata?.dependencies.map((dependency) => [
+      dependency.path,
+      dependency,
+    ]) ?? [],
   );
+  for (const [path, version] of cachedBatches.versions) {
+    knownVersions.set(path, version);
+  }
+  const pendingBatches = batchesToValidate.filter(
+    (batch) => !cachedBatches.keys.has(batch.key),
+  );
+  let pendingValidated = new Set<string>();
   if (pendingBatches.length) {
-    await validatePendingBatches({
+    pendingValidated = await validatePendingBatches({
       context,
       metadata,
-      batches,
       pendingBatches,
       root,
       directDirectories,
       withinRoot,
       signal,
+      knownVersions,
     });
   }
-  await cacheValidatedMetadata(
-    context,
-    metadataCacheKey,
-    batches,
-    root,
-    directDirectories,
-    withinRoot,
-    signal,
-  );
-}
-
-async function validatePendingBatches(
-  details: PendingValidationContext,
-): Promise<void> {
-  const {
-    context,
-    pendingBatches,
-    metadata,
-    root,
-    withinRoot,
-    signal,
-  } = details;
-  const snapshotMetadata = {
-    ...metadata,
-    statistics: [],
-    'partition-statistics': [],
-    'metadata-log': [],
-  };
-  const observedVersions = new Map<string, SnapshotValidationDependency>();
-  const readManifests = new Set<string>();
-  const workBudget = {
-    maximum: maximumSnapshotValidationEntries,
-    count: 0,
-  };
-  const versionedBefore = await readVersionedManifestRoots(details);
-  for (const batch of pendingBatches) {
-    const dependencies = await validateSnapshotBatch(
-      context.fileIO,
-      snapshotMetadata,
-      batch,
+  const validatedKeys = new Set([
+    ...previousSnapshotKeys,
+    ...cachedBatches.keys,
+    ...pendingValidated,
+  ]);
+  if (batches.every((batch) => validatedKeys.has(batch.key))) {
+    await cacheValidatedMetadata(
+      context,
+      metadataCacheKey,
       root,
-      withinRoot,
-      signal,
-      observedVersions,
-      workBudget,
-      readManifests,
+      batches.map((batch) => batch.key),
+      previousMetadata?.validatedAt,
+      knownVersions,
+      guardedPaths,
     );
-    if (dependencies) {
-      await cacheStableSnapshotBatch(
-        details,
-        batch,
-        dependencies,
-        observedVersions,
-        versionedBefore,
-      );
-    }
   }
 }
 
-async function readVersionedManifestRoots(
-  details: PendingValidationContext,
-): Promise<ReadonlyMap<string, SnapshotValidationDependency> | undefined> {
-  return currentFileVersions(
-    details.context.fileIO,
-    details.root,
-    versionedManifestPaths(details),
-    details.signal,
-    details.withinRoot,
-    details.directDirectories,
-  );
-}
-
-function* versionedManifestPaths(
-  details: PendingValidationContext,
-): Generator<string, void, unknown> {
-  for (const batch of details.pendingBatches) {
-    yield* snapshotManifestRoots(batch, details.root);
-  }
-}
-
-async function cacheStableSnapshotBatch(
-  details: PendingValidationContext,
-  batch: SnapshotValidationBatch,
-  paths: ReadonlySet<string>,
-  observedVersions: ReadonlyMap<string, SnapshotValidationDependency>,
-  versionedBefore:
-    ReadonlyMap<string, SnapshotValidationDependency> | undefined,
-): Promise<void> {
-  const {
-    context,
-    root,
-    signal,
-    withinRoot,
-    directDirectories,
-  } = details;
-  const versions = await currentFileVersions(
-    context.fileIO,
-    root,
-    paths,
-    signal,
-    withinRoot,
-    directDirectories,
-  );
-  const stable = stableBatchDependencies(
-    paths,
-    versions,
-    versionedBefore,
-    observedVersions,
-  );
-  if (!stable) {
-    return;
-  }
-  context.validated.set(batch.key, {
-    snapshotCount: batch.snapshots.length,
-    dependencies: stable,
-  });
-  await savePersistentBatchEntries(
-    context,
-    [{ key: batch.key, dependencies: stable }],
-    signal,
-  );
-}
-
-async function savePersistentBatchEntries(
+function findReusableMetadataRecord(
   context: ValidationContext,
-  entries: readonly SnapshotValidationCacheEntry[],
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  if (!context.persistentCache || !entries.length) {
+  root: string,
+  batches: readonly SnapshotValidationBatch[],
+): MetadataValidationRecord | undefined {
+  const key = context.latestMetadataCacheKeys.get(root);
+  if (!key) {
     return;
   }
-  try {
-    const maximumEntries = Math.ceil(
-      Math.max(context.maximumSnapshots, defaultMaximumPersistedSnapshots) /
-        context.batchSize,
-    );
-    await context.persistentCache.save(entries, maximumEntries);
-  } catch (error) {
-    if (signal?.aborted) {
-      throw signal.reason ?? error;
-    }
+  const record = context.validatedMetadata.get(key);
+  if (!record) {
+    context.latestMetadataCacheKeys.delete(root);
+    return;
   }
+  context.latestMetadataCacheKeys.delete(root);
+  context.latestMetadataCacheKeys.set(root, key);
+  const currentKeys = new Set(batches.map((batch) => batch.key));
+  const now = performance.now();
+  if (
+    record.root !== root ||
+    now - record.validatedAt >= metadataCacheFreshness(context, record) ||
+    record.dependencies.some((dependency) =>
+      context.dirtyDependencies.has(dependency.path)
+    ) ||
+    record.guardedPaths.some((path) => context.dirtyDependencies.has(path)) ||
+    !record.snapshotKeys.every((snapshotKey) => currentKeys.has(snapshotKey))
+  ) {
+    return;
+  }
+  return record;
 }
 
 async function cacheValidatedMetadata(
   context: ValidationContext,
   metadataCacheKey: string,
-  batches: readonly SnapshotValidationBatch[],
   root: string,
-  directDirectories: ReadonlySet<string>,
-  withinRoot: LocationChecker,
-  signal: AbortSignal | undefined,
+  snapshotKeys: readonly string[],
+  previousValidatedAt: number | undefined,
+  knownVersions: ReadonlyMap<string, SnapshotValidationDependency>,
+  guardedPaths: readonly string[],
 ): Promise<void> {
-  const allDependencies = collectAllBatchDependencies(context, batches);
-  if (!allDependencies) {
-    return;
-  }
-  const currentVersions = await currentFileVersions(
-    context.fileIO,
-    root,
-    allDependencies.keys(),
-    signal,
-    withinRoot,
-    directDirectories,
-  );
-  if (!currentVersions) {
-    return;
-  }
-  const completeDependencies: SnapshotValidationDependency[] = [];
-  for (const dependency of allDependencies.values()) {
-    const currentDependency = dependency.version
-      ? dependency
-      : currentVersions.get(canonicalStoragePath(dependency.path));
-    if (!currentDependency) {
-      return;
-    }
-    completeDependencies.push(currentDependency);
-  }
-  if (!metadataVersionsMatch(allDependencies, currentVersions)) {
-    return;
-  }
+  const completeDependencies = [...knownVersions.values()];
+  const now = performance.now();
   context.validatedMetadata.set(metadataCacheKey, {
     root: canonicalStoragePath(root),
     dependencies: completeDependencies,
+    guardedPaths,
+    snapshotKeys,
+    validatedAt: previousValidatedAt === undefined
+      ? now
+      : Math.min(previousValidatedAt, now),
   });
-}
-
-function collectAllBatchDependencies(
-  context: ValidationContext,
-  batches: readonly SnapshotValidationBatch[],
-): Map<string, SnapshotValidationDependency> | undefined {
-  const dependencies = new Map<string, SnapshotValidationDependency>();
-  for (const batch of batches) {
-    const record = context.validated.get(batch.key);
-    if (!record?.dependencies?.length) {
-      return;
-    }
-    for (const dependency of record.dependencies) {
-      dependencies.set(canonicalStoragePath(dependency.path), dependency);
+  const canonicalRoot = canonicalStoragePath(root);
+  if (context.validatedMetadata.has(metadataCacheKey)) {
+    context.latestMetadataCacheKeys.delete(canonicalRoot);
+    context.latestMetadataCacheKeys.set(canonicalRoot, metadataCacheKey);
+    while (
+      context.latestMetadataCacheKeys.size > maximumCachedMetadataEntries
+    ) {
+      const oldestRoot = context.latestMetadataCacheKeys.keys().next().value;
+      if (oldestRoot === undefined) {
+        break;
+      }
+      context.latestMetadataCacheKeys.delete(oldestRoot);
     }
   }
-  return dependencies;
-}
-
-function metadataVersionsMatch(
-  allDependencies: ReadonlyMap<string, SnapshotValidationDependency>,
-  currentByPath: ReadonlyMap<string, SnapshotValidationDependency>,
-): boolean {
-  for (const dependency of allDependencies.values()) {
-    if (!dependency.version) {
-      continue;
-    }
-    const now = currentByPath.get(canonicalStoragePath(dependency.path));
-    if (now?.version !== dependency.version ||
-      now.lastModifiedMs !== dependency.lastModifiedMs) {
-      return false;
-    }
-  }
-  return true;
+  await watchValidationDependencies(
+    context,
+    completeDependencies,
+    guardedPaths,
+  );
 }

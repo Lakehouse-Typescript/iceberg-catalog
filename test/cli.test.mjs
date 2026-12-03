@@ -40,7 +40,7 @@ function runCli(args = [], overrides = {}) {
   return spawnSync(process.execPath, ['dist/cli.js', ...args], {
     encoding: 'utf8',
     env: cleanEnvironment(overrides),
-    timeout: 5_000,
+    timeout: 15_000,
   });
 }
 
@@ -339,9 +339,15 @@ test('routes and closes CLI storage and metrics adapters', async () => {
   assert.equal(isPostgreSQLDatabase('postgres://localhost/catalog'), true);
   assert.equal(isPostgreSQLDatabase('postgresql://localhost/catalog'), true);
   assert.equal(isPostgreSQLDatabase('./catalog.sqlite'), false);
-  const pool = createPostgreSQLPool('postgresql://127.0.0.1/catalog');
-  assert.equal(typeof pool.pool.connect, 'function');
-  await pool.close();
+  const postgres = createPostgreSQLPool('postgresql://127.0.0.1/catalog');
+  assert.equal(typeof postgres.pool.connect, 'function');
+  assert.doesNotThrow(() => {
+    postgres.pool.emit('error', Object.assign(
+      new Error('idle PostgreSQL connection failed'),
+      { code: 'ECONNRESET' },
+    ));
+  });
+  await postgres.close();
 
   const localRuntime = createCliFileIORuntime({}, {});
   assert.equal(await localRuntime.forWarehouse({

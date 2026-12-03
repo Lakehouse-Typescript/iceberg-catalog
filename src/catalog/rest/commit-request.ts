@@ -24,10 +24,16 @@ import {
 export {
   parseCreatePartitionSpec,
   parseCreateSchema,
+  parseCreateTableSchema,
   parseCreateSortOrder,
+  reassignCreatePartitionSpec,
+  reassignCreateSortOrder,
 } from './commit-metadata.js';
 
-function parseCommitRequirement(requirementInput: unknown): CommitRequirement {
+function parseCommitRequirement(
+  requirementInput: unknown,
+  expectedMetadataLocation?: unknown,
+): CommitRequirement | undefined {
   if (!isRecord(requirementInput) ||
     typeof requirementInput.type !== 'string') {
     throw new HttpError(400, 'Each commit requirement must have a type');
@@ -40,6 +46,24 @@ function parseCommitRequirement(requirementInput: unknown): CommitRequirement {
         type: 'assert-table-uuid',
         uuid: requiredString(requirementInput.uuid, 'uuid'),
       };
+    case 'assert-metadata-location': {
+      const metadataLocation = requiredString(
+        requirementInput['metadata-location'],
+        'metadata-location',
+      );
+      if (
+        typeof expectedMetadataLocation !== 'string' ||
+        metadataLocation !== expectedMetadataLocation
+      ) {
+        throw new HttpError(
+          400,
+          'assert-metadata-location must match expected-metadata-location',
+        );
+      }
+      // The location guard is enforced against the current catalog pointer
+      // by assertExpectedMetadataLocation before applying the commit.
+      return;
+    }
     case 'assert-ref-snapshot-id':
       return {
         type: 'assert-ref-snapshot-id',
@@ -340,15 +364,22 @@ function parseTableUpdate(updateCandidate: unknown): TableUpdate {
 
 export function parseCommitRequirements(
   rawRequirements: unknown,
+  expectedMetadataLocation?: unknown,
 ): CommitRequirement[] {
-  if (!Array.isArray(rawRequirements)) {
+  if (!isUnknownArray(rawRequirements)) {
     throw new HttpError(400, 'requirements must be an array');
   }
-  return rawRequirements.map(parseCommitRequirement);
+  return rawRequirements.flatMap((requirement: unknown) => {
+    const parsed = parseCommitRequirement(
+      requirement,
+      expectedMetadataLocation,
+    );
+    return parsed ? [parsed] : [];
+  });
 }
 
 export function parseTableUpdates(rawUpdates: unknown): TableUpdate[] {
-  if (!Array.isArray(rawUpdates)) {
+  if (!isUnknownArray(rawUpdates)) {
     throw new HttpError(400, 'updates must be an array');
   }
   return rawUpdates.map(parseTableUpdate);

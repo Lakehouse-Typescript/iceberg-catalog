@@ -6,7 +6,7 @@ import type { IcebergServerOptions } from '../types.js';
 const defaultAllowedHosts: readonly string[] = [
   'localhost',
   '127.0.0.1',
-  '::1',
+  '[::1]',
 ];
 const normalizedHosts = new Map<string, string | null>();
 const allowedHostnamesByOptions = new WeakMap<

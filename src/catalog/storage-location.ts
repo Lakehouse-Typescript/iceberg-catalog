@@ -10,6 +10,11 @@ import {
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const uriScheme = /^[a-z][a-z\d+.-]*:/iu;
+const normalizedLocationCache = new Map<
+  string,
+  NormalizedStorageLocation | null
+>();
+const normalizedLocationCacheLimit = 4_096;
 
 export interface RemoteLocation {
   origin: string;
@@ -37,6 +42,34 @@ export function normalizeStorageLocation(
   input: string | URL,
 ): NormalizedStorageLocation | undefined {
   const source = input instanceof URL ? input.href : input;
+  const cacheable = input instanceof URL || isAbsolute(source) ||
+    uriScheme.test(source);
+  if (cacheable && normalizedLocationCache.has(source)) {
+    const cached = normalizedLocationCache.get(source);
+    normalizedLocationCache.delete(source);
+    normalizedLocationCache.set(source, cached ?? null);
+    return cached ? cloneNormalizedLocation(cached) : undefined;
+  }
+  const normalized = normalizeStorageLocationUncached(source);
+  if (cacheable) {
+    const cached = normalized
+      ? freezeNormalizedLocation(normalized)
+      : null;
+    normalizedLocationCache.set(source, cached);
+    while (normalizedLocationCache.size > normalizedLocationCacheLimit) {
+      const oldest = normalizedLocationCache.keys().next();
+      if (oldest.done) {
+        break;
+      }
+      normalizedLocationCache.delete(oldest.value);
+    }
+  }
+  return normalized;
+}
+
+function normalizeStorageLocationUncached(
+  source: string,
+): NormalizedStorageLocation | undefined {
   const localPaths = localPathCandidates(source);
   if (localPaths) {
     return normalizeLocalLocation(source, localPaths);
@@ -48,6 +81,31 @@ export function normalizeStorageLocation(
     return normalizeAzureLocation(source);
   }
   return normalizeRemoteLocation(source);
+}
+
+function cloneNormalizedLocation(
+  location: NormalizedStorageLocation,
+): NormalizedStorageLocation {
+  return {
+    ...location,
+    ...(location.indexOrigins && {
+      indexOrigins: [...location.indexOrigins],
+    }),
+    ...(location.localPaths && { localPaths: [...location.localPaths] }),
+  };
+}
+
+function freezeNormalizedLocation(
+  location: NormalizedStorageLocation,
+): NormalizedStorageLocation {
+  const frozen = cloneNormalizedLocation(location);
+  if (frozen.indexOrigins) {
+    Object.freeze(frozen.indexOrigins);
+  }
+  if (frozen.localPaths) {
+    Object.freeze(frozen.localPaths);
+  }
+  return Object.freeze(frozen);
 }
 
 function normalizeLocalLocation(
@@ -219,7 +277,7 @@ function localPathCandidates(location: string): readonly string[] | undefined {
   }
   if (/^file:/iu.test(location)) {
     try {
-      return [resolve(fileURLToPath(location))];
+      return [resolve(fileURLToPath(escapeLiteralFileDelimiters(location)))];
     } catch {
       return;
     }
@@ -231,9 +289,12 @@ function localPathCandidates(location: string): readonly string[] | undefined {
 
 function legacyFileUrlPaths(location: string): readonly string[] {
   const literal = location.slice('file:'.length);
+  if (/%25/iu.test(literal)) {
+    return [resolve(literal)];
+  }
   let decoded: string | undefined;
   try {
-    decoded = fileURLToPath(location);
+    decoded = fileURLToPath(escapeLiteralFileDelimiters(location));
   } catch {
     decoded = undefined;
   }
@@ -241,6 +302,19 @@ function legacyFileUrlPaths(location: string): readonly string[] {
     return [resolve(literal), resolve(decoded)];
   }
   return [resolve(literal)];
+}
+
+export function escapeLiteralFileDelimiters(location: string): string {
+  const pathStart = location.startsWith('file://')
+    ? location.indexOf('/', 'file://'.length)
+    : 'file:'.length;
+  if (pathStart < 0) {
+    return location;
+  }
+  return location.slice(0, pathStart) +
+    location.slice(pathStart).replace(/[?#]/gu, (value) =>
+      value === '?' ? '%3F' : '%23'
+    );
 }
 
 function hasEncodedParentSegment(path: string): boolean {

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { CatalogManagementAction } from '../management-types.js';
 import type {
   CatalogMaintenancePolicy,
   CatalogMaintenancePolicyContent,
@@ -15,6 +16,7 @@ import {
   sendJson,
 } from '../../shared/http-utils.js';
 import { isRecord, isStringArray } from '../../shared/value-utils.js';
+import { createServerFetchRequest } from './server-rest-bridge.js';
 
 const maximumPageSize = 1000;
 const defaultMaintenancePolicyPageSize = 100;
@@ -50,12 +52,27 @@ export async function maintenanceManagementRoute(
   ) {
     switch (context.request.method) {
       case 'GET':
+        await authorizeManagementAction(
+          context,
+          'maintenance-policy.list',
+          'read',
+        );
         await listMaintenancePolicies(context, url);
         return true;
       case 'PUT':
+        await authorizeManagementAction(
+          context,
+          'maintenance-policy.put',
+          'write',
+        );
         await putMaintenancePolicy(context);
         return true;
       case 'DELETE':
+        await authorizeManagementAction(
+          context,
+          'maintenance-policy.delete',
+          'write',
+        );
         await deleteMaintenancePolicy(context);
         return true;
     }
@@ -66,6 +83,11 @@ export async function maintenanceManagementRoute(
     resourcePath[1] === 'resolve' &&
     context.request.method === 'POST'
   ) {
+    await authorizeManagementAction(
+      context,
+      'maintenance-policy.resolve',
+      'read',
+    );
     await resolveMaintenancePolicies(context);
     return true;
   }
@@ -73,17 +95,41 @@ export async function maintenanceManagementRoute(
     resourcePath.length === 2 && resourcePath[0] === 'tasks' &&
     resourcePath[1] === 'stats' && context.request.method === 'GET'
   ) {
+    await authorizeManagementAction(context, 'task.stats', 'read');
     await maintenanceTaskStats(context);
     return true;
   }
   throw new HttpError(404, 'Management route not found', 'NotFoundException');
 }
 
+async function authorizeManagementAction(
+  context: MaintenanceManagementContext,
+  action: CatalogManagementAction,
+  access: 'read' | 'write',
+): Promise<void> {
+  await context.authorize(access, { kind: 'catalog' });
+  const management = context.options.authorizationManagement;
+  const authorize = management
+    ? management.authorize
+    : undefined;
+  if (!authorize || !await authorize({
+    request: createServerFetchRequest(context),
+    action,
+    warehouseId: context.options.catalog.name,
+    catalogId: context.options.catalog.name,
+  })) {
+    throw new HttpError(
+      403,
+      'This management action is not allowed',
+      'ForbiddenException',
+    );
+  }
+}
+
 async function listMaintenancePolicies(
   context: MaintenanceManagementContext,
   url: URL,
 ): Promise<void> {
-  await context.authorize('read', { kind: 'catalog' });
   const listPage = context.options.catalog.listMaintenancePoliciesPage;
   if (!listPage) {
     unsupported('Maintenance policy storage');
@@ -112,7 +158,6 @@ async function listMaintenancePolicies(
 async function putMaintenancePolicy(
   context: MaintenanceManagementContext,
 ): Promise<void> {
-  await context.authorize('write', { kind: 'catalog' });
   const body = await readJson(
     context.request,
     context.options.limits?.http?.maxRequestBodyBytes ??
@@ -143,7 +188,6 @@ async function putMaintenancePolicy(
 async function deleteMaintenancePolicy(
   context: MaintenanceManagementContext,
 ): Promise<void> {
-  await context.authorize('write', { kind: 'catalog' });
   const body = await readJson(
     context.request,
     context.options.limits?.http?.maxRequestBodyBytes ??
@@ -175,7 +219,6 @@ async function deleteMaintenancePolicy(
 async function resolveMaintenancePolicies(
   context: MaintenanceManagementContext,
 ): Promise<void> {
-  await context.authorize('read', { kind: 'catalog' });
   const body = await readJson(
     context.request,
     context.options.limits?.http?.maxRequestBodyBytes ??
@@ -200,7 +243,6 @@ async function resolveMaintenancePolicies(
 async function maintenanceTaskStats(
   context: MaintenanceManagementContext,
 ): Promise<void> {
-  await context.authorize('read', { kind: 'catalog' });
   const getStats = context.options.catalog.getTaskQueueStats;
   if (!getStats) {
     unsupported('Task queue statistics');

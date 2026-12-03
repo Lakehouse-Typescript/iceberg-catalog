@@ -35,6 +35,7 @@ import {
 } from './commit-request.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
+  clientMetadataValidationFailure,
   loadValidatedTable,
   noSuchResource,
 } from './route-utils.js';
@@ -43,10 +44,11 @@ import type {
 } from '../types.js';
 import { runIdempotentMutation } from './idempotency.js';
 import {
-  commitStateUnknownError,
+  committedTableResponseWithoutCredentials,
   tableResponseWithStorageCredentials,
 } from './storage-vending.js';
 import { applyTableCreateCommit } from './create-table-commit.js';
+import { backendValidatesTableMetadata } from '../backend-validation.js';
 
 const maximumTableCommitRetries = 4;
 const minimumTableCommitRetryWaitMs = 5;
@@ -78,7 +80,10 @@ export async function commitTable(
     !Array.isArray(body.updates)) {
     throw new HttpError(400, 'Commit requires requirements and updates');
   }
-  const requirements = parseCommitRequirements(body.requirements);
+  const requirements = parseCommitRequirements(
+    body.requirements,
+    body['expected-metadata-location'],
+  );
   const updates = parseTableUpdates(body.updates);
   const create = requirements.some(({ type }) => type === 'assert-create');
   if (create) {
@@ -148,7 +153,16 @@ async function sendCommittedTable(
     sendJson(context.response, 200, responseBody.body, true);
   } catch (error) {
     if (commitCompleted) {
-      throw commitStateUnknownError();
+      try {
+        context.onError(error);
+      } catch {}
+      const responseBody = committedTableResponseWithoutCredentials(
+        context,
+        table.metadata,
+        table.metadataLocation,
+      );
+      sendJson(context.response, 200, responseBody.body, true);
+      return;
     }
     throw error;
   }
@@ -214,10 +228,14 @@ async function retryTableCommit(
       metadata.properties = properties;
     }
     if (!propertiesOnly) {
-      await validateTable(id, {
-        metadata,
-        metadataLocation: table.metadataLocation,
-      }, { signal });
+      try {
+        await validateTable(id, {
+          metadata,
+          metadataLocation: table.metadataLocation,
+        }, { signal });
+      } catch (error) {
+        throw clientMetadataValidationFailure(error);
+      }
     }
     try {
       return await catalog.commitTableMetadata(
@@ -250,6 +268,10 @@ function applyRequestedTableUpdates(
   try {
     return applyTableCommit(base, [], updates);
   } catch (error) {
+    const clientFailure = clientMetadataValidationFailure(error);
+    if (clientFailure !== error) {
+      throw clientFailure;
+    }
     if (getIcebergErrorCode(error) === 'COMMIT_CONFLICT') {
       throw new HttpError(
         409,
@@ -361,15 +383,21 @@ async function commitCreatedTable(
         { signal },
       );
       const published = await catalog.loadTable(id, { signal });
-      try {
-        await validateTable(id, published, { signal });
-      } catch (error) {
-        return await failInvalidPublication(
-          catalog,
-          id,
-          published.metadataLocation,
-          error,
-        );
+      const backendValidatedSameMetadata =
+        backendValidatesTableMetadata(catalog) &&
+        stringifyIcebergJson(published.metadata) ===
+          stringifyIcebergJson(metadata);
+      if (!backendValidatedSameMetadata) {
+        try {
+          await validateTable(id, published, { signal });
+        } catch (error) {
+          return await failInvalidPublication(
+            catalog,
+            id,
+            published.metadataLocation,
+            clientMetadataValidationFailure(error),
+          );
+        }
       }
       return published;
     },

@@ -163,7 +163,10 @@ async function stopHttpServer(
   );
   const deadline = Date.now() + shutdownTimeoutMs;
   const remainingTime = () => Math.max(0, deadline - Date.now());
-  const forceCloseGraceMs = Math.min(5_000, shutdownTimeoutMs);
+  const forceCloseGraceMs = Math.min(
+    5_000,
+    Math.max(1, Math.ceil(shutdownTimeoutMs / 5)),
+  );
   server.closeIdleConnections();
   const drained = await waitForDrain(
     states,
@@ -173,9 +176,8 @@ async function stopHttpServer(
     await forceCloseRequests(
       server,
       states,
-      forceCloseGraceMs,
+      Math.min(forceCloseGraceMs, remainingTime()),
     );
-    await waitForHandlers(states);
   }
   const waitForClose = async (): Promise<boolean> => {
     let timer: NodeJS.Timeout | undefined;
@@ -197,7 +199,7 @@ async function stopHttpServer(
     await forceCloseRequests(
       server,
       states,
-      forceCloseGraceMs,
+      remainingTime(),
     );
     server.closeAllConnections();
     for (const state of states) {
@@ -205,7 +207,6 @@ async function stopHttpServer(
         socket.destroy();
       }
     }
-    await waitForHandlers(states);
     closed = await waitForClose();
     if (!closed) {
       errors.push(new IcebergError(

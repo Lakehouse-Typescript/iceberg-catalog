@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http';
 import type {
   IcebergServerOptions,
   ResourceAuthorizer,
@@ -23,6 +24,10 @@ export interface RequestContext {
   requestTimeoutMs: number;
   idempotency: CatalogIdempotencyContext | undefined;
   warehouseRoute: WarehouseRouteContext | undefined;
+  resolveRuntime?: (
+    request: IncomingMessage,
+    signal: AbortSignal,
+  ) => Promise<RequestContext>;
 }
 
 export function createRequestContext(

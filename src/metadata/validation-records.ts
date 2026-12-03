@@ -1,10 +1,34 @@
 import type { FileIO } from 'iceberg-typescript/storage';
 import type { LocationChecker } from '../catalog/locations.js';
+import type { SnapshotValidationDependency } from '../catalog/types.js';
+import type { ValidationContext } from './validation-context.js';
 import {
-  canonicalStoragePath,
   currentFileVersions,
 } from './validation-support.js';
 import type { SnapshotValidationRecord } from './validation-support.js';
+
+const maximumInternedValidationDependencies = 32_768;
+
+export function internSnapshotDependencies(
+  context: ValidationContext,
+  dependencies: readonly SnapshotValidationDependency[],
+): readonly SnapshotValidationDependency[] {
+  return dependencies.map((dependency) => {
+    const cached = context.validationDependencyPool.get(dependency.path);
+    if (
+      cached && cached.version === dependency.version &&
+      cached.lastModifiedMs === dependency.lastModifiedMs
+    ) {
+      return cached;
+    }
+    if (cached ||
+      context.validationDependencyPool.size <
+        maximumInternedValidationDependencies) {
+      context.validationDependencyPool.set(dependency.path, dependency);
+    }
+    return dependency;
+  });
+}
 
 export async function matchingValidationRecords(
   fileIO: FileIO,
@@ -13,7 +37,10 @@ export async function matchingValidationRecords(
   signal?: AbortSignal,
   withinRoot?: LocationChecker,
   directDirectories: ReadonlySet<string> = new Set(),
-): Promise<Set<string>> {
+): Promise<{
+  readonly keys: Set<string>;
+  readonly versions: ReadonlyMap<string, SnapshotValidationDependency>;
+}> {
   const currentVersions = await currentFileVersions(
     fileIO,
     root,
@@ -21,10 +48,15 @@ export async function matchingValidationRecords(
     signal,
     withinRoot,
     directDirectories,
+    true,
   );
-  return currentVersions
-    ? findMatchingRecords(records, currentVersions)
-    : new Set();
+  return {
+    keys: currentVersions
+      ? findMatchingRecords(records, currentVersions)
+      : new Set(),
+    versions: currentVersions ??
+      new Map<string, SnapshotValidationDependency>(),
+  };
 }
 
 function* snapshotDependencyPaths(
@@ -50,9 +82,7 @@ function findMatchingRecords(
       continue;
     }
     if (record.dependencies.every((dependency) => {
-      const currentVersion = currentVersions.get(
-        canonicalStoragePath(dependency.path),
-      );
+      const currentVersion = currentVersions.get(dependency.path);
       return currentVersion?.version === dependency.version &&
         currentVersion.lastModifiedMs === dependency.lastModifiedMs;
     })) {

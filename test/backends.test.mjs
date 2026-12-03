@@ -560,18 +560,23 @@ test('routes PostgreSQL pool calls through the active lock scope', async () => {
   };
   const scope = new AsyncLocalStorage();
   const scopedPool = scopedPostgreSQLPool(pool, scope);
+  let active = true;
+  const lockScope = {
+    client: scopedClient,
+    get active() {
+      return active;
+    },
+    query: (...args) => scopedClient.query(...args),
+    markDestroy() {
+      destroyCount += 1;
+    },
+  };
 
   await scopedPool.query('outside');
   const outsideConnection = await scopedPool.connect();
   await outsideConnection.query('outside connection');
 
-  await scope.run({
-    client: scopedClient,
-    query: (...args) => scopedClient.query(...args),
-    markDestroy() {
-      destroyCount += 1;
-    },
-  }, async () => {
+  await scope.run(lockScope, async () => {
     await scopedPool.query('inside');
     const connection = await scopedPool.connect();
     await connection.query('inside connection');
@@ -579,13 +584,35 @@ test('routes PostgreSQL pool calls through the active lock scope', async () => {
     connection.release(false);
   });
 
-  assert.deepEqual(poolCalls, ['outside', 'outside connection']);
+  let releaseLateQuery;
+  const lateQueryReady = new Promise((resolve) => {
+    releaseLateQuery = resolve;
+  });
+  let lateQueries;
+  await scope.run(lockScope, () => {
+    lateQueries = lateQueryReady.then(async () => {
+      await scopedPool.query('after lock release');
+      const connection = await scopedPool.connect();
+      await connection.query('after lock release connection');
+    });
+  });
+  active = false;
+  releaseLateQuery();
+  await lateQueries;
+
+  assert.deepEqual(poolCalls, [
+    'outside',
+    'outside connection',
+    'after lock release',
+    'after lock release connection',
+  ]);
   assert.deepEqual(scopedCalls, ['inside', 'inside connection']);
   assert.equal(destroyCount, 1);
 });
 
 test('adapts local SQL tables and scopes table purges', async () => {
   const calls = [];
+  const transactionAppends = [];
   const fileIO = {
     async read() {
       return new Uint8Array();
@@ -650,9 +677,12 @@ test('adapts local SQL tables and scopes table purges', async () => {
     },
     async createTransaction(id, schema, work, definition, options) {
       calls.push(['createTransaction', id, schema, definition, options]);
-      const appends = [];
-      await work({ table: { append: async (...args) => appends.push(args) } });
-      return appends;
+      await work({
+        table: {
+          append: async (...args) => transactionAppends.push(args),
+        },
+      });
+      return table;
     },
   };
   const adapter = sqlCatalogAdapter(catalog, fileIO);
@@ -684,7 +714,8 @@ test('adapts local SQL tables and scopes table purges', async () => {
     definition,
     { signal },
   );
-  assert.deepEqual(transactionResult, [[[], { signal }]]);
+  assert.deepEqual(transactionAppends, [[[], { signal }]]);
+  assert.equal(transactionResult.metadata.location, table.metadata.location);
 
   const sqlTable = await adapter.loadTable({
     namespace: ['analytics'],
