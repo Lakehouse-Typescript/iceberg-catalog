@@ -15,7 +15,7 @@ import {
   assertSafeIdentifier,
   loadNamespaceLocation,
   resolveTableLocation,
-  tableLocationFor,
+  tableLocationForNamespace,
 } from '../locations.js';
 import { getIcebergErrorCode, HttpError } from '../../shared/http-utils.js';
 import { backendValidatesTableMetadata } from '../backend-validation.js';
@@ -165,7 +165,12 @@ export async function createAuthorizedTransaction(
   const location = resolveTableLocation(
     backend.warehouse,
     definition?.location ??
-      tableLocationFor(namespaceLocation, identifier.name),
+      tableLocationForNamespace(
+        backend.warehouse,
+        identifier.namespace,
+        namespaceLocation,
+        identifier.name,
+      ),
   );
   await assertTableLocationWithinNamespace(
     backend.warehouse,

@@ -3,7 +3,7 @@
 // These workflows reuse the scenario harness in `../scenarios/lakehouse.mjs`
 // (a real SQLite-backed catalog server on a loopback port) and add the pieces
 // a streaming data platform needs: deterministic Kafka topics, the real
-// `lakehouse-kafka-ts` Iceberg sink bound to the catalog over REST, and a
+// `lakehouse-kafka` Iceberg sink bound to the catalog over REST, and a
 // catalog server that can be restarted in place on the same database.
 //
 // Override the Kafka sink build with LAKEHOUSE_KAFKA_TS_DIST, exactly like the

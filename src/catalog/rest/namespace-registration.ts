@@ -59,9 +59,10 @@ export async function namespaceRegisterRoute(
   if (!isRecord(body)) {
     throw new HttpError(400, 'Expected a table registration request');
   }
-  if (body.overwrite === true) {
-    throw new HttpError(406, 'Table registration overwrite is not supported');
+  if (body.overwrite !== undefined && typeof body.overwrite !== 'boolean') {
+    throw new HttpError(400, 'overwrite must be a boolean');
   }
+  const overwrite = body.overwrite === true;
   const id = identifier(namespace, body.name);
   assertSafeIdentifier(id);
   await authorize('write', { kind: 'table', identifier: id });
@@ -142,6 +143,7 @@ export async function namespaceRegisterRoute(
           metadataLocation,
           mutationContext.signal,
           mutationContext.validateTable,
+          overwrite,
         );
       },
       mutationContext.options.catalogLocationLock,
@@ -225,11 +227,13 @@ async function registerAndValidateTable(
   metadataLocation: string,
   signal: AbortSignal,
   validateTable: NamespaceRouteContext['validateTable'],
+  overwrite: boolean,
 ): Promise<CatalogTableHandle> {
   let registered: CatalogTableHandle;
   try {
     registered = await catalog.registerTable(id, metadataLocation, {
       signal,
+      overwrite,
       validate: async (metadata, publishedLocation) => {
         await validateTable(
           id,

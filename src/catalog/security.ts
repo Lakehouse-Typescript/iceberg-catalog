@@ -29,6 +29,47 @@ export {
   withCatalogLocationLockRequests,
 } from './location-security.js';
 
+async function assertOtherNamespaceLocationAvailable(
+  catalog: IcebergCatalogBackend,
+  warehouseRoot: string,
+  namespace: readonly string[],
+  location: string,
+  isDefaultLocation: boolean,
+  otherNamespace: readonly string[],
+  otherLocationValue: string | undefined,
+): Promise<void> {
+  if (compareKeyParts(otherNamespace, namespace) === 0) {
+    return;
+  }
+  const otherDefaultLocation = namespaceLocationFor(
+    catalog.warehouse,
+    otherNamespace,
+  );
+  const otherLocation = otherLocationValue ?? otherDefaultLocation;
+  if (
+    canonicalStorageLocation(location) === warehouseRoot &&
+    canonicalStorageLocation(otherLocation) === warehouseRoot
+  ) {
+    return;
+  }
+  const otherIsDefault = otherLocationValue === undefined ||
+    canonicalStorageLocation(otherLocationValue) ===
+      canonicalStorageLocation(otherDefaultLocation);
+  if (!await locationsOverlap(location, otherLocation)) {
+    return;
+  }
+  const related = isNamespacePathPrefix(namespace, otherNamespace) ||
+    isNamespacePathPrefix(otherNamespace, namespace);
+  if (!(isDefaultLocation && otherIsDefault && related)) {
+    throw new HttpError(
+      400,
+      'Namespace locations cannot overlap',
+      'BadRequestException',
+      'INVALID_ARGUMENT',
+    );
+  }
+}
+
 export async function assertNamespaceLocationAvailable(
   catalog: IcebergCatalogBackend,
   namespace: readonly string[],
@@ -36,36 +77,7 @@ export async function assertNamespaceLocationAvailable(
   isDefaultLocation: boolean,
   signal: AbortSignal,
 ): Promise<void> {
-  const checkOtherNamespace = async (
-    otherNamespace: readonly string[],
-    otherLocationValue: string | undefined,
-  ): Promise<void> => {
-    if (compareKeyParts(otherNamespace, namespace) === 0) {
-      return;
-    }
-    const otherDefaultLocation = namespaceLocationFor(
-      catalog.warehouse,
-      otherNamespace,
-    );
-    const otherLocation = otherLocationValue ?? otherDefaultLocation;
-    const otherIsDefault = otherLocationValue === undefined ||
-      canonicalStorageLocation(otherLocationValue) ===
-        canonicalStorageLocation(otherDefaultLocation);
-    if (!await locationsOverlap(location, otherLocation)) {
-      return;
-    }
-    const related = isNamespacePathPrefix(namespace, otherNamespace) ||
-      isNamespacePathPrefix(otherNamespace, namespace);
-    if (!(isDefaultLocation && otherIsDefault && related)) {
-      throw new HttpError(
-        400,
-        'Namespace locations cannot overlap',
-        'BadRequestException',
-        'INVALID_ARGUMENT',
-      );
-    }
-  };
-
+  const warehouseRoot = canonicalStorageLocation(catalog.warehouse);
   if (isDefaultLocation && catalog.listNamespaceLocationProperties) {
     const namespaces = await catalog.listNamespaceLocationProperties({
       signal,
@@ -80,7 +92,10 @@ export async function assertNamespaceLocationAvailable(
     }
     for (const other of namespaces) {
       signal.throwIfAborted();
-      await checkOtherNamespace(other.namespace, other.location);
+      await assertOtherNamespaceLocationAvailable(
+        catalog, warehouseRoot, namespace, location, isDefaultLocation,
+        other.namespace, other.location,
+      );
     }
     return;
   }
@@ -99,7 +114,10 @@ export async function assertNamespaceLocationAvailable(
     }
     for (const other of namespaces) {
       signal.throwIfAborted();
-      await checkOtherNamespace(other.namespace, other.location);
+      await assertOtherNamespaceLocationAvailable(
+        catalog, warehouseRoot, namespace, location, isDefaultLocation,
+        other.namespace, other.location,
+      );
     }
     return;
   }
@@ -142,7 +160,10 @@ export async function assertNamespaceLocationAvailable(
       const properties = await catalog.loadNamespace(otherNamespace, {
         signal,
       });
-      await checkOtherNamespace(otherNamespace, properties.location);
+      await assertOtherNamespaceLocationAvailable(
+        catalog, warehouseRoot, namespace, location, isDefaultLocation,
+        otherNamespace, properties.location,
+      );
     }
   }
 }

@@ -283,6 +283,9 @@ function sqlTableMutations(table: LocalTableInstance, fileIO: WritableFileIO) {
     async createRef(...args: Parameters<LocalTableInstance['createRef']>) {
       return sqlTable(await table.createRef(...args), fileIO);
     },
+    async removeRef(...args: Parameters<LocalTableInstance['removeRef']>) {
+      return sqlTable(await table.removeRef(...args), fileIO);
+    },
     async fastForwardBranch(
       ...args: Parameters<LocalTableInstance['fastForwardBranch']>
     ) {
@@ -419,6 +422,7 @@ export function sqlCatalogAdapter(
   catalog: LocalCatalog,
   fileIO: WritableFileIO,
 ): CatalogSqlCatalogWithViews {
+  const dropTable = catalog.dropTable.bind(catalog);
   const adapter: CatalogSqlCatalogWithViews = {
     listNamespaces: (parent, options) =>
       catalog.listNamespaces(parent, writeOptions(options)),
@@ -429,6 +433,27 @@ export function sqlCatalogAdapter(
         await catalog.loadTable(id, writeOptions(options)),
         fileIO,
       ),
+    async dropTable(id, options) {
+      const signal = typeof options === 'object' && options !== null
+        ? options.signal
+        : undefined;
+      const purge = typeof options === 'boolean'
+        ? options
+        : options?.purge ?? false;
+      signal?.throwIfAborted();
+      const dropped = await dropTable(
+        id,
+        purge
+          ? {
+              purge: true,
+              fileIO,
+              ...(signal !== undefined && { signal }),
+            }
+          : false,
+      );
+      signal?.throwIfAborted();
+      return dropped;
+    },
     async loadView(id, options) {
       options?.signal?.throwIfAborted();
       const view = await catalog.loadView(id);

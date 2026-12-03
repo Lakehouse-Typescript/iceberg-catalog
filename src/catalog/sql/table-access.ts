@@ -142,12 +142,14 @@ const writableSqlTableMethods = new Set([
   'upgrade',
   'updatePartitionSpec',
   'createRef',
+  'removeRef',
   'fastForwardBranch',
   'rollback',
   'rollbackToTime',
   'compact',
   'rewriteManifests',
   'expireSnapshots',
+  'removeOrphanFiles',
 ]);
 
 function isAbortSignal(candidate: unknown): candidate is AbortSignal {

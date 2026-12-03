@@ -1,6 +1,6 @@
 // Spark and Polaris reference model for the Kafka -> Iceberg checkpoint
 // contract in test/scenarios/01-kafka-exactly-once-sink.test.mjs. That local
-// fixture also loads lakehouse-kafka-ts's real dual-sink acceptance scenario
+// fixture also loads lakehouse-kafka's real dual-sink acceptance scenario
 // when the sibling package is built. This model keeps Spark and Polaris as
 // independent readers and commit validators for the persisted Iceberg state.
 //

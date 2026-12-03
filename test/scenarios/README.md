@@ -10,7 +10,7 @@ expectations. The reference stack runs Apache Iceberg's Java Spark runtime
 through Spark SQL and commits through Polaris; its setup is in
 `test/reference/stack.mjs`. Delta behavior follows the
 [Delta Transaction Protocol][delta-protocol].
-The local Kafka fixture also loads the compiled `lakehouse-kafka-ts`
+The local Kafka fixture also loads the compiled `lakehouse-kafka`
 acceptance scenario when that sibling package is built.
 
 ## Scenarios

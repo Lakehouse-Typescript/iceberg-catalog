@@ -116,6 +116,19 @@ export function tableLocationFor(
   return pathToFileURL(resolve(root, part)).href;
 }
 
+export function tableLocationForNamespace(
+  warehouse: string,
+  namespace: readonly string[],
+  namespaceLocation: string,
+  tableName: string,
+): string {
+  const location = canonicalStorageLocation(namespaceLocation) ===
+      canonicalStorageLocation(warehouse)
+    ? namespaceLocationFor(warehouse, namespace)
+    : namespaceLocation;
+  return tableLocationFor(location, tableName);
+}
+
 export function resolveTableLocation(root: string, path: string): string {
   if (uriScheme.test(path)) {
     if (!/^file:/iu.test(path) || /^file:\/(?!\/)/iu.test(path)) {

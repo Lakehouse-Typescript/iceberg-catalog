@@ -410,6 +410,8 @@ export interface IcebergCatalogBackend
     metadataLocation: string | URL,
     options?: {
       signal?: AbortSignal;
+      /** Replace the registered metadata pointer when the table exists. */
+      overwrite?: boolean;
       /** Run against the exact metadata read, before it is published. */
       validate?: (
         metadata: TableMetadata,

@@ -20,7 +20,7 @@ import {
   loadNamespaceLocation,
   namespaceLocationFor,
   resolveTableLocation,
-  tableLocationFor,
+  tableLocationForNamespace,
 } from '../locations.js';
 import {
   HttpError,
@@ -400,7 +400,12 @@ async function parseTableCreationRequest(
     throw new HttpError(400, 'location must be a string');
   }
   const location = body.location == null
-    ? tableLocationFor(namespaceLocation, id.name)
+    ? tableLocationForNamespace(
+        catalog.warehouse,
+        namespace,
+        namespaceLocation,
+        id.name,
+      )
     : resolveTableLocation(catalog.warehouse, body.location);
   await assertTableLocationWithinNamespace(
     catalog.warehouse,

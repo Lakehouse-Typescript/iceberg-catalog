@@ -21,7 +21,7 @@ import {
   assertSafeNamespace,
   loadNamespaceLocation,
   resolveTableLocation,
-  tableLocationFor,
+  tableLocationForNamespace,
 } from '../locations.js';
 import {
   getIcebergErrorCode,
@@ -244,7 +244,12 @@ async function createAuthorizedTable(
   const location = resolveTableLocation(
     backend.warehouse,
     definition?.location ??
-      tableLocationFor(namespaceLocation, identifier.name),
+      tableLocationForNamespace(
+        backend.warehouse,
+        identifier.namespace,
+        namespaceLocation,
+        identifier.name,
+      ),
   );
   await assertTableLocationWithinNamespace(
     backend.warehouse,
@@ -315,6 +320,7 @@ export function authorizedSqlCatalog(
   defaultNamespace: readonly string[] = [],
 ): CatalogSqlCatalog {
   const defaultSignal = new AbortController().signal;
+  const dropTable = catalog.dropTable;
   const createTransaction = catalog.createTransaction;
   const createNamespace = catalog.createNamespace;
   const authorized: CatalogSqlCatalog = {
@@ -335,6 +341,19 @@ export function authorizedSqlCatalog(
         defaultSignal,
       );
     },
+    ...(dropTable && {
+      async dropTable(identifier, options) {
+        assertSafeIdentifier(identifier);
+        await authorize('write', { kind: 'table', identifier });
+        const signal = typeof options === 'object' && options !== null
+          ? options.signal
+          : undefined;
+        signal?.throwIfAborted();
+        const dropped = await dropTable.call(catalog, identifier, options);
+        signal?.throwIfAborted();
+        return dropped;
+      },
+    }),
     ...authorizedSqlViewMethods(
       catalog,
       backend,

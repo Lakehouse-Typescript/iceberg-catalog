@@ -2,7 +2,7 @@
 
 These opt-in cases (61–90) follow the extended scenarios (31–60). They exercise
 the catalog's REST and SQL APIs, the `iceberg-typescript` REST client, and the
-real `lakehouse-kafka-ts` Iceberg sink, so they run like a data platform runs.
+real `lakehouse-kafka` Iceberg sink, so they run like a data platform runs.
 Kafka topics are deterministic in-memory logs. The KafkaJS runner cases use the
 fake consumer from `../lakehouse-kafka-ts/test/support/fake-kafka.mjs`. Every
 catalog is a real SQLite-backed server on a loopback port.

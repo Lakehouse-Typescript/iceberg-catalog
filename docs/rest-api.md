@@ -72,6 +72,8 @@ The server keeps each table location inside its namespace and warehouse
 locations. A relative custom write path uses the table location as its root,
 and the server saves the resolved path as a full URI. By default, a table uses
 a `table-<name>` folder inside its namespace location.
+When namespaces share the warehouse root, the default path includes the
+namespace path so same-named tables keep separate locations.
 If that default folder still contains files from an earlier table, a new table
 with the same name uses a fresh folder in the namespace.
 
