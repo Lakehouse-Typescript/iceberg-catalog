@@ -292,8 +292,11 @@ export async function startLakehouse(t, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-workflow-'));
   const warehouse = join(directory, 'warehouse');
   const serverErrors = [];
+  const resolvedOptions = typeof options === 'function'
+    ? options(directory)
+    : options;
   const { createServer = createSQLiteCatalogServer, ...serverOptions } =
-    options;
+    resolvedOptions;
   const server = await createServer({
     database: join(directory, 'catalog.sqlite'),
     warehouse,
@@ -302,6 +305,13 @@ export async function startLakehouse(t, options = {}) {
       if (entry.level === 'error') {
         serverErrors.push(entry);
       }
+    },
+    authorizationManagement: {
+      registry: {},
+      grantStore: {},
+      catalogRoleStore: {},
+      auditStore: {},
+      authorize: async () => true,
     },
     sql: { writeEnabled: true },
     ...serverOptions,
