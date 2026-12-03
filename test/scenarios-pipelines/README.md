@@ -72,18 +72,6 @@ They are not part of `npm test`, any `package.json` script, or CI.
 - **90 — Routine snapshot expiry**
   - A healthy stream keeps running after expiry.
 
-## Known gaps (reported as `todo`)
-
-- **68, 90**: the uncommitted legacy-checkpoint merge in
-  `lakehouse-kafka-ts/src/iceberg-sink.ts` walks the full snapshot ancestry
-  for the legacy key. Any expired parent then throws `CHECKPOINT_EXPIRED`, even
-  though the head snapshot holds the current checkpoint. Both cases pass
-  against that package's last commit.
-- **77b**: `iceberg-sql` rejects bare `CURRENT_TIMESTAMP` and `CURRENT_DATE`
-  ("Unknown column") and does not support `current_timestamp()`.
-- **81b**: `iceberg-sql` parses `ALTER TABLE … CREATE BRANCH/TAG` but not
-  `DROP TAG` or `DROP BRANCH`.
-
 ## Run locally
 
 Build a private copy of the catalog so other checkouts' rebuilds of `dist/`

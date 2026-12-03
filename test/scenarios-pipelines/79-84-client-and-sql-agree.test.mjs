@@ -133,20 +133,27 @@ test(
         );
         await lake.execute(
           'ALTER TABLE sensor_readings REPLACE PARTITION FIELD ' +
-            'reading_ts_day WITH hours(reading_ts)',
+            'days(reading_ts) WITH hours(reading_ts)',
           sql,
         );
         await icebergSink(catalog, id, topic.source(), map).sink
           .processBatch(produce(24, 60));
+        await lake.execute(
+          'ALTER TABLE sensor_readings DROP PARTITION FIELD ' +
+            'bucket(4, sensor_id)',
+          sql,
+        );
+        await icebergSink(catalog, id, topic.source(), map).sink
+          .processBatch(produce(12, 132));
         const { metadata } = await catalog.loadTableMetadata(id);
         const specs = await lake.rows(
           'SELECT spec_id, COUNT(*) FROM sensor_readings.data_files ' +
             'GROUP BY spec_id ORDER BY spec_id',
           sql,
         );
-        assert.equal(specs.length, 2);
+        assert.equal(specs.length, 3);
         assert.equal(specs[0][0], 0);
-        assert.equal(specs[1][0], metadata['default-spec-id']);
+        assert.equal(specs[2][0], metadata['default-spec-id']);
         const from = dayOne + 40n * hour;
         const to = dayOne + 100n * hour;
         const expected = new Map();
@@ -235,7 +242,8 @@ test(
           ),
           [['TAG']],
         );
-        // SQL has no DROP TAG yet (see 81b), so ops drop it over REST.
+        // Keep the REST removal as an independent retention check; 81b also
+        // exercises dropping tags and branches through SQL DDL.
         await catalog.removeRef(id, 'eod-2026-12-01');
         await expire();
         const gone = await lake.sqlFailure(
@@ -249,7 +257,6 @@ test(
         );
         await t.test(
           '81b Spark DDL drops tags and branches in SQL',
-          { todo: 'iceberg-sql parses only ALTER TABLE CREATE BRANCH/TAG' },
           async () => {
             await lake.execute(
               'ALTER TABLE positions CREATE TAG `eod-2026-12-02`', sql,
@@ -262,6 +269,13 @@ test(
             );
             await lake.execute(
               'ALTER TABLE positions DROP BRANCH `hotfix`', sql,
+            );
+            await lake.execute(
+              'ALTER TABLE positions DROP TAG IF EXISTS `missing-tag`', sql,
+            );
+            await lake.execute(
+              'ALTER TABLE positions DROP BRANCH IF EXISTS `missing-branch`',
+              sql,
             );
             assert.deepEqual(
               await lake.rows('SELECT name FROM positions.refs', sql),
@@ -495,6 +509,7 @@ test(
         } catch {
           outcome = 'rejected';
         }
+        assert.equal(outcome, 'rejected');
         const [[onHand]] = await lake.rows(
           "SELECT on_hand FROM inventory WHERE sku = 'A'", sql,
         );

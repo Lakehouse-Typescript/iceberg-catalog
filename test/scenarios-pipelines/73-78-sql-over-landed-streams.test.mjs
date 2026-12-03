@@ -416,11 +416,7 @@ test(
           );
         });
         await t.test(
-          '77b the freshness SLA compares against CURRENT_TIMESTAMP',
-          {
-            todo: 'iceberg-sql rejects bare CURRENT_TIMESTAMP and ' +
-              'CURRENT_DATE (Unknown column) and current_timestamp()',
-          },
+          '77b the freshness SLA uses query-stable current time values',
           async () => {
             assert.deepEqual(
               await lake.rows(
@@ -432,6 +428,14 @@ test(
                 sql,
               ),
               [[true, true, true]],
+            );
+            assert.deepEqual(
+              await lake.rows(
+                'SELECT CURRENT_TIMESTAMP = CURRENT_TIMESTAMP(), ' +
+                  'CURRENT_DATE = CURRENT_DATE()',
+                sql,
+              ),
+              [[true, true]],
             );
           },
         );

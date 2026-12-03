@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { access } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import { access, copyFile, utimes } from 'node:fs/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import {
   Topic,
@@ -17,14 +17,6 @@ import {
 const commitIdKey = 'kafka.lakehouse-ts.commit-id';
 // Iceberg keeps snapshots younger than five days unless told otherwise.
 const everything = "TIMESTAMP '2999-01-01 00:00:00'";
-// lakehouse-kafka-ts (uncommitted legacy-checkpoint merge in
-// src/iceberg-sink.ts) walks the whole ancestry for the legacy key even after
-// the current key is found on the head, so any expired parent throws
-// CHECKPOINT_EXPIRED and wedges a healthy stream.
-const legacyWalkBug =
-  'sink legacy checkpoint lookup fails on expired ancestry ' +
-  '(lakehouse-kafka-ts)';
-
 async function exists(location) {
   try {
     await access(fileURLToPath(location));
@@ -105,6 +97,11 @@ test(
         await sink.processBatch([topic.produce(0, 'u-keep-a')]);
         const finalReplay = await sink.processBatch(topic.log);
         assert.equal(finalReplay.statuses.get('iceberg').insertedRows, 0);
+        const orphanPath = `${fileURLToPath(originalFiles[0])}.unreferenced`;
+        await copyFile(fileURLToPath(originalFiles[0]), orphanPath);
+        const orphanAge = new Date(Date.now() - 10_000);
+        await utimes(orphanPath, orphanAge, orphanAge);
+        const orphanLocation = pathToFileURL(orphanPath).href;
         await lake.execute(
           'CALL system.expire_snapshots(' +
             "table => 'pipelines.profile_events', retain_last => 1, " +
@@ -127,23 +124,24 @@ test(
         )).map(([path]) => path);
         assert.equal(liveFiles.some((path) => originalFiles.includes(path)),
           false);
-        // Expiry only unlinks metadata; the erased bytes are still on disk
-        // until an authorized orphan sweep removes them. A sweep without
-        // `dryRun: false` only reports what it would delete.
-        assert.equal(await exists(originalFiles[0]), true);
-        const { metadata } = await catalog.loadTableMetadata(id);
-        const preview = await catalog.removeOrphanFiles(id,
-          { olderThan: new Date() });
-        assert.ok(preview.candidates.includes(originalFiles[0]));
-        assert.deepEqual(preview.deleted, []);
-        assert.equal(await exists(originalFiles[0]), true);
-        const sweep = await catalog.removeOrphanFiles(id, {
-          olderThan: new Date(),
-          dryRun: false,
-          trustedLocation: metadata.location,
-        });
-        assert.ok(sweep.deleted.includes(originalFiles[0]));
-        assert.equal(await exists(originalFiles[0]), false);
+        for (const path of originalFiles) {
+          assert.equal(await exists(path), false,
+            `expired snapshot file remains: ${path}`);
+        }
+        await lake.execute(
+          'CALL system.remove_orphan_files(' +
+            "table => 'pipelines.profile_events', " +
+            'older_than => CURRENT_TIMESTAMP, dry_run => TRUE)',
+          sql,
+        );
+        assert.equal(await exists(orphanLocation), true);
+        await lake.execute(
+          'CALL system.remove_orphan_files(' +
+            "table => 'pipelines.profile_events', " +
+            'older_than => CURRENT_TIMESTAMP, dry_run => FALSE)',
+          sql,
+        );
+        assert.equal(await exists(orphanLocation), false);
         assert.deepEqual(
           await lake.rows(
             "SELECT COUNT(*), COUNT_IF(user_id = 'u-erased') " +
@@ -158,7 +156,6 @@ test(
     await t.test(
       '68 over-eager retention wedges the stream until ops re-seed ' +
         'the checkpoint',
-      { todo: legacyWalkBug },
       async () => {
         const id = table('meter_bronze');
         await catalog.createTable(id, bronzeSchema([

@@ -10,7 +10,6 @@ import {
   icebergSink,
   offsetPairs,
   rejectsWithCode,
-  retryDroppedConnection,
   runKafkaJsSink,
   snapshotSummaries,
   startLakehouse,
@@ -121,11 +120,11 @@ test(
         );
         await restart();
         assert.deepEqual(
-          await retryDroppedConnection(() => lake.rows(
+          await lake.rows(
             'SELECT COUNT(*), COUNT(DISTINCT order_id), MAX(order_id) ' +
               'FROM orders_restart',
             sql,
-          )),
+          ),
           [[15n, 15n, 14n]],
         );
         assert.deepEqual(
@@ -343,10 +342,6 @@ test(
 
     await t.test(
       '90 routine snapshot expiry on a healthy stream keeps the sink running',
-      {
-        todo: 'sink legacy checkpoint lookup fails on expired ancestry ' +
-          '(lakehouse-kafka-ts)',
-      },
       async (t) => {
         const lake = await startLakehouse(t);
         const catalog = await lake.connect();

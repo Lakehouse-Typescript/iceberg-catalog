@@ -162,21 +162,6 @@ export async function snapshotSummaries(catalog, identifier) {
 }
 
 /**
- * Retries a plain-fetch call once when a pooled keep-alive socket died with
- * the previous server process, as an HTTP client would after a deploy.
- */
-export async function retryDroppedConnection(work) {
-  try {
-    return await work();
-  } catch (error) {
-    if (!(error instanceof TypeError) || error.message !== 'fetch failed') {
-      throw error;
-    }
-    return work();
-  }
-}
-
-/**
  * Starts a lakehouse whose catalog server can be stopped and started again on
  * the same SQLite database, warehouse, and port, as a deploy or crash would.
  */

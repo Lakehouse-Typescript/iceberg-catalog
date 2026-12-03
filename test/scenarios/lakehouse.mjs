@@ -185,13 +185,27 @@ class Lakehouse {
     };
   }
 
+  async fetchRequest(input, init, retryDroppedConnection = false) {
+    try {
+      return await fetch(input, init);
+    } catch (error) {
+      if (
+        !retryDroppedConnection || !(error instanceof TypeError) ||
+        error.message !== 'fetch failed'
+      ) {
+        throw error;
+      }
+      return fetch(input, init);
+    }
+  }
+
   /** Sends an Iceberg REST request and parses 64-bit IDs exactly. */
   async rest(method, path, body, options = {}) {
-    const response = await fetch(`${this.base}${path}`, {
+    const response = await this.fetchRequest(`${this.base}${path}`, {
       method,
       headers: this.headers(options.token ?? engineerToken, options.headers),
       ...(body !== undefined && { body: stringifyIcebergJson(body) }),
-    });
+    }, method === 'GET');
     const text = await response.text();
     return {
       status: response.status,
@@ -202,18 +216,19 @@ class Lakehouse {
 
   async sqlRequest(query, options = {}) {
     const prefix = options.prefix ? `/${options.prefix}` : '';
-    const response = await fetch(`${this.base}/v1${prefix}/sql`, {
+    const mode = options.mode ?? 'query';
+    const response = await this.fetchRequest(`${this.base}/v1${prefix}/sql`, {
       method: 'POST',
       headers: this.headers(options.token ?? engineerToken, {
         ...(options.accept && { accept: options.accept }),
       }),
       body: JSON.stringify({
         query,
-        mode: options.mode ?? 'query',
+        mode,
         namespace: options.namespace ?? ['default'],
         parameters: (options.parameters ?? []).map(encodeParameter),
       }),
-    });
+    }, mode === 'query');
     return response;
   }
 
