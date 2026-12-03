@@ -5,17 +5,17 @@ The CLI runs a SQLite-backed catalog by default. It listens on
 table metadata and data files under `./warehouse`. It also accepts a
 PostgreSQL connection URL and cloud warehouse locations.
 
-Use Node.js 22.15 or later. In a source checkout, place `iceberg-typescript`,
-`iceberg-sql`, and `iceberg-catalog` folders side by side. From the catalog
-folder, install dependencies, build, and start the server:
+Use Node.js 22.15 or later. Install the server and its client packages, then
+start it with a local token and warehouse directory:
 
 ```sh
-npm install
-npm run build
+npm install iceberg-catalog iceberg-typescript iceberg-sql @opentelemetry/api
 export ICEBERG_BEARER_TOKEN="$(openssl rand -hex 32)"
 export ICEBERG_WAREHOUSE=./warehouse
-npm start
+npx iceberg-catalog serve
 ```
+
+For a source checkout, see the [development guide](development.md).
 
 The CLI accepts either a bearer token or OIDC issuer and audience. REST and
 SQL clients send their access token with each request. The `/health` readiness

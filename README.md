@@ -1,31 +1,29 @@
 # iceberg-catalog
 
-Run an Apache Iceberg REST catalog and SQL service over HTTP.
+A catalog stores table names and locations so applications can find tables.
+This server provides a catalog over HTTP and also accepts SQL queries. It
+stores catalog records in SQLite or PostgreSQL and table files in a warehouse
+directory or object store. It uses `iceberg-typescript` for table access and
+`iceberg-sql` to run SQL.
 
-The service stores catalog records in SQLite or PostgreSQL and table metadata
-and data files in a warehouse. It uses `iceberg-typescript` for catalog and
-storage access and `iceberg-sql` for SQL.
-
-- Manage namespaces, tables, and views through the Iceberg REST API.
-- Query tables through HTTP SQL; SQL writes are disabled by default.
-- Use local or custom storage with SQLite or PostgreSQL.
+- Create and manage namespaces (groups of tables), tables, and views.
+- Query tables with SQL over HTTP. Read queries work by default; enable writes
+  in the [configuration](docs/configuration.md).
+- Store catalog records in SQLite or PostgreSQL.
 
 ## Quick start
 
-Use Node.js 22.15 or later. In a source checkout, place the
-`iceberg-typescript`, `iceberg-sql`, and `iceberg-catalog` folders side by
-side. From `iceberg-catalog`, run:
+Use Node.js 22.15 or later. Install the server and its client packages:
 
 ```sh
-npm install
-npm run build
+npm install iceberg-catalog iceberg-typescript iceberg-sql @opentelemetry/api
 export ICEBERG_BEARER_TOKEN="$(openssl rand -hex 32)"
 export ICEBERG_WAREHOUSE=./warehouse
-npm start
+npx iceberg-catalog serve
 ```
 
-The CLI listens on `127.0.0.1:8181`. The catalog database defaults to
-`./catalog.sqlite`. Check the server configuration with:
+The server listens on `127.0.0.1:8181`. It stores catalog records in
+`./catalog.sqlite` and table files in `./warehouse`. Check the server with:
 
 ```sh
 curl http://127.0.0.1:8181/v1/config \
@@ -34,15 +32,13 @@ curl http://127.0.0.1:8181/v1/config \
 
 ## Documentation
 
-- [CLI and configuration](docs/configuration.md)
+- [CLI, configuration, and Docker Compose](docs/configuration.md)
 - [REST API](docs/rest-api.md)
 - [Authentication and authorization](docs/authorization.md)
 - [Scheduled maintenance](docs/maintenance.md)
 - [Advanced REST features](docs/advanced-rest.md)
 - [SQL and TypeScript clients](docs/sql.md)
 - [Build a TypeScript server](docs/server-api.md)
-- [CLI configuration and Docker Compose](docs/configuration.md)
-- [Scheduled maintenance policies](docs/maintenance.md)
 - [Development and Java compatibility](docs/development.md)
 - [Performance workload matrix](bench/WORKLOADS.md)
 - [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)

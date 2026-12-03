@@ -1,5 +1,8 @@
 # SQL and TypeScript clients
 
+The server lets TypeScript apps use the Iceberg REST API and lets HTTP clients
+send SQL queries. This guide shows both ways to connect.
+
 ## Connect with a TypeScript client
 
 Install `iceberg-typescript` in the client app and use `RestCatalog` to
