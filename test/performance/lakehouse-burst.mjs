@@ -1,4 +1,4 @@
-// Manual, local-only performance gauntlet. This file is outside every test glob.
+// Local performance gauntlet; this file is outside every test glob.
 // Build the checked-out packages first, then run:
 //   node test/performance/lakehouse-burst.mjs
 // Tune the workload with PERF_HFT_WRITERS, PERF_HFT_ROWS_PER_WRITER,
@@ -6,7 +6,9 @@
 // PERF_KAFKA_PARTITIONS, and PERF_KAFKA_RECORDS_PER_PARTITION.
 import assert from 'node:assert/strict';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
-import { availableParallelism, cpus, platform, release, totalmem } from 'node:os';
+import {
+  availableParallelism, cpus, platform, release, totalmem,
+} from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -60,7 +62,9 @@ function percentile(samples, fraction) {
     return null;
   }
   const sorted = [...samples].sort((left, right) => left - right);
-  const index = Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1);
+  const index = Math.min(
+    sorted.length - 1, Math.ceil(sorted.length * fraction) - 1,
+  );
   return Number(sorted[index].toFixed(2));
 }
 
@@ -70,7 +74,9 @@ function latencySummary(samples) {
     p50_ms: percentile(samples, 0.50),
     p95_ms: percentile(samples, 0.95),
     p99_ms: percentile(samples, 0.99),
-    max_ms: samples.length === 0 ? null : Number(Math.max(...samples).toFixed(2)),
+    max_ms: samples.length === 0
+      ? null
+      : Number(Math.max(...samples).toFixed(2)),
   };
 }
 
@@ -125,7 +131,8 @@ function hftBatch(writer, count, base = 0) {
 function modelBatch(writer, count) {
   return Array.from({ length: count }, (_, index) => {
     const exampleId = BigInt(writer * count + index);
-    const body = `evidence span ${index % 97}: retrieval, instruction hierarchy, ` +
+    const body = `evidence span ${index % 97}: retrieval, ` +
+      'instruction hierarchy, ' +
       'tool trace, source lineage, and reviewer feedback. '.repeat(23);
     return {
       example_id: exampleId,
@@ -274,7 +281,9 @@ async function run() {
       ...latencySummary(probeMs),
     });
 
-    const expectedSize = hftBatches.flat().reduce((sum, row) => sum + row.size, 0n);
+    const expectedSize = hftBatches.flat().reduce(
+      (sum, row) => sum + row.size, 0n,
+    );
     const [[hftCount, hftDistinct, hftSize]] = await lake.rows(
       'SELECT COUNT(*), COUNT(DISTINCT event_id), SUM(size) FROM hft_ticks',
       { namespace },
@@ -297,10 +306,13 @@ async function run() {
     const expectedTokens = modelBatches.flat().reduce((sum, row) =>
       sum + row.token_count, 0n);
     assert.equal(scannedTokens, expectedTokens);
-    metrics.push(metric('projected Iceberg training-corpus scan', modelRows, scanElapsed));
+    metrics.push(metric(
+      'projected Iceberg training-corpus scan', modelRows, scanElapsed,
+    ));
 
     const hftQuery = async () => lake.rows(
-      'SELECT venue, COUNT(*), SUM(size) FROM hft_ticks GROUP BY venue ORDER BY venue',
+      'SELECT venue, COUNT(*), SUM(size) FROM hft_ticks ' +
+        'GROUP BY venue ORDER BY venue',
       { namespace },
     );
     const hftQuerySamples = await repeatedQuerySamples(12, hftQuery);
@@ -337,12 +349,15 @@ async function run() {
     });
     const deltaElapsed = performance.now() - deltaStarted;
     assert.equal((await deltaTable.read()).length, config.deltaRows);
-    metrics.push(metric('Delta transactional bulk append', config.deltaRows, deltaElapsed));
+    metrics.push(metric(
+      'Delta transactional bulk append', config.deltaRows, deltaElapsed,
+    ));
 
     const replayStarted = performance.now();
-    const replayedDelta = await (await openDeltaTable(deltaPath)).append(deltaRows, {
-      transaction: { appId: 'lakehouse-perf-bulk', version: 1n },
-    });
+    const replayedDelta = await (await openDeltaTable(deltaPath)).append(
+      deltaRows,
+      { transaction: { appId: 'lakehouse-perf-bulk', version: 1n } },
+    );
     const deltaReplayElapsed = performance.now() - replayStarted;
     assert.equal(replayedDelta.version, deltaTable.version);
     assert.equal((await replayedDelta.read()).length, config.deltaRows);
@@ -350,7 +365,9 @@ async function run() {
       name: 'Delta idempotent replay verification',
       replay_records: config.deltaRows,
       elapsed_ms: Number(deltaReplayElapsed.toFixed(2)),
-      records_checked_per_second: throughput(config.deltaRows, deltaReplayElapsed),
+      records_checked_per_second: throughput(
+        config.deltaRows, deltaReplayElapsed,
+      ),
       duplicate_rows: 0,
     });
 
@@ -379,7 +396,10 @@ async function run() {
       type: 'struct',
       fields: [
         { name: 'topic_id', type: 'string', nullable: false, metadata: {} },
-        { name: 'kafka_partition', type: 'integer', nullable: false, metadata: {} },
+        {
+          name: 'kafka_partition', type: 'integer', nullable: false,
+          metadata: {},
+        },
         { name: 'kafka_offset', type: 'long', nullable: false, metadata: {} },
         { name: 'event_id', type: 'long', nullable: false, metadata: {} },
         { name: 'venue', type: 'string', nullable: false, metadata: {} },
@@ -389,15 +409,26 @@ async function run() {
         { name: 'size', type: 'long', nullable: false, metadata: {} },
       ],
     };
-    await catalog.createTable(kafkaIceberg, kafkaIcebergSchema, { formatVersion: 2 });
+    await catalog.createTable(
+      kafkaIceberg, kafkaIcebergSchema, { formatVersion: 2 },
+    );
     const kafkaDeltaPath = join(lake.directory, 'delta', 'kafka-hft-ticks');
-    const kafkaDeltaTable = await createDeltaTable(kafkaDeltaPath, kafkaDeltaSchema);
+    const kafkaDeltaTable = await createDeltaTable(
+      kafkaDeltaPath, kafkaDeltaSchema,
+    );
     const kafkaBatch = [];
     const offsetBase = 2n ** 53n + 100_000n;
     for (let index = 0; index < config.kafkaRecordsPerPartition; index += 1) {
-      for (let partition = 0; partition < config.kafkaPartitions; partition += 1) {
-        const eventId = BigInt(partition * config.kafkaRecordsPerPartition + index);
-        const offset = offsetBase + BigInt(partition) * 10_000_000n + BigInt(index * 2);
+      for (
+        let partition = 0;
+        partition < config.kafkaPartitions;
+        partition += 1
+      ) {
+        const eventId = BigInt(
+          partition * config.kafkaRecordsPerPartition + index,
+        );
+        const offset = offsetBase + BigInt(partition) * 10_000_000n +
+          BigInt(index * 2);
         const value = hftBatch(partition, 1, index)[0];
         kafkaBatch.push({
           topic: kafkaSource.topic,
@@ -431,7 +462,9 @@ async function run() {
     });
     const fanout = new KafkaLakehouseSink(kafkaSource, [
       {
-        adapter: new IcebergSinkAdapter(await lake.connect(), kafkaIceberg, kafkaSource),
+        adapter: new IcebergSinkAdapter(
+          await lake.connect(), kafkaIceberg, kafkaSource,
+        ),
         mapRecord: mapEvent,
       },
       {
@@ -451,15 +484,21 @@ async function run() {
       config.kafkaRecordsPerPartition,
       offsetBase,
     );
-    metrics.push(metric('Kafka to Iceberg + Delta initial fanout', kafkaRows, fanoutElapsed));
+    metrics.push(metric(
+      'Kafka to Iceberg + Delta initial fanout', kafkaRows, fanoutElapsed,
+    ));
 
     const restarted = new KafkaLakehouseSink(kafkaSource, [
       {
-        adapter: new IcebergSinkAdapter(await lake.connect(), kafkaIceberg, kafkaSource),
+        adapter: new IcebergSinkAdapter(
+          await lake.connect(), kafkaIceberg, kafkaSource,
+        ),
         mapRecord: mapEvent,
       },
       {
-        adapter: new DeltaSinkAdapter(await openDeltaTable(kafkaDeltaPath), kafkaSource),
+        adapter: new DeltaSinkAdapter(
+          await openDeltaTable(kafkaDeltaPath), kafkaSource,
+        ),
         mapRecord: mapEvent,
       },
     ], 4n);
@@ -468,9 +507,17 @@ async function run() {
     const kafkaReplayElapsed = performance.now() - kafkaReplayStarted;
     assert.equal(kafkaReplay.statuses.get('iceberg').insertedRows, 0);
     assert.equal(kafkaReplay.statuses.get('delta').insertedRows, 0);
-    assert.equal((await Array.fromAsync((await openDeltaTable(kafkaDeltaPath)).scan())).length, kafkaRows);
+    assert.equal(
+      (await Array.fromAsync((await openDeltaTable(kafkaDeltaPath)).scan()))
+        .length,
+      kafkaRows,
+    );
     assert.deepEqual(
-      await lake.rows('SELECT COUNT(*), COUNT(DISTINCT kafka_offset) FROM kafka_hft_ticks', { namespace }),
+      await lake.rows(
+        'SELECT COUNT(*), COUNT(DISTINCT kafka_offset) ' +
+          'FROM kafka_hft_ticks',
+        { namespace },
+      ),
       [[BigInt(kafkaRows), BigInt(kafkaRows)]],
     );
     metrics.push({
@@ -500,8 +547,11 @@ async function run() {
       workload_totals: {
         hft_rows: hftRows,
         model_examples: modelRows,
-        model_text_bytes: modelBatches.flat().reduce((total, row) =>
-          total + Buffer.byteLength(row.prompt_text) + Buffer.byteLength(row.completion_hash), 0),
+        model_text_bytes: modelBatches.flat().reduce(
+          (total, row) => total + Buffer.byteLength(row.prompt_text) +
+            Buffer.byteLength(row.completion_hash),
+          0,
+        ),
         delta_rows: config.deltaRows,
         kafka_unique_records: kafkaRows,
         kafka_duplicate_deliveries: kafkaBatch.length - kafkaRows,
@@ -516,7 +566,8 @@ async function run() {
         event_loop_delay_p95_ms: delayPercentile(0.95),
         event_loop_delay_p99_ms: delayPercentile(0.99),
       },
-      note: 'Measurements are descriptive; no machine-specific latency threshold is assumed.',
+      note: 'Measurements are descriptive; no machine-specific latency ' +
+        'threshold is assumed.',
     };
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } finally {
@@ -527,7 +578,9 @@ async function run() {
   }
 }
 
-function assertFanoutOffsets(offsets, partitionCount, recordsPerPartition, offsetBase) {
+function assertFanoutOffsets(
+  offsets, partitionCount, recordsPerPartition, offsetBase,
+) {
   assert.equal(offsets.size, partitionCount);
   for (let partition = 0; partition < partitionCount; partition += 1) {
     const expected = offsetBase + BigInt(partition) * 10_000_000n +

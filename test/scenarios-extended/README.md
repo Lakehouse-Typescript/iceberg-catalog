@@ -12,36 +12,36 @@ adapters through a restart and replay.
 
 | Case | Workload | Stress point |
 | --- | --- | --- |
-| 31 | HFT | Book updates with nullable depth, empty depth, and untrusted feed tags |
+| 31 | HFT | Nullable book depth and hostile feed tags |
 | 32 | HFT | Pre-epoch nanoseconds, 64-bit event IDs, and 38-digit notionals |
-| 33 | Model data | Heterogeneous training-trace variants and nested annotation bytes |
-| 34 | Model data | Nested label drop/re-add with fresh field IDs and no old-value resurrection |
-| 35 | HFT | Failed batch validation leaves the published snapshot head unchanged |
-| 36 | Model data | Training snapshot remains reproducible after deletes and file rewrite |
+| 33 | Model data | Training variants and nested annotation bytes |
+| 34 | Model data | Nested field re-add with fresh IDs |
+| 35 | HFT | Failed batch leaves the snapshot head unchanged |
+| 36 | Model data | Delete and rewrite preserve a pinned snapshot |
 | 37 | HFT | Namespace path attacks and encoded venue/feed identities |
-| 38 | Model data | Same corpus table names isolated across warehouse tenants |
-| 39 | HFT | Sixteen concurrent writers commit 2,048 uniquely identified events |
-| 40 | Model data | Fresh-client recovery after a lost training-ingest acknowledgement |
-| 41 | Model data | Duplicate schema IDs rejected before a table pointer is registered |
-| 42 | HFT | Independent REST clients recover exact 64-bit event and snapshot IDs |
-| 43 | Model data | Missing, empty, and null token slots through outer `UNNEST` |
+| 38 | Model data | Same table names isolated across warehouse tenants |
+| 39 | HFT | Sixteen writers preserve 2,048 unique events |
+| 40 | Model data | Fresh-client recovery after a lost commit acknowledgement |
+| 41 | Model data | Reject duplicate schema IDs before table registration |
+| 42 | HFT | REST clients preserve 64-bit event and snapshot IDs |
+| 43 | Model data | Missing, empty, and null tokens through outer `UNNEST` |
 | 44 | HFT | Venue rollups distinguish source NULLs from generated totals |
-| 45 | HFT | Duplicate order corrections fail without a partial `MERGE` snapshot |
+| 45 | HFT | Reject duplicate corrections without a partial `MERGE` |
 | 46 | Model data | One poison row aborts an 80-row training ingest atomically |
-| 47 | Model data | Exact token-cost decimals through `UNION`, aggregation, and casts |
+| 47 | Model data | Exact token-cost decimal aggregation |
 | 48 | HFT | Late trade busts preserve state and emit auditable change records |
-| 49 | Model data | Column-mapped corpus rename preserves old files and historical schema |
+| 49 | Model data | Column-mapped rename preserves historical schema |
 | 50 | HFT | Independent producer transaction IDs and stale replay |
-| 51 | HFT | A poisoned risk batch publishes none of its valid surrounding rows |
+| 51 | HFT | Poison risk row aborts the batch atomically |
 | 52 | Model data | Redaction preserves Delta row IDs and CDF preimages |
-| 53 | Model data | Unknown reader features fail closed before corpus rows escape |
-| 54 | HFT | V2 checkpoint reload across commits and restore to a risk snapshot |
-| 55 | HFT | Duplicate order-event delivery across partitions and exact safe offsets |
-| 56 | Model data | Conflicting examples at one source offset rejected before fanout |
-| 57 | Model data | Poison example mapping fails before either lakehouse sink writes |
-| 58 | HFT | One lagging sink holds the safe consumer offset behind the fast sink |
-| 59 | Model data | Unsafe numeric offsets and wrong-topic records rejected before writes |
-| 60 | HFT | Real dual sinks persist and replay a high-offset batch exactly once |
+| 53 | Model data | Unknown reader features fail closed |
+| 54 | HFT | Checkpoint restore to a pinned risk snapshot |
+| 55 | HFT | Duplicate event delivery writes once per offset |
+| 56 | Model data | Reject conflicting source offsets before fanout |
+| 57 | Model data | Poison mapping fails before either sink writes |
+| 58 | HFT | Lagging sink holds the safe consumer offset |
+| 59 | Model data | Reject unsafe offsets and wrong-topic records |
+| 60 | HFT | Dual sinks persist and replay a high offset once |
 
 ## Run locally
 
@@ -61,8 +61,8 @@ node --test --test-concurrency=1 test/scenarios-extended/*.test.mjs
 Iceberg type, snapshot, partition, and row-lineage expectations follow the
 [Iceberg specification][iceberg-spec]. REST namespace and table operations
 follow the [REST Catalog specification][rest-spec], implemented by the
-[Polaris REST API][polaris-api]. Commit retry expectations use the Java
-implementation's [`SnapshotProducer`][snapshot-producer]. Spark SQL write and
+[Polaris REST API][polaris-api]. Commit retry expectations follow Java snapshot
+producer behavior. Spark SQL write and
 overwrite behavior follows the [Iceberg Spark write guide][spark-writes].
 Delta transaction, feature, deletion-vector, and checkpoint expectations use
 the [Delta Transaction Protocol][delta-protocol].
@@ -75,7 +75,6 @@ these cases to the existing CI job.
 
 [iceberg-spec]: https://iceberg.apache.org/spec/
 [rest-spec]: https://iceberg.apache.org/rest-catalog-spec/
-[polaris-api]: https://github.com/apache/polaris/blob/main/spec/iceberg-rest-catalog-open-api.yaml
-[snapshot-producer]: https://github.com/apache/iceberg/blob/main/core/src/main/java/org/apache/iceberg/SnapshotProducer.java
+[polaris-api]: https://github.com/apache/polaris/tree/main/spec
 [spark-writes]: https://iceberg.apache.org/docs/latest/spark-writes/
 [delta-protocol]: https://github.com/delta-io/delta/blob/master/PROTOCOL.md
