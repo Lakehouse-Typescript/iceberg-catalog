@@ -84,7 +84,27 @@ export function namespaceLocationFor(
     return [warehouse.replace(/\/+$/u, ''), ...parts].join('/');
   }
   const root = localPath(warehouse) ?? resolve(warehouse);
-  return pathToFileURL(resolve(root, ...namespace)).href;
+  return pathToFileURL(resolve(
+    root,
+    ...namespace.map(localNamespacePathSegment),
+  )).href;
+}
+
+export function namespaceLocationNeedsStoredOverride(
+  warehouse: string,
+  namespace: readonly string[],
+): boolean {
+  return !remoteUrl(warehouse) &&
+    namespace.some((part) => /[?#%~]/u.test(part));
+}
+
+function localNamespacePathSegment(part: string): string {
+  // The catalog's local metastore emits legacy `file:/` paths. A literal
+  // query, fragment, or percent escape in one segment then has two possible
+  // path readings, so give these names an unambiguous physical folder name.
+  return part.replace(/[?#%~]/gu, (character) =>
+    `~${character.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`
+  );
 }
 
 export async function loadNamespaceLocation(

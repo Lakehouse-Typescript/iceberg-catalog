@@ -10,6 +10,8 @@ import type {
   SnapshotValidationDependency,
 } from '../catalog/types.js';
 import { fileIOWithin } from './path-guard.js';
+import { isMissingFileError } from './latest-validation.js';
+import type { MissingSnapshotPolicy } from './validation.js';
 import {
   canonicalStoragePath,
   parentStoragePath,
@@ -29,12 +31,17 @@ export async function validateSnapshotBatch(
   observedVersions?: Map<string, SnapshotValidationDependency>,
   workBudget?: { maximum: number; count: number },
   readManifests = new Set<string>(),
+  allowMissing: MissingSnapshotPolicy = false,
 ): Promise<Set<string> | undefined> {
   const readPaths = new Set<string>();
   const manifestListPaths = getManifestListPaths(batch, root);
   const manifestListBytes = new Map<string, Uint8Array>();
+  let missingFile = false;
+  const observedIO = allowMissing
+    ? observeMissingFiles(fileIO, () => { missingFile = true; })
+    : fileIO;
   const guardedIO = createSnapshotValidationIO(
-    fileIO,
+    observedIO,
     root,
     withinRoot,
     signal,
@@ -64,6 +71,9 @@ export async function validateSnapshotBatch(
           signal,
           readManifests,
           workBudget,
+          allowMissing === true || (
+            allowMissing !== false && allowMissing.has(snapshot['snapshot-id'])
+          ),
         );
       } catch (error) {
         if (!failed) {
@@ -74,15 +84,14 @@ export async function validateSnapshotBatch(
       }
     }
   }
-  const workerCount = Math.min(
-    snapshotValidationConcurrency,
-    batch.snapshots.length,
-  );
-  await Promise.all(
-    Array.from({ length: workerCount }, () => validateNextSnapshot()),
-  );
+  await Promise.all(Array.from({
+    length: Math.min(snapshotValidationConcurrency, batch.snapshots.length),
+  }, () => validateNextSnapshot()));
   if (failed) {
     throw failure;
+  }
+  if (missingFile) {
+    return;
   }
   return getCompleteBatchDependencies(
     batch,
@@ -90,6 +99,31 @@ export async function validateSnapshotBatch(
     readPaths,
     manifestListBytes,
   );
+}
+
+function observeMissingFiles(
+  io: CatalogFileIO,
+  onMissing: () => void,
+): CatalogFileIO {
+  const { readRange, size } = io;
+  async function observe<T>(read: Promise<T>): Promise<T> {
+    try {
+      return await read;
+    } catch (error) {
+      if (isMissingFileError(error)) {
+        onMissing();
+      }
+      throw error;
+    }
+  }
+  return {
+    ...io,
+    read: (...args) => observe(io.read(...args)),
+    ...(readRange && { readRange: (...args: Parameters<typeof readRange>) =>
+      observe(readRange.call(io, ...args)) }),
+    ...(size && { size: (...args: Parameters<typeof size>) =>
+      observe(size.call(io, ...args)) }),
+  };
 }
 
 function createSnapshotValidationIO(
@@ -230,6 +264,10 @@ function createListedVersionReader(
   signal: AbortSignal | undefined,
 ) {
   const listFiles = scopedIO.listFiles;
+  if (!listFiles) {
+    return async (): Promise<SnapshotValidationDependency | undefined> =>
+      undefined;
+  }
   const versionedDirectories = new Map<
     string,
     Promise<ReadonlyMap<string, SnapshotValidationDependency> | undefined>
@@ -238,9 +276,6 @@ function createListedVersionReader(
     path: string,
     requestSignal: AbortSignal | undefined,
   ): Promise<SnapshotValidationDependency | undefined> => {
-    if (!listFiles) {
-      return;
-    }
     const canonical = canonicalStoragePath(resolveTableLocation(root, path));
     const directory = parentStoragePath(canonical);
     if (!directory) {

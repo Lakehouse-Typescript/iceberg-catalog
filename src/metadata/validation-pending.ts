@@ -5,6 +5,7 @@ import type {
 import type { LocationChecker } from '../catalog/locations.js';
 import type { TableMetadata } from 'iceberg-typescript/metadata';
 import type { ValidationContext } from './validation-context.js';
+import type { MissingSnapshotPolicy } from './validation.js';
 import type { SnapshotValidationBatch } from './validation-support.js';
 import {
   canonicalStoragePath,
@@ -17,7 +18,6 @@ import { internSnapshotDependencies } from './validation-records.js';
 
 const maximumSnapshotValidationEntries = 10_000_000;
 const defaultMaximumPersistedSnapshots = 1_000_000;
-const snapshotValidationConcurrency = 4;
 const maximumManifestReadCacheBytes = 16 * 1024 * 1024;
 
 interface CachedManifestRead {
@@ -85,6 +85,7 @@ interface PendingValidationContext {
   readonly withinRoot: LocationChecker;
   readonly signal: AbortSignal | undefined;
   readonly knownVersions: Map<string, SnapshotValidationDependency>;
+  readonly allowMissing: MissingSnapshotPolicy;
 }
 
 export async function validatePendingBatches(
@@ -105,61 +106,32 @@ export async function validatePendingBatches(
     'metadata-log': [],
   };
   const validatedKeys = new Set<string>();
-  const validatedBatches: {
-    batch: SnapshotValidationBatch;
-    dependencies: ReadonlySet<string>;
-    observedVersions: Map<string, SnapshotValidationDependency>;
-  }[] = [];
   const workBudget = {
     maximum: maximumSnapshotValidationEntries,
     count: 0,
   };
   const sharedFileIO = sharedManifestFileIO(context.fileIO);
-  const versionedBefore = await readVersionedManifestRoots(details);
-  let nextBatchIndex = 0;
-  let failed = false;
-  let failure: unknown;
-  const validateNextBatch = async (): Promise<void> => {
-    while (!failed) {
-      const batch = pendingBatches[nextBatchIndex];
-      if (!batch) {
-        return;
-      }
-      nextBatchIndex += 1;
-      try {
-        const observedVersions = new Map<
-          string,
-          SnapshotValidationDependency
-        >();
-        const dependencies = await validateSnapshotBatch(
-          sharedFileIO,
-          snapshotMetadata,
-          batch,
-          root,
-          withinRoot,
-          signal,
-          observedVersions,
-          workBudget,
-          new Set<string>(),
-        );
-        if (dependencies) {
-          validatedBatches.push({ batch, dependencies, observedVersions });
-        }
-      } catch (error) {
-        failed = true;
-        failure = error;
-        return;
-      }
-    }
-  };
-  await Promise.all(Array.from({
-    length: Math.min(snapshotValidationConcurrency, pendingBatches.length),
-  }, () => validateNextBatch()));
-  if (failed) {
-    throw failure;
-  }
-  for (const { batch, dependencies, observedVersions } of validatedBatches) {
-    if (await cacheStableSnapshotBatch(
+  const parsedManifests = new Set<string>();
+  for (const batch of pendingBatches) {
+    signal?.throwIfAborted();
+    const versionedBefore = await readVersionedManifestRoots(details, batch);
+    const observedVersions = new Map<
+      string,
+      SnapshotValidationDependency
+    >();
+    const dependencies = await validateSnapshotBatch(
+      sharedFileIO,
+      snapshotMetadata,
+      batch,
+      root,
+      withinRoot,
+      signal,
+      observedVersions,
+      workBudget,
+      parsedManifests,
+      details.allowMissing,
+    );
+    if (dependencies && await cacheStableSnapshotBatch(
       details,
       batch,
       dependencies,
@@ -174,23 +146,16 @@ export async function validatePendingBatches(
 
 async function readVersionedManifestRoots(
   details: PendingValidationContext,
+  batch: SnapshotValidationBatch,
 ): Promise<ReadonlyMap<string, SnapshotValidationDependency> | undefined> {
   return currentFileVersions(
     details.context.fileIO,
     details.root,
-    versionedManifestPaths(details),
+    snapshotManifestRoots(batch, details.root),
     details.signal,
     details.withinRoot,
     details.directDirectories,
   );
-}
-
-function* versionedManifestPaths(
-  details: PendingValidationContext,
-): Generator<string, void, unknown> {
-  for (const batch of details.pendingBatches) {
-    yield* snapshotManifestRoots(batch, details.root);
-  }
 }
 
 async function cacheStableSnapshotBatch(

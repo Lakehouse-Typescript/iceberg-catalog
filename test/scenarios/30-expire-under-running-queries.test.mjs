@@ -307,7 +307,7 @@ test('30 expire under running queries: paused exports, retention, orphan cleanup
     maintenance.execute(query, { ...sql, parameters });
   const expireAllButCurrent = () => maintain(
     "CALL system.expire_snapshots(table => 'nightly.clicks', " +
-      'older_than => $1, retain_last => 1)',
+      "older_than => $1, retain_last => 1, cleanup_level => 'none')",
     [timestampParameter(Date.now() + 60_000)],
   );
   const removeOrphans = async () => {

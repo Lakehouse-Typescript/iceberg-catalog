@@ -3,6 +3,7 @@ import {
   assertLocationWithin,
   assertSafeNamespace,
   namespaceLocationFor,
+  namespaceLocationNeedsStoredOverride,
   tableLocationLockKey,
 } from '../locations.js';
 import {
@@ -123,6 +124,13 @@ async function createNamespace(context: NamespaceRouteContext): Promise<void> {
     options.catalog.warehouse,
     namespace,
   );
+  const createProperties = properties.location === undefined &&
+      namespaceLocationNeedsStoredOverride(
+        options.catalog.warehouse,
+        namespace,
+      )
+    ? { ...properties, location }
+    : properties;
   if (properties.location !== undefined) {
     await assertLocationWithin(options.catalog.warehouse, location, true);
   }
@@ -149,7 +157,7 @@ async function createNamespace(context: NamespaceRouteContext): Promise<void> {
         );
         await mutationOptions.catalog.createNamespace(
           namespace,
-          properties,
+          createProperties,
           { signal: mutationSignal },
         );
         const storedProperties = await mutationOptions.catalog.loadNamespace(
@@ -158,7 +166,10 @@ async function createNamespace(context: NamespaceRouteContext): Promise<void> {
         );
         sendJson(mutationResponse, 200, {
           namespace,
-          properties: storedProperties,
+          properties: {
+            ...storedProperties,
+            location: storedProperties.location ?? location,
+          },
         });
       },
       mutationOptions.catalogLocationLock,

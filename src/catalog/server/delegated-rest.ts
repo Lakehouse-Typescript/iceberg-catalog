@@ -1,3 +1,4 @@
+import { validateLatestTable } from '../../metadata/latest-validation.js';
 import {
   IcebergError,
   parseIcebergJson,
@@ -108,12 +109,14 @@ export function validatedRestCatalog(
             IcebergRestServerCatalog['loadTable']
           >[1],
         ) => {
-          const table = await source.loadTable(identifier, loadOptions);
+          const load = () => source.loadTable(identifier, loadOptions);
+          const table = await load();
+          const signal = loadOptions?.signal;
           try {
-            await validateTable(
-              identifier,
+            return await validateLatestTable(
               table,
-              { signal: loadOptions?.signal },
+              (candidate) => validateTable(identifier, candidate, { signal }),
+              load,
             );
           } catch (error) {
             if (error instanceof HttpError && error.status === 413) {
@@ -125,7 +128,6 @@ export function validatedRestCatalog(
             }
             throw error;
           }
-          return table;
         };
       }
       const value: unknown = Reflect.get(source, property, source);

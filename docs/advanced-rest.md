@@ -120,6 +120,10 @@ const server = await createSQLiteCatalogServer({
 });
 ```
 
+The built-in SQL service calls the same enrichment loader before opening a
+table. It returns access denied when the table has an active row or column
+restriction, so SQL follows the table policy supplied to REST clients.
+
 ## Retry REST changes safely
 
 Configure `idempotency: { store, keyLifetime, scope }` to make retries safe
@@ -136,3 +140,8 @@ every retry.
 The app owns the store. It must return a new `Response` for each call. Share
 the store across server instances that can receive the same retry. The
 default key lifetime is `PT30M`.
+
+`POST /v1/sql` uses the same store for statements sent with
+`"mode": "execute"` and an `Idempotency-Key` header, so a retried `INSERT`
+or `MERGE` returns the first answer instead of writing twice. Queries and
+NDJSON streams are not stored; they are safe to send again.

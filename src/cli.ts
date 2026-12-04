@@ -2,6 +2,8 @@
 import { IcebergError } from 'iceberg-typescript';
 import {
   authenticator,
+  readPostgreSQLPoolSettings,
+  readSQLiteBusyTimeoutMs,
   readSettings,
   readWarehouseSettings,
 } from './catalog/cli-settings.js';
@@ -92,6 +94,7 @@ async function serveCatalog(): Promise<void> {
       process.env.ICEBERG_CONFIG_MODULE,
       { environment: process.env, database: settings.database, warehouses },
     );
+    assertCliAuthorizationPolicy(settings, extension);
     const fileIO = createCliFileIORuntime(process.env, extension);
     closers.push(fileIO.close);
     const authenticate = await authenticator(settings, extension);
@@ -106,7 +109,12 @@ async function serveCatalog(): Promise<void> {
     const metrics = createCliMetricsRuntime(process.env, extension);
     closers.push(metrics.close);
     const database = isPostgreSQLDatabase(settings.database)
-      ? createPostgreSQLPool(settings.database)
+      ? createPostgreSQLPool(settings.database, {
+          max: settings.postgresPoolMax,
+          idleTimeoutMillis: settings.postgresPoolIdleTimeoutMs,
+          connectionTimeoutMillis:
+            settings.postgresPoolConnectionTimeoutMs,
+        })
       : undefined;
     if (database) {
       closers.push(database.close);
@@ -198,6 +206,22 @@ function createSharedServerOptions(
   };
 }
 
+function assertCliAuthorizationPolicy(
+  settings: CliSettings,
+  extension: IcebergCatalogCliExtension,
+): void {
+  if (
+    !extension.authorize &&
+    (settings.oidcIssuer !== undefined || extension.authenticate !== undefined)
+  ) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'External authentication requires an authorize callback in ' +
+        'ICEBERG_CONFIG_MODULE',
+    );
+  }
+}
+
 async function createConfiguredServer(
   settings: CliSettings,
   warehouses: readonly CliWarehouse[],
@@ -254,6 +278,7 @@ async function createMultiWarehouseServer(
   return await createSQLiteMultiWarehouseServer({
     ...sharedOptions,
     database: settings.database,
+    busyTimeoutMs: settings.sqliteBusyTimeoutMs,
     warehouses: routes,
     ...defaultWarehouse,
   });
@@ -268,7 +293,7 @@ async function createSingleWarehouseServer(
 ): Promise<IcebergCatalogServer> {
   const warehouse = warehouses[0];
   if (!warehouse) {
-    throw new IcebergError('INVALID_ARGUMENT', 'A warehouse is required');
+    throw new IcebergError('INVALID_ARGUMENT', 'No warehouse is configured');
   }
   const warehouseFileIO = await fileIO.forWarehouse(warehouse);
   const prefix = settings.prefix ? { prefix: settings.prefix } : {};
@@ -284,6 +309,7 @@ async function createSingleWarehouseServer(
   return await createSQLiteCatalogServer({
     ...sharedOptions,
     database: settings.database,
+    busyTimeoutMs: settings.sqliteBusyTimeoutMs,
     warehouse: settings.warehouse,
     fileIO: warehouseFileIO,
     ...prefix,
@@ -291,12 +317,7 @@ async function createSingleWarehouseServer(
 }
 
 function installShutdownHandlers(cleanup: () => Promise<void>): void {
-  let closing = false;
   const close = async () => {
-    if (closing) {
-      return;
-    }
-    closing = true;
     process.off('SIGINT', close);
     process.off('SIGTERM', close);
     try {
@@ -314,6 +335,8 @@ function installShutdownHandlers(cleanup: () => Promise<void>): void {
 async function runMaintenanceWorker(): Promise<void> {
   const environment = process.env;
   const database = environment.ICEBERG_DATABASE ?? './catalog.sqlite';
+  const sqliteBusyTimeoutMs = readSQLiteBusyTimeoutMs(environment);
+  const postgresPoolSettings = readPostgreSQLPoolSettings(environment);
   const warehouseSettings = readWarehouseSettings(environment, undefined);
   const selectedWarehouse = environment.ICEBERG_MAINTENANCE_WAREHOUSE;
   let warehouse = warehouseSettings.warehouse;
@@ -368,7 +391,7 @@ async function runMaintenanceWorker(): Promise<void> {
     const selected = { id: name, location: warehouse };
     const warehouseFileIO = await fileIO.forWarehouse(selected);
     const databasePool = isPostgreSQLDatabase(database)
-      ? createPostgreSQLPool(database)
+      ? createPostgreSQLPool(database, postgresPoolSettings)
       : undefined;
     if (databasePool) {
       closers.push(databasePool.close);
@@ -396,6 +419,7 @@ async function runMaintenanceWorker(): Promise<void> {
         warehouse,
         fileIO: warehouseFileIO,
         name,
+        busyTimeoutMs: sqliteBusyTimeoutMs,
         worker: { signal: controller.signal },
       });
     }

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { withCatalogLocationLock } from '../../dist/catalog/security.js';
 
 import {
   HttpError,
@@ -1328,6 +1329,89 @@ test('validates REST idempotency settings and request keys', async () => {
     exactSnapshotId,
   );
   assert.ok(replayedResponseBody['storage-credentials']);
+});
+
+test('keeps an idempotency key while a started catalog commit finishes', async () => {
+  let inFlight;
+  let storedResponse;
+  let executions = 0;
+  const store = {
+    async run(_request, execute) {
+      if (storedResponse) {
+        return storedResponse.clone();
+      }
+      if (inFlight) {
+        return await (await inFlight).clone();
+      }
+      executions += 1;
+      inFlight = execute();
+      try {
+        storedResponse = await inFlight;
+        return storedResponse.clone();
+      } finally {
+        inFlight = undefined;
+      }
+    },
+  };
+  const controller = new AbortController();
+  const catalog = {};
+  let markCommitStarted;
+  let finishCommit;
+  const commitStarted = new Promise((resolve) => {
+    markCommitStarted = resolve;
+  });
+  const commitGate = new Promise((resolve) => { finishCommit = resolve; });
+  const originalContext = {
+    signal: controller.signal,
+    idempotency: { store, scope: 'catalog', lifetimeMs: 60_000 },
+    idempotencyRequest: { key: 'key', fingerprint: 'fingerprint' },
+    response: responseCapture(),
+    onError(error) { throw error; },
+  };
+  let retries = 0;
+  const first = runIdempotentMutation(originalContext, async ({
+    response,
+    signal,
+  }) => {
+    await withCatalogLocationLock(
+      catalog,
+      signal,
+      async () => {
+        markCommitStarted();
+        await commitGate;
+        return { metadataLocation: 'file:///warehouse/events/metadata/v2' };
+      },
+      undefined,
+      'table-commit',
+      'exclusive',
+      { finishStartedAction: true },
+    );
+    response.writeHead(200);
+    response.end('{"committed":true}');
+  });
+  await commitStarted;
+  controller.abort(new HttpError(504, 'Request timed out'));
+
+  const replayResponse = responseCapture();
+  const replay = runIdempotentMutation({
+    ...originalContext,
+    signal: new AbortController().signal,
+    response: replayResponse,
+  }, async () => {
+    retries += 1;
+  });
+  let firstFinished = false;
+  void first.then(() => { firstFinished = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(firstFinished, false);
+  assert.equal(executions, 1);
+
+  finishCommit();
+  await Promise.all([first, replay]);
+  assert.equal(executions, 1);
+  assert.equal(retries, 0);
+  assert.equal(replayResponse.statusCode, 200);
+  assert.equal(replayResponse.body.toString(), '{"committed":true}');
 });
 
 test('binds idempotency responses to the caller and delegation request', async (t) => {

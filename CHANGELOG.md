@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 — 2026-12-04
+
+- Run an Iceberg REST catalog and HTTP SQL service with SQLite or PostgreSQL,
+  including safer authorization, warehouse routing, and request shutdown.
+- Validate metadata snapshots and file versions while serving tables, and cache
+  metadata with bounded storage and concurrency controls.
+- Add catalog maintenance, multi-warehouse support, remote credential vending,
+  table location checks, and clearer server and SQL guides.
+- Expand REST, SQL, workflow, and interoperability scenarios for common
+  lakehouse operations.
+
+## 0.1.0
+
 - Manage namespaces, tables, views, and functions through REST, with paginated
   results and quick checks for whether resources exist.
 - Query tables through HTTP SQL, stream bounded results, and create tables with

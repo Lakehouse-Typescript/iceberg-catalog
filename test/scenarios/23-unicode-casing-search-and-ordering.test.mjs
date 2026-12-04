@@ -433,10 +433,10 @@ test('23 multilingual search: casing, code points, UTF-8 order, and keyset pages
     for (const [path, name, brand] of rows) {
       const truncated = codePoints(name).slice(0, 2).join('');
       assert.deepEqual(partitionOf.get(path),
-        { name_truncate: truncated, brand }, name);
+        { name_trunc: truncated, brand }, name);
       const segments = path.split('/').slice(-3, -1);
       assert.deepEqual(segments, [
-        `name_truncate=${javaUrlEncode(truncated)}`,
+        `name_trunc=${javaUrlEncode(truncated)}`,
         `brand=${brand === null ? 'null' : javaUrlEncode(brand)}`,
       ], name);
     }
@@ -445,7 +445,7 @@ test('23 multilingual search: casing, code points, UTF-8 order, and keyset pages
     const { metadata } = await catalog.loadTableMetadata(
       { namespace: ['shop'], name: 'products' });
     const dataRoot = join(fileURLToPath(metadata.location), 'data');
-    const brandDirectories = await readdir(join(dataRoot, 'name_truncate=Ca'));
+    const brandDirectories = await readdir(join(dataRoot, 'name_trunc=Ca'));
     assert.deepEqual(brandDirectories.sort(),
       [`brand=${javaUrlEncode(nfc)}`, `brand=${javaUrlEncode(nfd)}`].sort());
     assert.deepEqual(brandDirectories.sort(),

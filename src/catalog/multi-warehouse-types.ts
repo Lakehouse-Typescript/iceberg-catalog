@@ -17,6 +17,11 @@ export interface IcebergMultiWarehouseServerOptions {
   readonly authenticate?: IcebergServerOptions['authenticate'];
   /** Shared preflight Host allow-list. Defaults to the default warehouse. */
   readonly allowedHosts?: readonly string[];
+  /** Storage roots available to registry-managed warehouses.
+   * Defaults to none. */
+  readonly allowedWarehouseRoots?: readonly (
+    string | URL
+  )[];
   /** Resolve and lazily open registry-managed warehouses by ID or reference. */
   readonly resolveWarehouse?: (
     reference: string,
@@ -54,6 +59,11 @@ export interface SQLiteMultiWarehouseServerOptions
   readonly database?: string | URL;
   readonly warehouses: Readonly<Record<string, SQLiteWarehouseRouteOptions>>;
   readonly defaultWarehouse?: string;
+  /** Storage roots available to registry-managed warehouses.
+   * Defaults to none. */
+  readonly allowedWarehouseRoots?: readonly (
+    string | URL
+  )[];
   readonly busyTimeoutMs?: number;
   readonly fileIO?: WritableFileIO & CatalogFileIO;
 }
@@ -82,5 +92,10 @@ export interface PostgreSQLMultiWarehouseServerOptions
     Record<string, PostgreSQLWarehouseRouteOptions>
   >;
   readonly defaultWarehouse?: string;
+  /** Storage roots available to registry-managed warehouses.
+   * Defaults to none. */
+  readonly allowedWarehouseRoots?: readonly (
+    string | URL
+  )[];
   readonly fileIO?: WritableFileIO & CatalogFileIO;
 }

@@ -1,11 +1,12 @@
 # Authentication and authorization
 
-The CLI accepts a fixed bearer token through `ICEBERG_BEARER_TOKEN`. A
-TypeScript server can use a custom authenticator, an OIDC JSON Web Token, or a
-fixed bearer token. Authentication identifies the caller; the `authorize`
-callback decides whether that principal can read or change a catalog
-resource. Without an `authorize` callback, every authenticated client shares
-access.
+The CLI accepts a fixed bearer token through `ICEBERG_BEARER_TOKEN` and OIDC
+or custom authentication through `ICEBERG_CONFIG_MODULE`. A TypeScript server
+can use a custom authenticator, an OIDC JSON Web Token, or a fixed bearer
+token. Authentication identifies the caller; the `authorize` callback decides
+whether that principal can read or change a catalog resource. CLI OIDC and
+custom authentication use an `authorize` callback from the config module.
+Bearer-token mode uses one configured access policy for token holders.
 
 ## OIDC bearer tokens
 
@@ -78,6 +79,9 @@ The existing `authorize` callback controls catalog access. Set
 catalog access and an approval from this callback. The default audit principal
 is the authenticated subject; set
 `authorizationManagement.resolveAuditPrincipal` to choose another stable ID.
+Project and warehouse reads use catalog read access, while project and warehouse
+changes use catalog write access before this callback makes its action-level
+decision.
 
 These routes store catalog roles, identity-provider role bindings, and
 grants. Your `authorize` callback continues to decide access to REST and SQL

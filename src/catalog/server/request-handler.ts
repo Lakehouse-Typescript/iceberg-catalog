@@ -15,6 +15,7 @@ import {
 } from '../rest/handler.js';
 import { startCatalogRequestMetrics } from './metrics.js';
 import { assertAllowedHost } from './host.js';
+import { trackServerWork } from './state.js';
 import type { ServerRuntimeState } from './state.js';
 import { awaitWithSignal } from '../../shared/async-utils.js';
 import {
@@ -177,6 +178,50 @@ function sqlPath(url: URL, prefix: string | undefined): boolean {
   return parts.length === 1 && parts[0] === 'sql';
 }
 
+async function dispatchRestRoute(
+  request: IncomingMessage,
+  response: ServerResponse,
+  activeContext: RequestContext,
+  requestId: string,
+  identity: CatalogPrincipal,
+  authorize: ResourceAuthorizer,
+  url: URL,
+  signal: AbortSignal,
+  logContext: RequestLogContext,
+): Promise<void> {
+  const activeOptions = activeContext.options;
+  const handled = await handleRestRequest(request, response, {
+    options: activeOptions,
+    url,
+    pageSnapshots: activeContext.pageSnapshots,
+    signal,
+    principal: identity,
+    authorize,
+    validateTable: activeContext.validateTable,
+    idempotency: activeContext.idempotency,
+    serverRestHandler: activeContext.serverRestHandler,
+    idempotencyRequest: await prepareIdempotencyRequest(
+      request,
+      activeContext.idempotency,
+      activeOptions.limits?.http?.maxRequestBodyBytes ?? 4 * 1024 * 1024,
+      signal,
+      identity.subject,
+    ),
+    onError: (error) => {
+      if (!logContext.clientDisconnected) {
+        logError(activeOptions, requestId, request, url, error);
+      }
+    },
+    trackWork: (work) => trackServerWork(activeContext.state, work),
+    ...(activeContext.onWarehouseManagementAction && {
+      onWarehouseManagementAction:
+        activeContext.onWarehouseManagementAction,
+    }),
+  });
+  if (!handled) {
+    throw new HttpError(404, 'Route not found', 'NotFoundException');
+  }
+}
 
 async function dispatchRequest(
   request: IncomingMessage,
@@ -205,6 +250,7 @@ async function dispatchRequest(
   logContext.url = url;
   assertNoEmptyPathSegments(url.pathname);
   if (url.pathname === '/health' && request.method === 'GET') {
+    logContext.updateTimeoutMs(context.requestTimeoutMs);
     await healthCheck(
       context.healthCatalogs,
       context.state,
@@ -239,63 +285,59 @@ async function dispatchRequest(
   const activeContext = context.resolveRuntime
     ? await context.resolveRuntime(request, controller.signal)
     : context;
-  logContext.updateTimeoutMs(activeContext.requestTimeoutMs);
-  const activeOptions = activeContext.options;
-  validateWarehouseConfigSelection(activeContext.warehouseRoute, request, url);
-  const authorize = authorizer(
-    activeOptions,
-    identity,
-    request,
-    controller.signal,
-    activeContext.warehouseRoute?.id ?? activeOptions.catalog.name,
-  );
-  await runWithCatalogChangeEventContext({
-    principal: { id: identity.subject },
-    request: {
-      id: requestId,
-      method: request.method ?? 'UNKNOWN',
-      path: url.pathname,
-    },
-  }, async () => {
-    if (sqlPath(url, activeOptions.prefix) && request.method === 'POST') {
-      await handleSqlRoute(
+  activeContext.state.activeRequests.add(controller);
+  try {
+    logContext.updateTimeoutMs(activeContext.requestTimeoutMs);
+    const activeOptions = activeContext.options;
+    validateWarehouseConfigSelection(
+      activeContext.warehouseRoute,
+      request,
+      url,
+    );
+    const authorize = authorizer(
+      activeOptions,
+      identity,
+      request,
+      controller.signal,
+      activeContext.warehouseRoute?.id ?? activeOptions.catalog.name,
+    );
+    await runWithCatalogChangeEventContext({
+      principal: { id: identity.subject },
+      request: {
+        id: requestId,
+        method: request.method ?? 'UNKNOWN',
+        path: url.pathname,
+      },
+    }, async () => {
+      if (sqlPath(url, activeOptions.prefix) && request.method === 'POST') {
+        await handleSqlRoute(
+          request,
+          response,
+          activeContext,
+          controller.signal,
+          requestId,
+          authorize,
+          logContext,
+          identity.subject,
+        );
+        return;
+      }
+      await dispatchRestRoute(
         request,
         response,
         activeContext,
-        controller.signal,
         requestId,
+        identity,
         authorize,
+        url,
+        controller.signal,
         logContext,
       );
-      return;
-    }
-    const handled = await handleRestRequest(request, response, {
-      options: activeOptions,
-      url,
-      pageSnapshots: activeContext.pageSnapshots,
-      signal: controller.signal,
-      principal: identity,
-      authorize,
-      validateTable: activeContext.validateTable,
-      idempotency: activeContext.idempotency,
-      serverRestHandler: activeContext.serverRestHandler,
-      idempotencyRequest: await prepareIdempotencyRequest(
-        request,
-        activeContext.idempotency,
-        activeOptions.limits?.http?.maxRequestBodyBytes ?? 4 * 1024 * 1024,
-        controller.signal,
-        identity.subject,
-      ),
-      onError: (error) => {
-        if (!logContext.clientDisconnected) {
-          logError(activeOptions, requestId, request, url, error);
-        }
-      },
     });
-    if (!handled) {
-      throw new HttpError(404, 'Route not found', 'NotFoundException');
-    }
-  });
+  } finally {
+    activeContext.state.activeRequests.delete(controller);
+    activeContext.releaseRuntimeRequest?.();
+  }
 }
 
 async function handleCatalogRequest(
@@ -334,7 +376,7 @@ async function handleCatalogRequest(
     requestTimeout = setTimeout(abortForTimeout, remainingMs);
     requestTimeout.unref();
   };
-  updateTimeoutMs(requestTimeoutMs);
+  updateTimeoutMs(context.initialRequestTimeoutMs ?? requestTimeoutMs);
   state.activeRequests.add(controller);
   state.requestCount += 1;
   const requestId = randomUUID();

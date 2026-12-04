@@ -47,6 +47,7 @@ import type {
   SnapshotValidationRecord,
 } from './validation-support.js';
 import { HttpError } from '../shared/http-utils.js';
+import { isMissingFileError } from './latest-validation.js';
 import {
   validatedIndexedTableLocation,
 } from './validation-location-fallback.js';
@@ -94,11 +95,16 @@ function estimatedMetadataRecordBytes(
       bytes + snapshotKey.length * 2, 0);
 }
 
+export type MissingSnapshotPolicy = boolean | ReadonlySet<bigint>;
+
 export interface TableMetadataValidator {
   (
     identifier: TableIdentifier,
     table: CatalogTableHandle,
-    options?: { signal?: AbortSignal | undefined },
+    options?: {
+      signal?: AbortSignal | undefined;
+      allowMissingSnapshotFiles?: MissingSnapshotPolicy;
+    },
   ): Promise<void>;
   dispose?(): void;
 }
@@ -152,7 +158,10 @@ export function createTableMetadataValidator(
     unwatchedDependencies: new Set<string>(),
   };
   const validate: TableMetadataValidator = (identifier, table, options = {}) =>
-    validateTableMetadata(context, identifier, table, options.signal);
+    validateTableMetadata(
+      context, identifier, table, options.signal,
+      options.allowMissingSnapshotFiles ?? false,
+    );
   validate.dispose = () => disposeValidationWatchers(context);
   return validate;
 }
@@ -162,6 +171,7 @@ async function validateTableMetadata(
   identifier: TableIdentifier,
   table: CatalogTableHandle,
   signal: AbortSignal | undefined,
+  allowMissing: MissingSnapshotPolicy,
 ): Promise<void> {
   assertSafeIdentifier(identifier);
   signal?.throwIfAborted();
@@ -175,6 +185,9 @@ async function validateTableMetadata(
   const flightKey = JSON.stringify([
     identifier.namespace,
     identifier.name,
+    typeof allowMissing === 'boolean'
+      ? allowMissing
+      : [...allowMissing].map(String).sort(),
     createMetadataCacheKey(
       table.metadataLocation,
       table.metadata.location,
@@ -189,6 +202,7 @@ async function validateTableMetadata(
       identifier,
       table,
       validationSignal,
+      allowMissing,
     ),
     signal,
   );
@@ -199,6 +213,7 @@ async function validateTableMetadataUnshared(
   identifier: TableIdentifier,
   table: CatalogTableHandle,
   signal: AbortSignal | undefined,
+  allowMissing: MissingSnapshotPolicy,
 ): Promise<void> {
   assertSafeIdentifier(identifier);
   signal?.throwIfAborted();
@@ -273,6 +288,7 @@ async function validateTableMetadataUnshared(
     withinRoot,
     signal,
     guardedPaths,
+    allowMissing,
   );
 }
 
@@ -285,6 +301,7 @@ async function validateSnapshotMetadata(
   withinRoot: LocationChecker,
   signal: AbortSignal | undefined,
   guardedPaths: readonly string[],
+  allowMissing: MissingSnapshotPolicy,
 ): Promise<void> {
   const metadata = parseMetadata(serializedMetadata);
   const batches = createSnapshotBatches(metadata, root);
@@ -330,6 +347,7 @@ async function validateSnapshotMetadata(
       withinRoot,
       signal,
       knownVersions,
+      allowMissing,
     });
   }
   const validatedKeys = new Set([
@@ -421,4 +439,39 @@ async function cacheValidatedMetadata(
     completeDependencies,
     guardedPaths,
   );
+}
+
+/** Validate new snapshots and a changed head strictly during publication. */
+export async function validateTableUpdate(
+  validate: TableMetadataValidator,
+  identifier: TableIdentifier,
+  table: CatalogTableHandle,
+  previous: CatalogTableHandle['metadata'],
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  try {
+    await validate(identifier, table, { signal });
+  } catch (error) {
+    if (!isMissingFileError(error)) {
+      throw error;
+    }
+    const metadata = table.metadata;
+    const current = metadata['current-snapshot-id'];
+    const changedHead = current !== previous['current-snapshot-id'];
+    const prior = new Map((previous.snapshots ?? []).map((snapshot) =>
+      [snapshot['snapshot-id'], stringifyIcebergJson(snapshot)]
+    ));
+    const retained = new Set((metadata.snapshots ?? [])
+      .filter((snapshot) =>
+        !(changedHead && snapshot['snapshot-id'] === current) &&
+        prior.get(snapshot['snapshot-id']) === stringifyIcebergJson(snapshot))
+      .map((snapshot) => snapshot['snapshot-id']));
+    if (!retained.size) {
+      throw error;
+    }
+    await validate(identifier, table, {
+      signal,
+      allowMissingSnapshotFiles: retained,
+    });
+  }
 }

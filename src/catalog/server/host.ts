@@ -55,9 +55,9 @@ export function normalizeHost(host: string): string | undefined {
   }
   normalizedHosts.set(host, hostname ?? null);
   if (normalizedHosts.size > 128) {
-    const oldest = normalizedHosts.keys().next().value;
-    if (oldest !== undefined) {
-      normalizedHosts.delete(oldest);
+    const oldestHost = normalizedHosts.keys().next().value;
+    if (oldestHost !== undefined) {
+      normalizedHosts.delete(oldestHost);
     }
   }
   return hostname;

@@ -18,8 +18,15 @@ import {
   createServerFetchRequest,
   sendServerRestResponse,
 } from './server-rest-bridge.js';
+import {
+  warehouseManagementActionReference,
+} from '../server/warehouse-routing.js';
 
 const readManagementActions = new Set([
+  'project.list',
+  'project.read',
+  'warehouse.list',
+  'warehouse.read',
   'grant.list',
   'role.list',
   'role.read',
@@ -35,6 +42,7 @@ interface AuthorizationManagementContext {
   principal: CatalogPrincipal;
   authorize: ResourceAuthorizer;
   signal: AbortSignal;
+  onWarehouseManagementAction?: (reference: string) => void;
 }
 
 interface RestManagementHandlerOptions {
@@ -110,10 +118,14 @@ export async function authorizationManagementRoute(
     resolveAuditPrincipal: management.resolveAuditPrincipal ??
       (() => ({ id: context.principal.subject })),
   });
-  await sendServerRestResponse(
-    context,
-    await handler(request),
+  const result = await handler(request);
+  const changedWarehouse = warehouseManagementActionReference(
+    context.request,
   );
+  if (result.ok && changedWarehouse) {
+    context.onWarehouseManagementAction?.(changedWarehouse);
+  }
+  await sendServerRestResponse(context, result);
   return true;
 }
 
@@ -223,12 +235,6 @@ async function authorizeManagementByCatalogAccess(
   context: AuthorizationManagementContext,
   authorization: CatalogManagementAuthorizationContext,
 ): Promise<boolean> {
-  if (
-    authorization.action.startsWith('project.') ||
-    authorization.action.startsWith('warehouse.')
-  ) {
-    return true;
-  }
   if (
     authorization.catalogId !== undefined &&
     authorization.catalogId !== context.options.catalog.name

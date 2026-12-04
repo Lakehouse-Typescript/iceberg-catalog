@@ -42,6 +42,8 @@ export interface RestRequestContext {
   authorize: ResourceAuthorizer;
   validateTable: TableMetadataValidator;
   onError: (error: unknown) => void;
+  trackWork: <T>(work: Promise<T>) => Promise<T>;
+  onWarehouseManagementAction?: (reference: string) => void;
   idempotency: CatalogIdempotencyContext | undefined;
   idempotencyRequest: PreparedIdempotencyRequest | undefined;
   serverRestHandler: CatalogServerRestHandler | undefined;
@@ -62,6 +64,9 @@ export async function handleRestRequest(
         principal: context.principal,
         authorize: context.authorize,
         signal: context.signal,
+        ...(context.onWarehouseManagementAction && {
+          onWarehouseManagementAction: context.onWarehouseManagementAction,
+        }),
       })) {
         return true;
       }
@@ -133,6 +138,7 @@ async function handleParsedRoute(
     idempotencyRequest: context.idempotencyRequest,
     serverRestHandler: context.serverRestHandler,
     onError: context.onError,
+    trackWork: context.trackWork,
   };
   if (await transactionsRoute(routeContext)) {
     return true;

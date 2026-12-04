@@ -1,13 +1,7 @@
-import {
-  createCipheriv,
-  createDecipheriv,
-  createHash,
-  randomBytes,
-} from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { compareKeyParts } from '../../shared/key-order.js';
 import { LruMap } from '../../shared/lru-map.js';
 import { filterAuthorized } from '../access-control.js';
-import { IcebergError } from 'iceberg-typescript';
 import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
 import type {
   CatalogPage,
@@ -18,14 +12,19 @@ import type {
 import { canonicalStorageLocation } from '../locations.js';
 import { HttpError } from '../../shared/http-utils.js';
 import { isRecord, isStringArray } from '../../shared/value-utils.js';
+import {
+  backendPageToken,
+  createPageTokenKey,
+  pageToken,
+  pageTokenKey,
+  parsePageToken,
+  registerPageTokenKey,
+} from './page-tokens.js';
 
 const maximumPageSnapshots = 64;
 const maximumCachedPageEntries = 100_000;
 const maximumCachedPageBytes = 16 * 1024 * 1024;
 const pageSnapshotLifetimeMs = 5 * 60_000;
-const pageTokenVersion = 'v1';
-const pageTokenAad = Buffer.from('iceberg-catalog-page-token:v1');
-const processPageTokenKey = randomBytes(32);
 const defaultPageSize = 100;
 const maximumPageSize = 1000;
 
@@ -34,17 +33,6 @@ interface PageSnapshot {
   values: readonly unknown[];
   expiresAt: number;
 }
-
-interface SnapshotPageCursor {
-  key: readonly string[];
-  snapshotId?: string;
-}
-
-interface BackendPageCursor {
-  backendPageToken: string;
-}
-
-type PageCursor = SnapshotPageCursor | BackendPageCursor;
 
 type PageLoader<T> = (
   request: CatalogPageRequest,
@@ -66,7 +54,6 @@ interface PageResult<T> {
 }
 
 export type PageSnapshotCache = LruMap<string, PageSnapshot>;
-const pageTokenKeys = new WeakMap<PageSnapshotCache, Buffer>();
 
 export function catalogPageContext(
   catalog: Pick<IcebergCatalogBackend, 'name' | 'warehouse'>,
@@ -108,14 +95,7 @@ function estimatedPageSnapshotBytes(
 export function createPageSnapshotCache(
   encryptionKey?: string,
 ): PageSnapshotCache {
-  if (
-    encryptionKey !== undefined &&
-    (typeof encryptionKey !== 'string' || Buffer.byteLength(encryptionKey) < 32)
-  ) {
-    throw new TypeError(
-      'pageTokenEncryptionKey must contain at least 32 bytes',
-    );
-  }
+  const key = createPageTokenKey(encryptionKey);
   const cache = new LruMap(
     maximumPageSnapshots,
     maximumCachedPageEntries,
@@ -123,17 +103,8 @@ export function createPageSnapshotCache(
     maximumCachedPageBytes,
     estimatedPageSnapshotBytes,
   );
-  pageTokenKeys.set(
-    cache,
-    encryptionKey === undefined
-      ? processPageTokenKey
-      : createHash('sha256').update(encryptionKey).digest(),
-  );
+  registerPageTokenKey(cache, key);
   return cache;
-}
-
-function tokenKey(pageSnapshots: PageSnapshotCache): Buffer {
-  return pageTokenKeys.get(pageSnapshots) ?? processPageTokenKey;
 }
 
 export function isNamespace(candidate: unknown): candidate is Namespace {
@@ -219,107 +190,6 @@ function readPageRequest(
     ? url.searchParams.get('pageToken')
     : url.searchParams.get('page-token');
   return { token, size: pageSize(sizeValue, limits) };
-}
-
-function encryptPageToken(value: unknown, key: Buffer): string {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(pageTokenAad);
-  const ciphertext = Buffer.concat([
-    cipher.update(JSON.stringify(value), 'utf8'),
-    cipher.final(),
-  ]);
-  return [
-    pageTokenVersion,
-    iv.toString('base64url'),
-    cipher.getAuthTag().toString('base64url'),
-    ciphertext.toString('base64url'),
-  ].join('.');
-}
-
-function decryptPageToken(token: string, key: Buffer): unknown {
-  const [version, encodedIv, encodedTag, encodedCiphertext, extra] =
-    token.split('.');
-  if (
-    version !== pageTokenVersion || !encodedIv || !encodedTag ||
-    !encodedCiphertext || extra !== undefined
-  ) {
-    throw new HttpError(400, 'Invalid page-token');
-  }
-  try {
-    const iv = Buffer.from(encodedIv, 'base64url');
-    const tag = Buffer.from(encodedTag, 'base64url');
-    const ciphertext = Buffer.from(encodedCiphertext, 'base64url');
-    if (iv.byteLength !== 12 || tag.byteLength !== 16 || !ciphertext.length) {
-      throw new IcebergError('INVALID_ARGUMENT', 'Invalid page-token encoding');
-    }
-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAAD(pageTokenAad);
-    decipher.setAuthTag(tag);
-    const plaintext = Buffer.concat([
-      decipher.update(ciphertext),
-      decipher.final(),
-    ]).toString('utf8');
-    return JSON.parse(plaintext);
-  } catch {
-    throw new HttpError(400, 'Invalid page-token');
-  }
-}
-
-function parsePageToken(
-  token: string,
-  context: string,
-  encryptionKey: Buffer,
-): PageCursor {
-  let parsed: unknown;
-  try {
-    parsed = decryptPageToken(token, encryptionKey);
-  } catch {
-    throw new HttpError(400, 'Invalid page-token');
-  }
-  if (!isRecord(parsed) || parsed.context !== context) {
-    throw new HttpError(400, 'Invalid page-token');
-  }
-  if (isStringArray(parsed.key) &&
-    parsed.backendPageToken === undefined &&
-    (parsed.snapshotId === undefined ||
-      typeof parsed.snapshotId === 'string')) {
-    return {
-      key: parsed.key,
-      ...(typeof parsed.snapshotId === 'string' && {
-        snapshotId: parsed.snapshotId,
-      }),
-    };
-  }
-  if (typeof parsed.backendPageToken === 'string' &&
-    parsed.key === undefined && parsed.snapshotId === undefined) {
-    return { backendPageToken: parsed.backendPageToken };
-  }
-  throw new HttpError(400, 'Invalid page-token');
-}
-
-function pageToken(
-  context: string,
-  key: readonly string[],
-  snapshotId: string | undefined,
-  encryptionKey: Buffer,
-): string {
-  return encryptPageToken({
-    context,
-    key,
-    ...(snapshotId && { snapshotId }),
-  }, encryptionKey);
-}
-
-function backendPageToken(
-  context: string,
-  token: string,
-  encryptionKey: Buffer,
-): string {
-  return encryptPageToken({
-    context,
-    backendPageToken: token,
-  }, encryptionKey);
 }
 
 function sortedSnapshot<T>(
@@ -498,7 +368,7 @@ export async function paginated<T>(
   if (!request) {
     return allValues(loadValues, access);
   }
-  const encryptionKey = tokenKey(pageSnapshots);
+  const encryptionKey = pageTokenKey(pageSnapshots);
   if (loadPage) {
     const cursor = request.token === null || request.token === ''
       ? undefined

@@ -44,7 +44,7 @@ function runCli(args = [], overrides = {}) {
   });
 }
 
-async function startAndStopCli(overrides, t) {
+async function startAndStopCli(overrides, t, expectedExitCode = 0) {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-cli-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const environment = cleanEnvironment({
@@ -101,8 +101,90 @@ async function startAndStopCli(overrides, t) {
   await new Promise((resolve) => setTimeout(resolve, 25));
   child.kill('SIGTERM');
   const exit = await closed;
-  assert.equal(exit.code, 0, stderr);
-  return stdout;
+  assert.equal(exit.code, expectedExitCode, stderr);
+  return expectedExitCode === 0 ? stdout : { stdout, stderr };
+}
+
+async function unusedTcpPort() {
+  const probe = createTcpServer();
+  return await new Promise((resolve, reject) => {
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      if (!address || typeof address === 'string') {
+        reject(new Error('Could not determine an available TCP port'));
+        return;
+      }
+      probe.close((error) => error ? reject(error) : resolve(address.port));
+    });
+  });
+}
+
+async function startAndStopWorker(overrides, t) {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-worker-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const environment = cleanEnvironment({
+    ICEBERG_DATABASE: join(directory, 'catalog.sqlite'),
+    ICEBERG_WAREHOUSE: join(directory, 'warehouse'),
+    ...overrides,
+  });
+  if (Object.hasOwn(overrides, 'ICEBERG_WAREHOUSES')) {
+    delete environment.ICEBERG_WAREHOUSE;
+  }
+  const child = spawn(process.execPath, ['dist/cli.js', 'worker'], {
+    env: environment,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk;
+  });
+  const closed = new Promise((resolve) => {
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(
+        () => finish(new Error('Maintenance worker did not start')),
+        10_000,
+      );
+      const finish = (error) => {
+        clearTimeout(timeout);
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+      child.stdout.on('data', () => {
+        if (stdout.includes('Iceberg catalog maintenance worker using ')) {
+          finish();
+        }
+      });
+      child.once('error', finish);
+      child.once('close', (code) => {
+        if (!stdout.includes('Iceberg catalog maintenance worker using ')) {
+          finish(new Error(
+            `Maintenance worker exited before starting: ${code} ${stderr}`,
+          ));
+        }
+      });
+    });
+    child.kill('SIGTERM');
+    const exit = await closed;
+    assert.equal(exit.code, 0, stderr);
+    return stdout;
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+    }
+  }
 }
 
 test('prints configuration errors without a stack trace', () => {
@@ -111,6 +193,34 @@ test('prints configuration errors without a stack trace', () => {
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /ICEBERG_BEARER_TOKEN/u);
   assert.doesNotMatch(result.stderr, /\n\s+at /u);
+});
+
+test('requires an authorization policy with CLI custom authentication', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-cli-auth-policy-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const configModule = join(directory, 'auth.mjs');
+  await writeFile(
+    configModule,
+    'export default { authenticate: async () => ({ subject: "reader" }) };',
+  );
+  const result = runCli([], { ICEBERG_CONFIG_MODULE: configModule });
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /External authentication requires an authorize callback/u,
+  );
+  assert.doesNotMatch(result.stderr, /\n\s+at /u);
+
+  const oidc = runCli([], {
+    ICEBERG_BEARER_TOKEN: '',
+    ICEBERG_OIDC_ISSUER: 'http://127.0.0.1:1',
+    ICEBERG_OIDC_AUDIENCE: 'catalog',
+  });
+  assert.equal(oidc.status, 1);
+  assert.match(
+    oidc.stderr,
+    /External authentication requires an authorize callback/u,
+  );
 });
 
 test('requires a warehouse target for a multi-warehouse worker', () => {
@@ -124,13 +234,47 @@ test('requires a warehouse target for a multi-warehouse worker', () => {
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /ICEBERG_MAINTENANCE_WAREHOUSE/u);
   assert.doesNotMatch(result.stderr, /\n\s+at /u);
+
+  const unknownWarehouse = runCli(['worker'], {
+    ICEBERG_WAREHOUSES: JSON.stringify({
+      analytics: './warehouse/analytics',
+      finance: './warehouse/finance',
+    }),
+    ICEBERG_MAINTENANCE_WAREHOUSE: 'missing',
+  });
+  assert.equal(unknownWarehouse.status, 1);
+  assert.match(unknownWarehouse.stderr, /must name an entry/u);
+
+  const singleWarehouseSelection = runCli(['worker'], {
+    ICEBERG_MAINTENANCE_WAREHOUSE: 'analytics',
+  });
+  assert.equal(singleWarehouseSelection.status, 1);
+  assert.match(singleWarehouseSelection.stderr, /requires ICEBERG_WAREHOUSES/u);
+
+  const emptyDatabase = runCli(['worker'], { ICEBERG_DATABASE: '  ' });
+  assert.equal(emptyDatabase.status, 1);
+  assert.match(emptyDatabase.stderr, /must be non-empty/u);
+});
+
+test('starts and gracefully stops a named SQLite maintenance worker', async (t) => {
+  const output = await startAndStopWorker({
+    ICEBERG_WAREHOUSES: JSON.stringify({
+      analytics: './warehouse/analytics',
+      finance: './warehouse/finance',
+    }),
+    ICEBERG_MAINTENANCE_WAREHOUSE: 'analytics',
+  }, t);
+  assert.match(output, /maintenance worker using SQLite/u);
+  assert.match(output, /maintenance worker stopped/u);
 });
 
 test('rejects invalid CLI environment values with specific errors', () => {
   const invalidSettings = [
     [{ ICEBERG_WAREHOUSES: '{' }, /must be a JSON object/u],
     [{ ICEBERG_WAREHOUSES: '{}' }, /at least one warehouse/u],
+    [{ ICEBERG_WAREHOUSES: '[]' }, /at least one warehouse/u],
     [{ ICEBERG_WAREHOUSES: '{"bad name":"./warehouse"}' }, /valid names/u],
+    [{ ICEBERG_WAREHOUSES: '{"analytics":1}' }, /non-empty paths/u],
     [{ ICEBERG_WAREHOUSES: '{"analytics":" "}' }, /non-empty paths/u],
     [
       {
@@ -163,12 +307,30 @@ test('rejects invalid CLI environment values with specific errors', () => {
       /configured warehouse path must be non-empty/u,
     ],
     [{ ICEBERG_CATALOG_PREFIX: 'catalog/path' }, /single URL path segment/u],
+    [{ ICEBERG_CATALOG_PREFIX: '' }, /single URL path segment/u],
     [{ ICEBERG_SQL_ENABLED: 'yes' }, /ICEBERG_SQL_ENABLED must be/u],
     [{ ICEBERG_SQL_WRITES: '1' }, /ICEBERG_SQL_WRITES must be/u],
+    [{ ICEBERG_CREDENTIAL_VENDING: 'yes' }, /CREDENTIAL_VENDING must be/u],
     [{ ICEBERG_PORT: '1.5' }, /ICEBERG_PORT must be an integer/u],
     [{ ICEBERG_PORT: '65536' }, /ICEBERG_PORT must be an integer/u],
+    [
+      { ICEBERG_PORT: '99999999999999999999' },
+      /ICEBERG_PORT must be an integer/u,
+    ],
     [{ ICEBERG_MAX_REQUEST_BYTES: '0' }, /ICEBERG_MAX_REQUEST_BYTES/u],
+    [{ ICEBERG_REST_MAX_PAGE_SIZE: '100001' }, /REST_MAX_PAGE_SIZE/u],
     [{ ICEBERG_SQL_MAX_QUEUED_REQUESTS: '-1' }, /SQL_MAX_QUEUED_REQUESTS/u],
+    [
+      { ICEBERG_SQLITE_BUSY_TIMEOUT_MS: '-1' },
+      /ICEBERG_SQLITE_BUSY_TIMEOUT_MS/u,
+    ],
+    [{ ICEBERG_POSTGRES_POOL_MAX: '0' }, /ICEBERG_POSTGRES_POOL_MAX/u],
+    [{ ICEBERG_POSTGRES_POOL_MAX: '1.5' }, /ICEBERG_POSTGRES_POOL_MAX/u],
+    [{ ICEBERG_POSTGRES_POOL_IDLE_TIMEOUT_MS: '-1' }, /POOL_IDLE_TIMEOUT/u],
+    [
+      { ICEBERG_POSTGRES_POOL_CONNECTION_TIMEOUT_MS: 'many' },
+      /ICEBERG_POSTGRES_POOL_CONNECTION_TIMEOUT_MS/u,
+    ],
   ];
 
   for (const [settings, message] of invalidSettings) {
@@ -212,6 +374,142 @@ test('starts and gracefully stops the configured multi-warehouse server', async 
     ICEBERG_DEFAULT_WAREHOUSE: 'analytics',
   }, t);
   assert.match(output, /Iceberg catalog listening on 127\.0\.0\.1:/u);
+});
+
+test('starts a multi-warehouse server without a selected default', async (t) => {
+  const output = await startAndStopCli({
+    ICEBERG_WAREHOUSES: JSON.stringify({
+      analytics: './warehouse/analytics',
+      finance: './warehouse/finance',
+    }),
+  }, t);
+  assert.match(output, /Iceberg catalog listening on 127\.0\.0\.1:/u);
+});
+
+test('starts with extension callbacks and exposes its metrics endpoint',
+  async (t) => {
+    const directory = await mkdtemp(
+      join(tmpdir(), 'iceberg-cli-configured-extension-'),
+    );
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const configModule = join(directory, 'extension.mjs');
+    await writeFile(configModule, [
+      'export default {',
+      '  authenticate: async () => ({ subject: "cli-test" }),',
+      '  authorize: async () => true,',
+      '  loadStorageCredentials: async () => [],',
+      '  signStorageRequest: async () => ({ headers: {} }),',
+      '  reportMetrics: async () => {},',
+      '};',
+    ].join('\n'));
+    const metricsPort = await unusedTcpPort();
+
+    const output = await startAndStopCli({
+      ICEBERG_CONFIG_MODULE: configModule,
+      ICEBERG_CATALOG_PREFIX: 'analytics',
+      ICEBERG_ALLOWED_HOSTS: 'localhost,127.0.0.1',
+      ICEBERG_METRICS_PORT: String(metricsPort),
+    }, t);
+
+    assert.match(
+      output,
+      new RegExp(
+        `Prometheus metrics at http://127\\.0\\.0\\.1:${metricsPort}/metrics`,
+        'u',
+      ),
+    );
+  },
+);
+
+test('routes CLI PostgreSQL server and worker startup paths', () => {
+  const database = 'postgresql://catalog:secret@127.0.0.1:1/catalog';
+  const settings = {
+    ICEBERG_DATABASE: database,
+    ICEBERG_POSTGRES_POOL_CONNECTION_TIMEOUT_MS: '50',
+  };
+
+  const single = runCli([], settings);
+  assert.equal(single.status, 1);
+  assert.match(
+    single.stderr,
+    /ECONNREFUSED|connect timed out|Connection terminated/iu,
+  );
+
+  const multi = runCli([], {
+    ...settings,
+    ICEBERG_WAREHOUSES: JSON.stringify({
+      analytics: './warehouse/analytics',
+      finance: './warehouse/finance',
+    }),
+  });
+  assert.equal(multi.status, 1);
+  assert.match(
+    multi.stderr,
+    /ECONNREFUSED|connect timed out|Connection terminated/iu,
+  );
+
+  const worker = runCli(['worker'], {
+    ...settings,
+    ICEBERG_WAREHOUSE: './warehouse',
+  });
+  assert.equal(worker.status, 1);
+  assert.match(worker.stdout, /maintenance worker using PostgreSQL/u);
+  assert.match(worker.stdout, /maintenance worker stopped/u);
+  assert.match(
+    worker.stderr,
+    /ECONNREFUSED|connect timed out|Connection terminated/iu,
+  );
+});
+
+test('reports startup and shutdown cleanup failures', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-cli-cleanup-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const database = 'postgresql://catalog:secret@127.0.0.1:1/catalog';
+  const settings = {
+    ICEBERG_DATABASE: database,
+    ICEBERG_POSTGRES_POOL_CONNECTION_TIMEOUT_MS: '50',
+  };
+  const multiFailureModule = join(directory, 'multi-failure.mjs');
+  await writeFile(multiFailureModule, [
+    'export default {',
+    '  close: async () => { throw new Error("storage cleanup failed"); },',
+    '  meterProvider: {',
+    '    getMeter: () => ({}),',
+    '    shutdown: async () => { throw new Error("metrics cleanup failed"); },',
+    '  },',
+    '};',
+  ].join('\n'));
+  const failedStartup = runCli([], {
+    ...settings,
+    ICEBERG_CONFIG_MODULE: multiFailureModule,
+  });
+  assert.equal(failedStartup.status, 1);
+  assert.match(failedStartup.stderr, /Catalog startup and cleanup failed/u);
+
+  const errorModule = join(directory, 'shutdown-error.mjs');
+  await writeFile(errorModule, [
+    'export default { close: async () => {',
+    '  throw new Error("shutdown failed"); } };',
+  ].join('\n'));
+  const errorShutdown = await startAndStopCli({
+    ICEBERG_CONFIG_MODULE: errorModule,
+  }, t, 1);
+  assert.match(
+    errorShutdown.stderr,
+    /Failed to close catalog resources: shutdown failed/u,
+  );
+
+  const valueModule = join(directory, 'shutdown-value.mjs');
+  await writeFile(valueModule, [
+    'export default { close: async () => { throw "shutdown failed"; } };',
+  ].join('\n'));
+  const valueShutdown = await startAndStopCli({
+    ICEBERG_CONFIG_MODULE: valueModule,
+  }, t, 1);
+  assert.match(
+    valueShutdown.stderr,
+    /Failed to close catalog resources: Unknown error/u,
+  );
 });
 
 test('loads static and factory CLI extensions and rejects invalid exports', async (t) => {
@@ -284,19 +582,54 @@ test('validates CLI settings and authentication choices together', async () => {
   assert.equal(defaults.restDefaultPageSize, 100);
   assert.equal(defaults.sqlMaxQueuedRequests, 32);
   assert.equal(defaults.allowedHosts, undefined);
+  assert.equal(defaults.sqliteBusyTimeoutMs, 5_000);
+  assert.equal(defaults.postgresPoolMax, 10);
+  assert.equal(defaults.postgresPoolIdleTimeoutMs, 10_000);
+  assert.equal(defaults.postgresPoolConnectionTimeoutMs, 0);
 
   const configured = readSettings({
     ICEBERG_WAREHOUSES: '{"primary":"s3://bucket/warehouse"}',
     ICEBERG_DEFAULT_WAREHOUSE: 'primary',
+    ICEBERG_PORT: '0',
+    ICEBERG_MAX_REQUEST_BYTES: '1024',
+    ICEBERG_SQL_MAX_REQUEST_BYTES: '2048',
     ICEBERG_REST_MAX_PAGE_SIZE: '17',
+    ICEBERG_REST_DEFAULT_PAGE_SIZE: '10',
+    ICEBERG_REQUEST_TIMEOUT_MS: '5000',
+    ICEBERG_SHUTDOWN_TIMEOUT_MS: '3000',
+    ICEBERG_MAX_VALIDATED_SNAPSHOTS: '25',
+    ICEBERG_SQL_TIMEOUT_MS: '1500',
+    ICEBERG_SQL_MAX_CONCURRENT_REQUESTS: '2',
+    ICEBERG_SQL_MAX_QUEUED_REQUESTS: '0',
     ICEBERG_ALLOWED_HOSTS: ' first.example, , second.example ',
     ICEBERG_CREDENTIAL_VENDING: 'false',
+    ICEBERG_SQL_ENABLED: 'true',
+    ICEBERG_SQL_WRITES: 'false',
+    ICEBERG_SQLITE_BUSY_TIMEOUT_MS: '2500',
+    ICEBERG_POSTGRES_POOL_MAX: '24',
+    ICEBERG_POSTGRES_POOL_IDLE_TIMEOUT_MS: '20000',
+    ICEBERG_POSTGRES_POOL_CONNECTION_TIMEOUT_MS: '3000',
   });
-  assert.equal(configured.restDefaultPageSize, 17);
+  assert.equal(configured.restDefaultPageSize, 10);
+  assert.equal(configured.port, 0);
+  assert.equal(configured.maxRequestBytes, 1_024);
+  assert.equal(configured.sqlMaxRequestBytes, 2_048);
+  assert.equal(configured.requestTimeoutMs, 5_000);
+  assert.equal(configured.shutdownTimeoutMs, 3_000);
+  assert.equal(configured.maxValidatedSnapshots, 25);
+  assert.equal(configured.sqlTimeoutMs, 1_500);
+  assert.equal(configured.sqlMaxConcurrentRequests, 2);
+  assert.equal(configured.sqlMaxQueuedRequests, 0);
+  assert.equal(configured.sqlEnabled, true);
+  assert.equal(configured.sqlWrites, false);
   assert.deepEqual(
     configured.allowedHosts,
     ['first.example', 'second.example'],
   );
+  assert.equal(configured.sqliteBusyTimeoutMs, 2_500);
+  assert.equal(configured.postgresPoolMax, 24);
+  assert.equal(configured.postgresPoolIdleTimeoutMs, 20_000);
+  assert.equal(configured.postgresPoolConnectionTimeoutMs, 3_000);
   assert.deepEqual(readWarehouseSettings({}, undefined), {
     warehouse: './warehouse',
     warehouses: undefined,
@@ -311,6 +644,47 @@ test('validates CLI settings and authentication choices together', async () => {
     () => readSettings({ ICEBERG_CREDENTIAL_VENDING: 'yes' }),
     { icebergCode: 'INVALID_ARGUMENT' },
   );
+  const disabledSQL = readSettings({
+    ICEBERG_SQL_ENABLED: 'false',
+    ICEBERG_SQL_WRITES: 'true',
+    ICEBERG_ALLOWED_HOSTS: ' , ',
+  });
+  assert.equal(disabledSQL.sqlEnabled, false);
+  assert.equal(disabledSQL.sqlWrites, true);
+  assert.deepEqual(disabledSQL.allowedHosts, []);
+  const invalidDirectSettings = [
+    { ICEBERG_WAREHOUSES: 'invalid-json' },
+    { ICEBERG_WAREHOUSES: '[]' },
+    { ICEBERG_WAREHOUSES: '{"bad/name":"/warehouse"}' },
+    { ICEBERG_WAREHOUSES: '{"primary":1}' },
+    { ICEBERG_DEFAULT_WAREHOUSE: 'primary' },
+    {
+      ICEBERG_WAREHOUSES: '{"primary":"/warehouse"}',
+      ICEBERG_WAREHOUSE: '/other',
+    },
+    { ICEBERG_HOST: '  ' },
+    { ICEBERG_DATABASE: '  ' },
+    { ICEBERG_WAREHOUSE: '  ' },
+    { ICEBERG_CATALOG_PREFIX: '' },
+    { ICEBERG_CATALOG_PREFIX: 'catalog?next=other' },
+    { ICEBERG_SQL_ENABLED: 'on' },
+    { ICEBERG_SQL_WRITES: 'on' },
+    { ICEBERG_CREDENTIAL_VENDING: 'on' },
+    { ICEBERG_PORT: 'not-a-number' },
+    { ICEBERG_PORT: '99999999999999999999' },
+    { ICEBERG_PORT: '65536' },
+    { ICEBERG_REST_MAX_PAGE_SIZE: '0' },
+    { ICEBERG_POSTGRES_POOL_MAX: '1025' },
+    { ICEBERG_POSTGRES_POOL_IDLE_TIMEOUT_MS: 'not-a-number' },
+    { ICEBERG_POSTGRES_POOL_CONNECTION_TIMEOUT_MS: '-1' },
+  ];
+  for (const environment of invalidDirectSettings) {
+    assert.throws(
+      () => readSettings(environment),
+      { icebergCode: 'INVALID_ARGUMENT' },
+      JSON.stringify(environment),
+    );
+  }
 
   const tokenSettings = { ...defaults, token: 'secret' };
   assert.equal(typeof await authenticator(tokenSettings, {}), 'function');
@@ -339,8 +713,15 @@ test('routes and closes CLI storage and metrics adapters', async () => {
   assert.equal(isPostgreSQLDatabase('postgres://localhost/catalog'), true);
   assert.equal(isPostgreSQLDatabase('postgresql://localhost/catalog'), true);
   assert.equal(isPostgreSQLDatabase('./catalog.sqlite'), false);
-  const postgres = createPostgreSQLPool('postgresql://127.0.0.1/catalog');
+  const postgres = createPostgreSQLPool('postgresql://127.0.0.1/catalog', {
+    max: 24,
+    idleTimeoutMillis: 20_000,
+    connectionTimeoutMillis: 3_000,
+  });
   assert.equal(typeof postgres.pool.connect, 'function');
+  assert.equal(postgres.pool.options.max, 24);
+  assert.equal(postgres.pool.options.idleTimeoutMillis, 20_000);
+  assert.equal(postgres.pool.options.connectionTimeoutMillis, 3_000);
   assert.doesNotThrow(() => {
     postgres.pool.emit('error', Object.assign(
       new Error('idle PostgreSQL connection failed'),

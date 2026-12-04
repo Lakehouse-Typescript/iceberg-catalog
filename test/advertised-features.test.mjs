@@ -291,6 +291,13 @@ test('rejects invalid and unsupported maintenance management requests', async (t
     (await request('/maintenance-policies?pageSize=0', 'GET')).status,
     400,
   );
+  for (const [path, method] of [
+    ['/maintenance-policies', 'PUT'],
+    ['/maintenance-policies', 'DELETE'],
+    ['/maintenance-policies/resolve', 'POST'],
+  ]) {
+    assert.equal((await request(path, method, null)).status, 400);
+  }
   assert.equal(
     (await request('/maintenance-policies', 'PUT', {
       type: 'unknown',
@@ -638,6 +645,7 @@ test('creates, routes, and toggles API-managed SQLite warehouses', async (t) => 
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-managed-warehouse-'));
   const server = await createSQLiteMultiWarehouseServer({
     database: join(directory, 'catalog.sqlite'),
+    allowedWarehouseRoots: [directory],
     warehouses: {
       primary: {
         warehouse: join(directory, 'primary'),
@@ -742,18 +750,33 @@ test('creates, routes, and toggles API-managed SQLite warehouses', async (t) => 
     { headers },
   );
   assert.equal(inactiveRequest.status, 404);
+  const inactiveAliasConfig = await fetch(
+    `${base}/v1/config?warehouse=${encodeURIComponent(
+      'Dynamic project/reports',
+    )}`,
+    { headers },
+  );
+  assert.equal(inactiveAliasConfig.status, 404);
 
   const activateResponse = await fetch(
     `${base}/management/v1/warehouse/${warehouseId}/activate`,
     { method: 'POST', headers },
   );
-  assert.equal(activateResponse.status, 200);
+  assert.equal(activateResponse.status, 200, await activateResponse.text());
   const activeRequest = await fetch(
     `${base}/v1/${warehouseId}/namespaces`,
     { headers },
   );
   assert.equal(activeRequest.status, 200);
   assert.deepEqual((await activeRequest.json()).namespaces, [['reports']]);
+  const activeAliasConfig = await fetch(
+    `${base}/v1/config?warehouse=${encodeURIComponent(
+      'Dynamic project/reports',
+    )}`,
+    { headers },
+  );
+  assert.equal(activeAliasConfig.status, 200);
+  assert.equal((await activeAliasConfig.json()).overrides.prefix, warehouseId);
 });
 
 test('rejects overlapping SQLite multi-warehouse roots', async (t) => {
@@ -850,6 +873,9 @@ test('prepares PostgreSQL warehouse options and closes supplied caches', async (
       const catalog = {
         name: options.name,
         warehouse: String(options.warehouse),
+        async dropTable() {
+          return false;
+        },
         async listNamespaces() {
           return [];
         },
@@ -871,6 +897,7 @@ test('prepares PostgreSQL warehouse options and closes supplied caches', async (
   server = await createPostgreSQLMultiWarehouseServer({
     pool: {},
     defaultWarehouse: 'primary',
+    allowedWarehouseRoots: [directory],
     warehouses: {
       primary: {
         warehouse: join(directory, 'primary'),
@@ -890,7 +917,13 @@ test('prepares PostgreSQL warehouse options and closes supplied caches', async (
       },
     },
     authenticate: bearerToken(token),
-    authorizationManagement: false,
+    authorizationManagement: {
+      registry: { async createWarehouse() {} },
+      grantStore: {},
+      catalogRoleStore: {},
+      auditStore: {},
+    },
+    allowedHosts: ['127.0.0.1'],
     scanPlanning: false,
     logger: () => {},
   });

@@ -488,7 +488,10 @@ test('19 hostile identifiers, deep namespaces, and paginated catalog browsing', 
     try {
       const cases = [['q?mark', 'ledger'], ['ha#sh', 'a#b']];
       for (const [namespace, name] of cases) {
-        await catalog.createNamespace([namespace]);
+        const properties = await catalog.createNamespace([namespace]);
+        const location = new URL(properties.location);
+        assert.equal(location.search, '', namespace);
+        assert.equal(location.hash, '', namespace);
         const id = { namespace: [namespace], name };
         await catalog.createTable(id, valueSchema);
         await catalog.append(id, [{ v: 1n }]);
@@ -509,6 +512,11 @@ test('19 hostile identifiers, deep namespaces, and paginated catalog browsing', 
         namespace: ['per%25cent'],
       });
       assert.equal(response.status, 200, JSON.stringify(response.body));
+      const location = new URL(response.body.properties.location);
+      assert.equal(
+        decodeURIComponent(location.pathname.split('/').at(-1)),
+        'per~2525cent',
+      );
       const id = { namespace: ['per%25cent'], name: 'per%20cent' };
       await catalog.createTable(id, valueSchema);
       await catalog.append(id, [{ v: 40n }]);

@@ -6,14 +6,19 @@ import {
 import type { SqlLimits } from 'iceberg-sql';
 import type { Namespace } from 'iceberg-typescript/sql';
 import type {
+  CatalogFileIO,
   CatalogLocationLock,
   CatalogLocationLockSet,
   IcebergCatalogBackend,
   ResourceAuthorizer,
 } from '../types.js';
+import type { IcebergServerOptions } from '../server-types.js';
 import type { TableMetadataValidator } from '../../metadata/guard.js';
+import { validateTableUpdate } from '../../metadata/validation.js';
 import type { CatalogSqlCatalog } from './catalog-types.js';
+import type { SqlReadRestrictionsLoader } from './sql-table-policy.js';
 import { assertSafeNamespace } from '../locations.js';
+import type { CapturedResponseWriter } from '../rest/response-capture.js';
 import {
   HttpError,
   readJson,
@@ -72,9 +77,12 @@ export interface SqlRequestContext {
   signal: AbortSignal;
   authorize: ResourceAuthorizer;
   backend: IcebergCatalogBackend;
+  fileIO?: CatalogFileIO;
+  softDelete?: IcebergServerOptions['softDelete'];
   validateTable: TableMetadataValidator;
   catalogLocationLock?: CatalogLocationLock | undefined;
   catalogLocationLockSet?: CatalogLocationLockSet | undefined;
+  loadReadRestrictions?: SqlReadRestrictionsLoader;
   trackWork?: (<T>(work: Promise<T>) => Promise<T>) | undefined;
   onError: (error: unknown) => void;
 }
@@ -115,7 +123,7 @@ async function validateSqlPropertyUpdate(
       'ServiceUnavailableException',
     );
   }
-  await context.validateTable(identifier, {
+  await validateTableUpdate(context.validateTable, identifier, {
     metadata: {
       ...table.metadata,
       properties: {
@@ -124,7 +132,7 @@ async function validateSqlPropertyUpdate(
       },
     },
     metadataLocation: table.metadataLocation,
-  }, { signal: context.signal });
+  }, table.metadata, context.signal);
 }
 
 async function parseSqlStatement(
@@ -191,15 +199,24 @@ function createSession(
       context.catalogLocationLock,
       context.catalogLocationLockSet,
       namespace,
+      context.loadReadRestrictions,
+      context.fileIO,
+      context.softDelete,
     )),
     namespace,
   );
   return session;
 }
 
+/**
+ * A live HTTP response, or an in-memory capture that the idempotency store
+ * saves. Captures only carry SQL mutations, which answer with one JSON body.
+ */
+export type SqlResponse = ServerResponse | CapturedResponseWriter;
+
 async function runSqlStatement(
   request: IncomingMessage,
-  response: ServerResponse,
+  response: SqlResponse,
   session: SqlSession,
   statement: ParsedSqlStatement,
   settings: SqlRequestSettings,
@@ -213,6 +230,10 @@ async function runSqlStatement(
     ));
     sendJson(response, 200, encodeSqlValue(executionResult));
     return;
+  }
+  // Captures have no streaming writer; only mutations are ever captured.
+  if (!('write' in response)) {
+    throw new HttpError(500, 'Only SQL mutations can be replayed');
   }
   const acceptsNdjson = request.headers.accept?.split(',').some((part) => {
     const [mediaType, ...parameters] = part.split(';');
@@ -259,7 +280,7 @@ async function runSqlStatement(
 
 export async function reportSqlRequestError(
   error: unknown,
-  response: ServerResponse,
+  response: SqlResponse,
   signal: AbortSignal,
   timeoutSignal: AbortSignal,
   operationSignal: AbortSignal,
@@ -284,7 +305,9 @@ export async function reportSqlRequestError(
     sendSqlError(response, requestError);
     return;
   }
-  if (response.destroyed || response.writableEnded) {
+  if (
+    response.destroyed || response.writableEnded || !('write' in response)
+  ) {
     return;
   }
   const contentType = response.getHeader('content-type');
@@ -323,7 +346,7 @@ export async function reportSqlRequestError(
 
 export async function handleSqlRequest(
   request: IncomingMessage,
-  response: ServerResponse,
+  response: SqlResponse,
   context: SqlRequestContext,
 ): Promise<void> {
   const { settings, signal, onError } = context;

@@ -2,20 +2,21 @@ import type {
   DeletedCatalogTabular,
   DeletedCatalogTabularPage,
 } from 'iceberg-typescript/sql';
+import type { FileIO } from 'iceberg-typescript/storage';
 import { parseViewMetadata } from 'iceberg-typescript/catalog-metadata';
 import { localFileIO } from 'iceberg-typescript/storage';
 import { parseMetadata } from 'iceberg-typescript/metadata';
 import { assertLocationWithin, locationsOverlap } from '../locations.js';
 import { HttpError } from '../../shared/http-utils.js';
-import type { NamespaceRouteContext } from './context.js';
+import type { IcebergCatalogBackend } from '../types.js';
 
 const maximumDeletedTableLocationChecks = 100_000;
 const maximumMetadataBytes = 64n * 1024n * 1024n;
 const deletedTableCheckConcurrency = 16;
 
 export async function assertNoDeletedTableLocationOverlap(
-  catalog: NamespaceRouteContext['options']['catalog'],
-  fileIO: NamespaceRouteContext['options']['fileIO'],
+  catalog: IcebergCatalogBackend,
+  fileIO: FileIO | undefined,
   location: string,
   metadataLocation: string | undefined,
   signal: AbortSignal,
@@ -121,7 +122,7 @@ export async function assertNoDeletedTableLocationOverlap(
 }
 
 async function overlapsDeletedTableStorage(
-  fileIO: NonNullable<NamespaceRouteContext['options']['fileIO']>,
+  fileIO: FileIO,
   warehouse: string,
   location: string,
   metadataLocation: string | undefined,
@@ -140,7 +141,7 @@ async function overlapsDeletedTableStorage(
 }
 
 export async function deletedTabularStorageLocation(
-  fileIO: NonNullable<NamespaceRouteContext['options']['fileIO']>,
+  fileIO: FileIO,
   warehouse: string,
   deleted: DeletedCatalogTabular,
   signal: AbortSignal,
@@ -179,15 +180,43 @@ export async function deletedTabularStorageLocation(
   }
   try {
     await assertLocationWithin(warehouse, metadataLocation, true);
-    const metadataSize = await fileIO.size?.(metadataLocation, signal);
-    if (metadataSize !== undefined && metadataSize > maximumMetadataBytes) {
+    if (!fileIO.size || !fileIO.readRange) {
       throw new HttpError(
         503,
         'Unable to verify deleted table storage locations',
         'ServiceUnavailableException',
       );
     }
-    const bytes = await fileIO.read(metadataLocation, signal);
+    const metadataSize = await fileIO.size(metadataLocation, signal);
+    if (
+      metadataSize === undefined ||
+      metadataSize < 0n ||
+      metadataSize > maximumMetadataBytes
+    ) {
+      throw new HttpError(
+        503,
+        'Unable to verify deleted table storage locations',
+        'ServiceUnavailableException',
+      );
+    }
+    const bytes = await fileIO.readRange(
+      metadataLocation,
+      0n,
+      Number(metadataSize),
+      metadataSize,
+      signal,
+    );
+    const actualSize = BigInt(bytes.byteLength);
+    if (
+      actualSize !== metadataSize ||
+      actualSize > maximumMetadataBytes
+    ) {
+      throw new HttpError(
+        503,
+        'Unable to verify deleted table storage locations',
+        'ServiceUnavailableException',
+      );
+    }
     const tableLocation = deleted.type === 'view'
       ? parseViewMetadata(bytes).location
       : parseMetadata(bytes).location;

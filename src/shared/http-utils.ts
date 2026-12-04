@@ -122,7 +122,6 @@ export async function readBody(
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let length = 0;
-    let rejected = false;
     const cleanup = () => {
       request.off('data', onData);
       request.off('end', onEnd);
@@ -131,10 +130,6 @@ export async function readBody(
       signal?.removeEventListener('abort', onSignalAbort);
     };
     const rejectAndDrain = (error: Error) => {
-      if (rejected) {
-        return;
-      }
-      rejected = true;
       cleanup();
       request.once('error', onDrainError);
       request.once('end', cleanupDrain);
@@ -143,10 +138,6 @@ export async function readBody(
       reject(error);
     };
     const rejectAndClose = (error: Error) => {
-      if (rejected) {
-        return;
-      }
-      rejected = true;
       cleanup();
       request.pause();
       reject(error);
@@ -158,9 +149,6 @@ export async function readBody(
     };
     const onDrainError = () => cleanupDrain();
     const onData = (chunk: Buffer | string) => {
-      if (rejected) {
-        return;
-      }
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       if (length + bytes.byteLength > maximumBytes) {
         rejectAndClose(oversizedRequestError());

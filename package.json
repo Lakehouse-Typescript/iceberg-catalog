@@ -1,25 +1,33 @@
 {
   "name": "iceberg-catalog",
-  "version": "0.1.0",
-  "description": "Iceberg REST catalog and HTTP SQL service in TypeScript",
+  "version": "0.2.0",
+  "description": "Self-hosted Apache Iceberg REST catalog and HTTP SQL server in TypeScript, with SQLite and PostgreSQL backends.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/iceberg-catalog.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/iceberg-catalog#readme",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/iceberg-catalog/issues"
+  },
   "keywords": [
     "apache-iceberg",
     "iceberg",
-    "parquet",
+    "iceberg-catalog",
+    "iceberg-rest-catalog",
+    "rest-catalog",
+    "data-catalog",
+    "metadata",
     "lakehouse",
     "data-lake",
-    "data-engineering",
-    "iceberg-rest-catalog",
-    "catalog",
+    "sqlite",
+    "postgresql",
+    "sql",
+    "self-hosted",
     "typescript",
-    "node",
-    "bun",
-    "deno"
+    "javascript",
+    "nodejs"
   ],
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/Lakehouse-Typescript/iceberg-catalog.git"
-  },
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
@@ -58,12 +66,13 @@
     "test:scenarios-reference": "npm run build && node --test --test-concurrency=2 \"test/scenarios-reference/*.test.mjs\"",
     "test:spark-interop": "npm run build && node --test test/reference/31-spark-catalog-interoperability.test.mjs",
     "start": "node dist/cli.js",
+    "docs:api": "node scripts/build-api-docs.mjs",
     "prepack": "npm run build"
   },
   "peerDependencies": {
     "@opentelemetry/api": ">=1.10.0 <1.11.0",
-    "iceberg-sql": ">=0.1.0 <0.2.0",
-    "iceberg-typescript": ">=0.1.1 <0.2.0"
+    "iceberg-sql": ">=0.2.0 <0.3.0",
+    "iceberg-typescript": ">=0.2.0 <0.3.0"
   },
   "dependencies": {
     "@opentelemetry/exporter-prometheus": "^0.301.2",
@@ -89,6 +98,12 @@
     "iceberg-sql": "file:../iceberg-sql",
     "iceberg-typescript": "file:../iceberg-typescript",
     "oxlint": "1.95.0",
+    "typedoc": "0.28.20",
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "typedoc": {
+      "minimatch": "11.0.10"
+    }
   }
 }

@@ -435,19 +435,22 @@ export async function runWriteAuditPublish(t, {
     );
     assert.equal(releaseRows, BigInt(published.length));
 
-    // A string holding a 64-bit integer selects a snapshot ID, so a tag
-    // literally named 2026 is not reachable through VERSION AS OF.
+    // Numeric-looking text selects a snapshot ID when present. When no such
+    // snapshot exists, iceberg-sql resolves the matching branch or tag.
     await catalog.createRef(settlements, '2026', await mainSnapshot(), 'tag');
-    const numeric = await lake.sqlFailure(
-      "SELECT COUNT(*) FROM settlements VERSION AS OF '2026'",
-      pay,
-    );
     if (reference) {
+      const numeric = await lake.sqlFailure(
+        "SELECT COUNT(*) FROM settlements VERSION AS OF '2026'",
+        pay,
+      );
       assert.equal(numeric.status, 400);
       assert.match(numeric.error.message, /Cannot find snapshot with ID 2026/u);
     } else {
-      assert.equal(numeric.status, 404);
-      assert.equal(numeric.error.code, 'SNAPSHOT_NOT_FOUND');
+      const [[numericRefRows]] = await lake.rows(
+        "SELECT COUNT(*) FROM settlements VERSION AS OF '2026'",
+        pay,
+      );
+      assert.equal(numericRefRows, BigInt(published.length));
     }
 
     const refsBefore = (await catalog.loadTableMetadata(settlements))
@@ -456,7 +459,7 @@ export async function runWriteAuditPublish(t, {
       'ALTER TABLE settlements CREATE TAG audit',
       { ...pay, mode: 'execute' },
     );
-    assert.equal(collision.status, 400);
+    assert.equal(collision.status, 409);
     await assert.rejects(
       catalog.createRef(settlements, 'audit', await mainSnapshot(), 'tag'),
       /already exists/u,

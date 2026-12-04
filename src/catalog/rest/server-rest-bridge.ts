@@ -71,7 +71,7 @@ export async function forwardServerRestRequest(
     );
   }
   const request = createServerFetchRequest(context, body);
-  return await handler(request, context.authorize);
+  return await handler(request, context.authorize, context.onError);
 }
 
 export async function sendServerRestResponse(

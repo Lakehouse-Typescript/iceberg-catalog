@@ -224,11 +224,10 @@ test('29 reference: partition transforms on Spark and Polaris', {
       [-11n, -20n], [-1n, -10n], [0n, 0n], [9n, 0n], [10n, 10n],
       [longMax, longMax - 7n],
     ]);
-    // iceberg-typescript refuses to write such a table on purpose.
-    await assert.rejects(
-      catalog.append({ namespace: ['archive'], name: 'odd_width' },
-        [{ v: -5n }]),
-      /power-of-two/u,
+    // The Iceberg spec permits this width even when some Java readers do not.
+    await catalog.append(
+      { namespace: ['archive'], name: 'odd_width' },
+      [{ v: -5n }],
     );
   });
 

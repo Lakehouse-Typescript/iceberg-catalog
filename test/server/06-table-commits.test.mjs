@@ -620,8 +620,12 @@ test('retries table commit conflicts and reports unknown commit state', async (t
   assert.equal(entries.size, 1);
 });
 
-test('does not cache a successful idempotent commit after client disconnect', async (t) => {
+test('replays a successful idempotent commit after client disconnect', async (t) => {
   const entries = new Map();
+  let releaseExecution;
+  const executionFinished = new Promise((resolve) => {
+    releaseExecution = resolve;
+  });
   const store = {
     async run(request, execute) {
       const key = `${request.scope}:${request.key}`;
@@ -629,11 +633,15 @@ test('does not cache a successful idempotent commit after client disconnect', as
       if (existing) {
         return existing.clone();
       }
-      const response = await execute();
-      if (response.status < 500) {
-        entries.set(key, response.clone());
+      try {
+        const response = await execute();
+        if (response.status < 500) {
+          entries.set(key, response.clone());
+        }
+        return response;
+      } finally {
+        releaseExecution();
       }
-      return response;
     },
   };
   const app = await startBackendServer({ idempotency: { store } });
@@ -737,7 +745,8 @@ test('does not cache a successful idempotent commit after client disconnect', as
   assert.ok(app.server.getMetrics().failedRequests > 0);
   releaseCommit();
   await actualCommitFinished;
-  assert.equal(entries.size, 0);
+  await executionFinished;
+  assert.equal(entries.size, 1);
   const replay = await fetch(
     `http://127.0.0.1:${port}/v1/namespaces/analytics/tables/events`,
     {
@@ -746,7 +755,9 @@ test('does not cache a successful idempotent commit after client disconnect', as
       body,
     },
   );
-  assert.equal(replay.status, 409);
+  assert.equal(replay.status, 200);
+  const replayedTable = parseIcebergJson(await replay.text());
+  assert.equal(replayedTable.metadata['current-schema-id'], 1);
   assert.equal(entries.size, 1);
 });
 

@@ -17,8 +17,5 @@ export function waitForResponseCompletion(
     };
     response.once('finish', complete);
     response.once('close', complete);
-    if (response.writableFinished || response.closed) {
-      complete();
-    }
   });
 }

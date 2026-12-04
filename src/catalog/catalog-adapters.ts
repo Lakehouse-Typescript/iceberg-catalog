@@ -326,7 +326,7 @@ function sqlTableMutations(table: LocalTableInstance, fileIO: WritableFileIO) {
           location: options.location,
         }),
         ...(options?.dryRun !== undefined && { dryRun: options.dryRun }),
-        trustedLocation: options?.location ?? table.metadata.location,
+        trustedLocation: table.metadata.location,
         ...(options?.signal !== undefined && { signal: options.signal }),
       });
       options?.signal?.throwIfAborted();

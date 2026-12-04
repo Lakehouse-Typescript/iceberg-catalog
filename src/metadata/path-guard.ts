@@ -56,6 +56,7 @@ export async function assertWritePathsWithin(
   properties: Readonly<Record<string, string>> | undefined,
   contains?: LocationChecker,
 ): Promise<void> {
+  assertNoUrlQueryOrFragment(tableRoot);
   const isWithin = contains ?? createLocationChecker(tableRoot);
   for (const property of writePathProperties) {
     const configured = properties?.[property];
@@ -69,10 +70,10 @@ export async function assertWritePathsWithin(
       );
     }
     const resolved = resolveTableLocation(tableRoot, configured);
+    assertNoUrlQueryOrFragment(resolved);
     if (!await isWithin(resolved)) {
       throw denied();
     }
-    assertNoUrlQueryOrFragment(resolved);
   }
 }
 
@@ -87,6 +88,9 @@ export async function validateTableStorageLocations(
   if (typeof root !== 'string') {
     throw denied();
   }
+  assertNoUrlQueryOrFragment(warehouse);
+  assertNoUrlQueryOrFragment(root);
+  assertNoUrlQueryOrFragment(table.metadataLocation);
   if (
     indexedTableLocation !== undefined &&
     canonicalStorageLocation(root) !==
@@ -96,6 +100,7 @@ export async function validateTableStorageLocations(
   }
   await assertLocationWithin(warehouse, root, true);
   if (namespaceLocation !== undefined) {
+    assertNoUrlQueryOrFragment(namespaceLocation);
     await assertLocationWithin(
       warehouse,
       namespaceLocation,
@@ -127,8 +132,12 @@ export async function validateIndexedTableStorageLocation(
   ) {
     throw denied();
   }
+  assertNoUrlQueryOrFragment(warehouse);
+  assertNoUrlQueryOrFragment(root);
+  assertNoUrlQueryOrFragment(table.metadataLocation);
   await assertLocationWithin(warehouse, root, true);
   if (namespaceLocation !== undefined) {
+    assertNoUrlQueryOrFragment(namespaceLocation);
     await assertLocationWithin(
       warehouse,
       namespaceLocation,
@@ -151,6 +160,7 @@ async function scopedPath(
   allowRoot = false,
   withinRoot: LocationChecker = createLocationChecker(root),
 ): Promise<string> {
+  assertNoUrlQueryOrFragment(root);
   const resolved = resolveTableLocation(root, path);
   assertNoUrlQueryOrFragment(resolved);
   if (!await withinRoot(resolved, !allowRoot)) {
@@ -169,7 +179,7 @@ async function scopedPath(
     : canonical;
 }
 
-function assertNoUrlQueryOrFragment(location: string): void {
+export function assertNoUrlQueryOrFragment(location: string): void {
   if (normalizeStorageLocation(location)?.kind === 'local') {
     return;
   }

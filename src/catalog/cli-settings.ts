@@ -13,6 +13,10 @@ export interface CliSettings {
   prefix: string | undefined;
   host: string;
   database: string;
+  sqliteBusyTimeoutMs: number;
+  postgresPoolMax: number;
+  postgresPoolIdleTimeoutMs: number;
+  postgresPoolConnectionTimeoutMs: number;
   warehouse: string;
   warehouses: Readonly<Record<string, string>> | undefined;
   defaultWarehouse: string | undefined;
@@ -32,6 +36,26 @@ export interface CliSettings {
   allowedHosts: string[] | undefined;
 }
 
+export interface PostgreSQLPoolSettings {
+  max: number;
+  idleTimeoutMillis: number;
+  connectionTimeoutMillis: number;
+}
+
+function integerSetting(
+  environment: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+  minimum: number,
+  maximum: number,
+): number;
+function integerSetting(
+  environment: NodeJS.ProcessEnv,
+  name: string,
+  fallback: undefined,
+  minimum: number,
+  maximum: number,
+): number | undefined;
 function integerSetting(
   environment: NodeJS.ProcessEnv,
   name: string,
@@ -52,6 +76,46 @@ function integerSetting(
     );
   }
   return parsedInteger;
+}
+
+export function readSQLiteBusyTimeoutMs(
+  environment: NodeJS.ProcessEnv,
+): number {
+  return integerSetting(
+    environment,
+    'ICEBERG_SQLITE_BUSY_TIMEOUT_MS',
+    5_000,
+    0,
+    2_147_483_647,
+  );
+}
+
+export function readPostgreSQLPoolSettings(
+  environment: NodeJS.ProcessEnv,
+): PostgreSQLPoolSettings {
+  return {
+    max: integerSetting(
+      environment,
+      'ICEBERG_POSTGRES_POOL_MAX',
+      10,
+      1,
+      1024,
+    ),
+    idleTimeoutMillis: integerSetting(
+      environment,
+      'ICEBERG_POSTGRES_POOL_IDLE_TIMEOUT_MS',
+      10_000,
+      0,
+      2_147_483_647,
+    ),
+    connectionTimeoutMillis: integerSetting(
+      environment,
+      'ICEBERG_POSTGRES_POOL_CONNECTION_TIMEOUT_MS',
+      0,
+      0,
+      2_147_483_647,
+    ),
+  };
 }
 
 function warehouseMapSetting(
@@ -182,14 +246,15 @@ export function readSettings(environment: NodeJS.ProcessEnv): CliSettings {
     1000,
     1,
     100_000,
-  ) ?? 1000;
+  );
   const restDefaultPageSize = integerSetting(
     environment,
     'ICEBERG_REST_DEFAULT_PAGE_SIZE',
     Math.min(100, restMaxPageSize),
     1,
     100_000,
-  ) ?? Math.min(100, restMaxPageSize);
+  );
+  const postgresPoolSettings = readPostgreSQLPoolSettings(environment);
   validateSettings(
     environment,
     prefix,
@@ -204,10 +269,15 @@ export function readSettings(environment: NodeJS.ProcessEnv): CliSettings {
     prefix,
     host,
     database,
+    sqliteBusyTimeoutMs: readSQLiteBusyTimeoutMs(environment),
+    postgresPoolMax: postgresPoolSettings.max,
+    postgresPoolIdleTimeoutMs: postgresPoolSettings.idleTimeoutMillis,
+    postgresPoolConnectionTimeoutMs:
+      postgresPoolSettings.connectionTimeoutMillis,
     warehouse,
     warehouses,
     defaultWarehouse,
-    port: integerSetting(environment, 'ICEBERG_PORT', 8181, 0, 65535) ?? 8181,
+    port: integerSetting(environment, 'ICEBERG_PORT', 8181, 0, 65535),
     maxRequestBytes: integerSetting(
       environment,
       'ICEBERG_MAX_REQUEST_BYTES',
@@ -230,42 +300,42 @@ export function readSettings(environment: NodeJS.ProcessEnv): CliSettings {
       120_000,
       1,
       2_147_483_647,
-    ) ?? 120_000,
+    ),
     shutdownTimeoutMs: integerSetting(
       environment,
       'ICEBERG_SHUTDOWN_TIMEOUT_MS',
       30_000,
       1,
       2_147_483_647,
-    ) ?? 30_000,
+    ),
     maxValidatedSnapshots: integerSetting(
       environment,
       'ICEBERG_MAX_VALIDATED_SNAPSHOTS',
       100_000,
       1,
       Number.MAX_SAFE_INTEGER,
-    ) ?? 100_000,
+    ),
     sqlTimeoutMs: integerSetting(
       environment,
       'ICEBERG_SQL_TIMEOUT_MS',
       30_000,
       1,
       2_147_483_647,
-    ) ?? 30_000,
+    ),
     sqlMaxConcurrentRequests: integerSetting(
       environment,
       'ICEBERG_SQL_MAX_CONCURRENT_REQUESTS',
       8,
       1,
       1024,
-    ) ?? 8,
+    ),
     sqlMaxQueuedRequests: integerSetting(
       environment,
       'ICEBERG_SQL_MAX_QUEUED_REQUESTS',
       32,
       0,
       4096,
-    ) ?? 32,
+    ),
     sqlEnabled: environment.ICEBERG_SQL_ENABLED !== 'false',
     sqlWrites: environment.ICEBERG_SQL_WRITES === 'true',
     allowedHosts: environment.ICEBERG_ALLOWED_HOSTS?.split(',')

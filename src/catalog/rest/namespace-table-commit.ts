@@ -1,3 +1,4 @@
+import { validateTableUpdate } from '../../metadata/validation.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   applyTableCommit,
@@ -49,6 +50,7 @@ import {
 } from './storage-vending.js';
 import { applyTableCreateCommit } from './create-table-commit.js';
 import { backendValidatesTableMetadata } from '../backend-validation.js';
+import { assertNoRequiredFieldTightening } from './schema-evolution.js';
 
 const maximumTableCommitRetries = 4;
 const minimumTableCommitRetryWaitMs = 5;
@@ -191,6 +193,8 @@ async function commitExistingTable(
     ),
     options.catalogLocationLock,
     tableMetadataCommitLockKey(id),
+    'exclusive',
+    { finishStartedAction: true },
   );
 }
 
@@ -204,7 +208,9 @@ async function retryTableCommit(
 ): Promise<CatalogTableHandle> {
   const { options, signal, validateTable } = context;
   const catalog = options.catalog;
-  let table = await loadValidatedTable(catalog, id, signal, validateTable);
+  let table = await loadValidatedTable(
+    catalog, id, signal, validateTable,
+  );
   const tableUuid = table.metadata['table-uuid'];
   for (let attempt = 0; ; attempt += 1) {
     signal.throwIfAborted();
@@ -229,27 +235,31 @@ async function retryTableCommit(
     }
     if (!propertiesOnly) {
       try {
-        await validateTable(id, {
+        await validateTableUpdate(validateTable, id, {
           metadata,
           metadataLocation: table.metadataLocation,
-        }, { signal });
+        }, base, signal);
       } catch (error) {
         throw clientMetadataValidationFailure(error);
       }
     }
     try {
-      return await catalog.commitTableMetadata(
-        id,
-        table.metadataLocation,
-        metadata,
-        { signal },
-      );
+      signal.throwIfAborted();
+      return await context.trackWork(Promise.resolve(
+        catalog.commitTableMetadata(
+          id,
+          table.metadataLocation,
+          metadata,
+        ),
+      ));
     } catch (error) {
       if (!isRetryableCommitConflict(error, attempt)) {
         throwCommitError(error);
       }
       await delay(tableCommitRetryWaitMs(attempt), undefined, { signal });
-      table = await loadValidatedTable(catalog, id, signal, validateTable);
+      table = await loadValidatedTable(
+        catalog, id, signal, validateTable,
+      );
       if (table.metadata['table-uuid'] !== tableUuid) {
         throw new HttpError(
           409,
@@ -266,7 +276,9 @@ function applyRequestedTableUpdates(
   updates: ReturnType<typeof parseTableUpdates>,
 ): ReturnType<typeof applyTableCommit> {
   try {
-    return applyTableCommit(base, [], updates);
+    const metadata = applyTableCommit(base, [], updates);
+    assertNoRequiredFieldTightening(base, metadata);
+    return metadata;
   } catch (error) {
     const clientFailure = clientMetadataValidationFailure(error);
     if (clientFailure !== error) {
@@ -377,11 +389,11 @@ async function commitCreatedTable(
         location,
       );
       await assertWritePathsWithin(location, metadata.properties);
-      await commitTransaction.call(
+      await context.trackWork(Promise.resolve(commitTransaction.call(
         catalog,
         [{ identifier: id, metadata }],
         { signal },
-      );
+      )));
       const published = await catalog.loadTable(id, { signal });
       const backendValidatedSameMetadata =
         backendValidatesTableMetadata(catalog) &&

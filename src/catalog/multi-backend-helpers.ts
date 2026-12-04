@@ -35,7 +35,8 @@ import {
   openPostgreSQLSnapshotValidationCache,
   openSQLiteSnapshotValidationCache,
 } from '../metadata/cache-store.js';
-import { locationsOverlap } from './locations.js';
+import { isLocationWithin, locationsOverlap } from './locations.js';
+import { assertNoUrlQueryOrFragment } from '../metadata/path-guard.js';
 import { isValidWarehouseRouteId } from './server/warehouse-routing.js';
 import { logValidationCacheOpenFailure } from './validation-cache-logging.js';
 
@@ -66,13 +67,13 @@ export async function assertWarehouseRootsDoNotOverlap(
       rightIndex += 1
     ) {
       const right = entries[rightIndex];
-      if (
-        right &&
-        await locationsOverlap(
-          String(left[1].warehouse),
-          String(right[1].warehouse),
-        )
-      ) {
+      if (!right) {
+        continue;
+      }
+      if (await locationsOverlap(
+        String(left[1].warehouse),
+        String(right[1].warehouse),
+      )) {
         throw new TypeError(
           `Warehouse storage roots for "${left[0]}" and "${right[0]}" overlap`,
         );
@@ -84,6 +85,7 @@ export async function assertWarehouseRootsDoNotOverlap(
 export function guardWarehouseRegistry(
   registry: CatalogRegistry,
   configuredRoots: readonly (string | URL)[],
+  allowedWarehouseRoots: readonly (string | URL)[],
   configuredIds: ReadonlySet<string>,
   configuredCatalogNames: ReadonlySet<string>,
 ): CatalogRegistry {
@@ -94,6 +96,10 @@ export function guardWarehouseRegistry(
         return async (warehouse: Parameters<
           CatalogRegistry['createWarehouse']
         >[0]) => {
+          await assertStorageLocationAllowed(
+            warehouse.storageLocation,
+            allowedWarehouseRoots,
+          );
           if (
             warehouse.id !== undefined &&
             (configuredIds.has(warehouse.id) ||
@@ -121,6 +127,23 @@ export function guardWarehouseRegistry(
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
+}
+
+export async function assertStorageLocationAllowed(
+  location: string | URL,
+  allowedRoots: readonly (string | URL)[],
+): Promise<void> {
+  assertNoUrlQueryOrFragment(String(location));
+  for (const root of allowedRoots) {
+    assertNoUrlQueryOrFragment(String(root));
+    if (await isLocationWithin(String(root), String(location))) {
+      return;
+    }
+  }
+  throw new IcebergError(
+    'ACCESS_DENIED',
+    'Warehouse storage location is outside the configured roots',
+  );
 }
 
 export async function assertStorageDoesNotOverlapConfigured(
@@ -195,6 +218,7 @@ export function createSQLiteWarehouseResolver(options: {
           snapshotValidationCache = await openSQLiteSnapshotValidationCache(
             options.database,
             warehouse.catalogName,
+            options.busyTimeoutMs ?? 5_000,
           );
         } catch {
           logValidationCacheOpenFailure(options.serverOptions.logger, 'SQLite');

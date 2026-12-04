@@ -17,10 +17,11 @@ npx iceberg-catalog serve
 
 For a source checkout, see the [development guide](development.md).
 
-The CLI accepts either a bearer token or OIDC issuer and audience. REST and
-SQL clients send their access token with each request. The `/health` readiness
-endpoint checks the request host and catalog availability without requiring a
-token.
+The CLI accepts a bearer token or OIDC issuer and audience. REST and SQL
+clients send their access token with each request. OIDC and custom
+authentication use an `authorize` callback from `ICEBERG_CONFIG_MODULE`.
+The `/health` readiness endpoint checks the request host and catalog
+availability without requiring a token.
 
 ## Environment variables
 
@@ -30,6 +31,10 @@ token.
 | `ICEBERG_OIDC_ISSUER` | unset | OIDC issuer URL |
 | `ICEBERG_OIDC_AUDIENCE` | unset | Audience checked on OIDC access tokens |
 | `ICEBERG_DATABASE` | `./catalog.sqlite` | SQLite file or `postgres://` / `postgresql://` URL |
+| `ICEBERG_SQLITE_BUSY_TIMEOUT_MS` | `5000` | Maximum time SQLite waits for a locked catalog database |
+| `ICEBERG_POSTGRES_POOL_MAX` | `10` | Maximum PostgreSQL pool connections |
+| `ICEBERG_POSTGRES_POOL_IDLE_TIMEOUT_MS` | `10000` | Time before an idle PostgreSQL connection is closed |
+| `ICEBERG_POSTGRES_POOL_CONNECTION_TIMEOUT_MS` | `0` | Maximum wait for a PostgreSQL connection; `0` uses the driver default |
 | `ICEBERG_WAREHOUSE` | `./warehouse` | Local path or `s3://`, `gs://`, `abfss://` storage root |
 | `ICEBERG_WAREHOUSES` | unset | JSON map of warehouse names to storage roots |
 | `ICEBERG_DEFAULT_WAREHOUSE` | first configured name | Default warehouse for config requests |
@@ -77,6 +82,10 @@ REST pagination, SQL runtime, and metadata variables above into those groups.
 Configure SQL engine query limits through `limits.sql.query` in TypeScript.
 Set `limits.rest.maxTransactionTables` to choose the maximum table count in
 one atomic transaction; it defaults to 100.
+
+Snapshot validation dependencies stay warm for five minutes on local storage
+and 30 seconds on remote storage. Repeated table loads during those windows
+reuse the validated manifest versions.
 
 ## PostgreSQL and cloud storage
 
@@ -164,4 +173,6 @@ and a warehouse with
 ID is available immediately as a REST prefix and can be selected with
 `GET /v1/config?warehouse={warehouse-id}`. Each API-managed warehouse uses the
 server's shared `FileIO`; its `credential-reference` is retained in registry
-metadata.
+metadata. Set `allowedWarehouseRoots` on the multi-warehouse server options to
+the storage roots available to registry-managed warehouses. An empty list is
+the default and keeps storage access limited to configured warehouses.

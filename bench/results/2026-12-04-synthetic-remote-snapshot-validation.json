@@ -1,0 +1,34 @@
+{
+  "measurement": "synthetic remote snapshot validation",
+  "runtime": {
+    "node": "v24.16.0",
+    "platform": "linux-x64",
+    "cpu": "12th Gen Intel(R) Core(TM) i9-12900HK",
+    "logicalCpus": 20
+  },
+  "fixture": {
+    "snapshots": 1000,
+    "manifestsPerSnapshot": 3,
+    "manifestEntriesPerManifest": 0,
+    "freshnessWindowMs": 30000,
+    "remoteObjectStoreLatencyMeasured": false
+  },
+  "results": {
+    "cold": {
+      "durationMs": 270.59,
+      "objectReads": 1000,
+      "versionChecks": 9000
+    },
+    "warm": {
+      "durationMs": 2.95,
+      "objectReads": 0,
+      "versionChecks": 0
+    },
+    "afterCacheExpiry": {
+      "durationMs": 48.62,
+      "objectReads": 0,
+      "versionChecks": 4000,
+      "clockAdvanceMs": 30001
+    }
+  }
+}

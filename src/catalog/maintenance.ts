@@ -169,7 +169,7 @@ function collectFileLocations(value: unknown): Promise<string[]> {
   })();
 }
 
-function scopedMaintenanceFileIO(
+export function scopedMaintenanceFileIO(
   fileIO: WritableFileIO,
   scope: AsyncLocalStorage<LocationChecker>,
 ): WritableFileIO {
@@ -217,7 +217,7 @@ function scopedMaintenanceFileIO(
           );
         }
         for (const location of locations) {
-          if (!locationChecker || !await locationChecker(location, true)) {
+          if (locationChecker && !await locationChecker(location, true)) {
             throw new IcebergError(
               'ACCESS_DENIED',
               'Maintenance delete is outside the approved location',
@@ -231,7 +231,9 @@ function scopedMaintenanceFileIO(
   });
 }
 
-function scopedMaintenanceCatalog<C extends { readonly warehouse: string }>(
+export function scopedMaintenanceCatalog<
+  C extends { readonly warehouse: string },
+>(
   catalog: C,
   scope: AsyncLocalStorage<LocationChecker>,
 ): C {

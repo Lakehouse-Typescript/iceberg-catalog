@@ -20,6 +20,7 @@ import {
   storedMetadataFailure,
 } from './route-utils.js';
 import { commitTable } from './namespace-table-commit.js';
+import { validateLatestTable } from '../../metadata/latest-validation.js';
 import type {
   CatalogLocationLockRequest,
   CatalogTableHandle,
@@ -128,17 +129,24 @@ async function getTable(
   const { request, response, options, url, signal, authorize, validateTable } =
     context;
   await authorize('read', { kind: 'table', identifier: id });
-  const table = await loadTableHandle(options.catalog, id, signal);
-  const metadata = metadataForSnapshotMode(url, table.metadata);
+  let table = await loadTableHandle(options.catalog, id, signal);
   try {
-    await validateTable(
-      id,
-      metadata === table.metadata ? table : { ...table, metadata },
-      { signal },
+    const validate = (candidate: CatalogTableHandle) => {
+      const view = metadataForSnapshotMode(url, candidate.metadata);
+      return validateTable(id, view === candidate.metadata
+        ? candidate
+        : { ...candidate, metadata: view },
+      { signal });
+    };
+    table = await validateLatestTable(
+      table,
+      validate,
+      () => loadTableHandle(options.catalog, id, signal),
     );
   } catch (error) {
     throw storedMetadataFailure(error);
   }
+  const metadata = metadataForSnapshotMode(url, table.metadata);
   const builtResponse = await tableResponseWithStorageCredentials(
     context,
     id,

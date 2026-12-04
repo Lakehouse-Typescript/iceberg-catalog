@@ -48,6 +48,16 @@ SQL writes are disabled by default. Set `ICEBERG_SQL_WRITES=true` to allow
 mutations. See [CLI configuration](configuration.md) and the
 [server API guide](server-api.md) to configure SQL limits.
 
+To retry a write safely after a lost response, send the same UUIDv7
+`Idempotency-Key` header with each attempt. When the server has an
+idempotency store, the retry returns the first answer instead of writing
+again. See [Retry REST changes safely](advanced-rest.md#retry-rest-changes-safely).
+
+When a server has soft deletion enabled, `DROP TABLE` keeps table files for
+the configured retention period. `DROP TABLE ... PURGE` uses the catalog's
+scoped purge path. `CREATE TABLE` and `CREATE TABLE AS SELECT` check their
+storage locations against retained deleted tables before publishing.
+
 Use typed values when standard JSON cannot represent a SQL value. `bigint`
 uses a decimal string, `date` uses an ISO date, and `binary` uses base64.
 Timestamps include a `withTimeZone` value. The `double` type preserves `NaN`

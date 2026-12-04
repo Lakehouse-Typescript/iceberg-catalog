@@ -73,21 +73,9 @@ export function createCliStorageCredentialVendor(
       return vendor ? await vendor(context) : [];
     },
     async close() {
-      const results = await Promise.allSettled(
+      await Promise.all(
         closeMethods.map((close) => close()),
       );
-      const failures: unknown[] = [];
-      for (const result of results) {
-        if (result.status === 'rejected') {
-          failures.push(result.reason);
-        }
-      }
-      if (failures.length === 1) {
-        throw failures[0];
-      }
-      if (failures.length > 1) {
-        throw new AggregateError(failures, 'Credential vendor cleanup failed');
-      }
     },
   };
 }

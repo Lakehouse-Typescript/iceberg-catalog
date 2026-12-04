@@ -91,6 +91,40 @@ export function warehouseReferenceForRequest(
     managementWarehouseReference(url, segments);
 }
 
+export function isWarehouseManagementActionRequest(
+  request: IncomingMessage,
+): boolean {
+  let url: URL;
+  try {
+    url = new URL(request.url ?? '/', 'http://catalog.local');
+  } catch {
+    return false;
+  }
+  const segments = url.pathname.split('/').filter(Boolean);
+  return segments[0] === 'management' && segments[1] === 'v1' &&
+    segments[2] === 'warehouse' && segments[3] !== undefined &&
+    segments.length === 5 && isWarehouseAction(segments[4]);
+}
+
+export function warehouseManagementActionReference(
+  request: IncomingMessage,
+): string | undefined {
+  if (
+    request.method !== 'POST' ||
+    !isWarehouseManagementActionRequest(request)
+  ) {
+    return;
+  }
+  let url: URL;
+  try {
+    url = new URL(request.url ?? '/', 'http://catalog.local');
+  } catch {
+    return;
+  }
+  const reference = url.pathname.split('/').filter(Boolean)[3];
+  return reference === undefined ? undefined : decodeReference(reference);
+}
+
 function configWarehouseReference(
   request: IncomingMessage,
   url: URL,

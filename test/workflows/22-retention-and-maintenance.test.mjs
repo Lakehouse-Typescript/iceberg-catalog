@@ -161,7 +161,8 @@ test('22 snapshot retention, orphan cleanup, and maintenance policies', async (t
     await sleep(5);
     await lake.execute(
       "CALL system.expire_snapshots(table => 'ops.heartbeats', " +
-        'older_than => $1, retain_last => 5)',
+        'older_than => $1, retain_last => 5, ' +
+        "cleanup_level => 'none')",
       { ...sql, parameters: [future()] },
     );
     // Main keeps its last five; refs keep theirs; the aged tag is dropped
@@ -199,17 +200,28 @@ test('22 snapshot retention, orphan cleanup, and maintenance policies', async (t
     assert.equal(await countAt(snapshots[29]), 30n);
   });
 
-  await t.test('refuse TypeScript expiration without a location guard', async () => {
-    const before = await retained();
-    await assert.rejects(
-      catalog.expireSnapshots(heartbeats, {
-        retainLast: 2,
-        olderThan: Date.now(),
-        cleanExpiredMetadata: true,
-      }),
-      /metadata location guard/u,
+  await t.test('expire snapshots without a metadata location guard', async () => {
+    const probe = { namespace: ['ops'], name: 'expiration_probe' };
+    await catalog.createTable(probe, heartbeatSchema, { formatVersion: 2 });
+    for (const beatId of [0n, 1n]) {
+      await catalog.append(probe, [{
+        beat_id: beatId,
+        service: 'probe',
+        latency_ms: 1,
+        at: new Date(),
+      }]);
+    }
+    const before = await catalog.loadTableMetadata(probe);
+    assert.equal(before.metadata.snapshots.length, 2);
+    const currentSnapshotId = before.metadata['current-snapshot-id'];
+    const expired = await catalog.expireSnapshots(probe, {
+      retainLast: 1,
+      olderThan: Date.now(),
+    });
+    assert.deepEqual(
+      expired.metadata.snapshots.map(({ 'snapshot-id': id }) => id),
+      [currentSnapshotId],
     );
-    assert.deepEqual(await retained(), before);
   });
 
   await t.test('expire snapshots from the TypeScript client', async () => {
@@ -222,6 +234,7 @@ test('22 snapshot retention, orphan cleanup, and maintenance policies', async (t
     await guarded.expireSnapshots(heartbeats, {
       retainLast: 3,
       olderThan: Date.now(),
+      cleanupLevel: 'none',
     });
     assert.deepEqual(await retained(), [10, 20, 28, 29, 30, 61, 62, 63]);
   });
@@ -300,7 +313,8 @@ test('22 snapshot retention, orphan cleanup, and maintenance policies', async (t
     assert.equal(files, 1n);
     await lake.execute(
       "CALL system.expire_snapshots(table => 'ops.heartbeats', " +
-        'older_than => $1, retain_last => 1)',
+        'older_than => $1, retain_last => 1, ' +
+        "cleanup_level => 'none')",
       { ...sql, parameters: [future()] },
     );
     await sleep(5);

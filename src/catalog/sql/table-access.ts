@@ -6,6 +6,7 @@ import type { CatalogResource, ResourceAuthorizer } from '../types.js';
 import { HttpError } from '../../shared/http-utils.js';
 import { isRecord, isUnknownArray } from '../../shared/value-utils.js';
 import type { TableMetadataValidator } from '../../metadata/guard.js';
+import { validateTableUpdate } from '../../metadata/validation.js';
 
 type SqlCatalogTable = Awaited<ReturnType<IcebergLocalCatalog['loadTable']>>;
 export type MetadataSqlCatalogTable = SqlCatalogTable & {
@@ -37,6 +38,13 @@ export function isSqlMetadataTableCandidate(
   defaultNamespace?: readonly string[],
 ): boolean {
   return metadataTableBase(identifier, defaultNamespace) !== undefined;
+}
+
+export function sqlTableAccessIdentifier(
+  identifier: TableIdentifier,
+  defaultNamespace?: readonly string[],
+): TableIdentifier {
+  return metadataTableBase(identifier, defaultNamespace) ?? identifier;
 }
 
 function metadataTableBase(
@@ -103,12 +111,16 @@ export async function authorizeSqlTableRead(
   authorize: ResourceAuthorizer,
   defaultNamespace?: readonly string[],
 ): Promise<void> {
-  const metadataBase = metadataTableBase(identifier, defaultNamespace);
+  const metadataBase = metadataTableBase(
+    identifier,
+    defaultNamespace,
+  );
   const resourceIdentifier = metadataBase ?? identifier;
   try {
     await authorize('read', tableResource(resourceIdentifier));
   } catch (error) {
-    if (!metadataBase && metadataTableNames.has(identifier.name) &&
+    if (!metadataBase &&
+      metadataTableNames.has(identifier.name) &&
       error instanceof HttpError && error.status === 403) {
       throw new IcebergError(
         'CATALOG_NOT_FOUND',
@@ -227,10 +239,10 @@ async function validatePropertyUpdate(
     }
     delete properties[removal];
   }
-  await validateTable(identifier, {
+  await validateTableUpdate(validateTable, identifier, {
     metadata: { ...table.metadata, properties },
     metadataLocation: table.metadataLocation,
-  }, { signal });
+  }, table.metadata, signal);
 }
 
 export function guardWritableSqlTable(
@@ -259,6 +271,7 @@ export function guardWritableSqlTable(
             target,
             signal,
             validateTable,
+            false,
           );
           if (property === 'updateProperties') {
             await validatePropertyUpdate(

@@ -1,0 +1,5 @@
+# Checksums hold lines longer than the repository's 80-column limit, and the
+# workspace points at a local iceberg-go checkout, so both stay local.
+go.sum
+go.work
+go.work.sum

@@ -86,6 +86,214 @@ test('authorizes SQL writes per table and supports CTAS', async (t) => {
   assert.deepEqual((await typedQuery.json()).rows, [[true, true]]);
 });
 
+test('reports disabled and unavailable SQL endpoints', async (t) => {
+  const disabled = await startServer({ sql: { enabled: false } });
+  t.after(async () => {
+    await disabled.server.close();
+    await rm(disabled.directory, { recursive: true, force: true });
+  });
+  const disabledResponse = await fetch(`${disabled.base}/v1/sql`, {
+    method: 'POST',
+    headers: disabled.headers,
+    body: JSON.stringify({ query: 'SELECT 1', mode: 'query' }),
+  });
+  assert.equal(disabledResponse.status, 404);
+
+  const unavailable = createIcebergServer({
+    catalog: {
+      name: 'sql-unavailable-test',
+      warehouse: '/tmp/sql-unavailable-test',
+    },
+    authenticate: bearerToken(token),
+    logger: () => {},
+  });
+  const address = await unavailable.listen(0, '127.0.0.1');
+  t.after(async () => unavailable.close());
+  const unavailableResponse = await fetch(
+    `http://127.0.0.1:${address.port}/v1/sql`,
+    {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ query: 'SELECT 1', mode: 'query' }),
+    },
+  );
+  assert.equal(unavailableResponse.status, 503);
+});
+
+test('uses the configured SQL default namespace', async (t) => {
+  const app = await startServer({
+    sql: { writeEnabled: true, defaultNamespace: ['analytics'] },
+  });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+
+  const created = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables`,
+    {
+    method: 'POST',
+    headers: app.headers,
+      body: JSON.stringify({
+        name: 'defaulted',
+        schema: {
+          type: 'struct',
+          'schema-id': 0,
+          fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+        },
+      }),
+    },
+  );
+  assert.equal(created.status, 200, await created.clone().text());
+  const queried = await fetch(`${app.base}/v1/sql`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({
+      query: 'SELECT id FROM defaulted',
+      mode: 'query',
+    }),
+  });
+  assert.equal(queried.status, 200, await queried.clone().text());
+  assert.deepEqual((await queried.json()).rows, []);
+});
+
+test('limits SQL request bodies and handles failed idempotency stores', async (t) => {
+  const limited = await startServer({
+    limits: { sql: { maxRequestBodyBytes: 8 } },
+  });
+  t.after(async () => {
+    await limited.server.close();
+    await rm(limited.directory, { recursive: true, force: true });
+  });
+  const oversized = await fetch(`${limited.base}/v1/sql`, {
+    method: 'POST',
+    headers: limited.headers,
+    body: JSON.stringify({ query: 'SELECT 1' }),
+  });
+  assert.equal(oversized.status, 413);
+
+  const unavailable = await startServer({
+    sql: { writeEnabled: true },
+    idempotency: {
+      store: {
+        async run() {
+          throw new Error('idempotency store unavailable');
+        },
+      },
+    },
+  });
+  t.after(async () => {
+    await unavailable.server.close();
+    await rm(unavailable.directory, { recursive: true, force: true });
+  });
+  const failedStoreWrite = await fetch(`${unavailable.base}/v1/sql`, {
+    method: 'POST',
+    headers: {
+      ...unavailable.headers,
+      'idempotency-key': '0190f7b6-7a42-7a56-8c8b-987654321abc',
+    },
+    body: JSON.stringify({
+      query: 'CREATE TABLE store_failure (id INT)',
+      mode: 'execute',
+      namespace: ['analytics'],
+    }),
+  });
+  assert.equal(failedStoreWrite.status, 500);
+});
+
+test('replays idempotent SQL writes and leaves query mode unkeyed', async (t) => {
+  const entries = new Map();
+  let enrichmentCalls = 0;
+  const store = {
+    async run(request, execute) {
+      const existing = entries.get(request.key);
+      if (existing) {
+        if (existing.fingerprint !== request.fingerprint) {
+          return new Response('', { status: 409 });
+        }
+        return existing.response.clone();
+      }
+      const response = await execute();
+      entries.set(request.key, {
+        fingerprint: request.fingerprint,
+        response: response.clone(),
+      });
+      return response;
+    },
+  };
+  const app = await startServer({
+    sql: { writeEnabled: true },
+    idempotency: { store },
+    loadTableEnrichment: async ({ metadataLocation }) => {
+      assert.equal(typeof metadataLocation, 'string');
+      enrichmentCalls += 1;
+      return { readRestrictions: undefined };
+    },
+  });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const key = '0190f7b6-7a42-7a56-8c8b-987654321abc';
+  const sql = (query, mode = 'execute', headers = app.headers) =>
+    fetch(`${app.base}/v1/sql`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ query, mode, namespace: ['analytics'] }),
+    });
+
+  const table = await sql('CREATE TABLE replayed (id INT)');
+  assert.equal(table.status, 200, await table.clone().text());
+  const invalidKey = await sql(
+    'INSERT INTO replayed VALUES (9)',
+    'execute',
+    { ...app.headers, 'idempotency-key': 'not-a-uuid' },
+  );
+  assert.equal(invalidKey.status, 400);
+  const keyedHeaders = { ...app.headers, 'idempotency-key': key };
+  const first = await sql(
+    'INSERT INTO replayed VALUES (7)', 'execute', keyedHeaders,
+  );
+  assert.equal(first.status, 200, await first.clone().text());
+  const replay = await sql(
+    'INSERT INTO replayed VALUES (7)', 'execute', keyedHeaders,
+  );
+  assert.equal(replay.status, 200, await replay.clone().text());
+  assert.equal(entries.size, 1);
+
+  const query = await sql('SELECT id FROM replayed', 'query', keyedHeaders);
+  assert.equal(query.status, 200, await query.clone().text());
+  assert.deepEqual((await query.json()).rows, [[7]]);
+  assert.equal(entries.size, 1);
+  assert.ok(enrichmentCalls > 0);
+
+  const ndjson = await fetch(`${app.base}/v1/sql`, {
+    method: 'POST',
+    headers: { ...keyedHeaders, accept: 'application/x-ndjson' },
+    body: JSON.stringify({
+      query: 'SELECT id FROM replayed',
+      mode: 'query',
+      namespace: ['analytics'],
+    }),
+  });
+  assert.equal(ndjson.status, 200, await ndjson.clone().text());
+  assert.match(await ndjson.text(), /"id"/u);
+  assert.equal(entries.size, 1);
+
+  const malformed = await fetch(`${app.base}/v1/sql`, {
+    method: 'POST',
+    headers: keyedHeaders,
+    body: '{',
+  });
+  assert.equal(malformed.status, 400);
+  assert.equal(entries.size, 1);
+});
+
 test('DELETE with an IN subquery removes only matching rows', async (t) => {
   const app = await startServer({ sql: { writeEnabled: true } });
   t.after(async () => {
@@ -660,10 +868,11 @@ test('keeps timed out SQL engine work inside the concurrency limit', async (t) =
     catalog,
     sqlCatalog,
     limits: {
+      http: { requestTimeoutMs: 100 },
       sql: {
         timeoutMs: 50,
         maxConcurrentRequests: 1,
-        maxQueuedRequests: 0,
+        maxQueuedRequests: 1,
       },
     },
     authenticate: bearerToken(token),
@@ -691,9 +900,9 @@ test('keeps timed out SQL engine work inside the concurrency limit', async (t) =
   const timedOut = await firstRequest;
   assert.equal(timedOut.status, 504);
   await timedOut.json();
-  const limited = await sendQuery();
-  assert.equal(limited.status, 429);
-  await limited.json();
+  const queued = await sendQuery();
+  assert.equal(queued.status, 504);
+  await queued.json();
   let closed = false;
   const closing = server.close().then(() => {
     closed = true;

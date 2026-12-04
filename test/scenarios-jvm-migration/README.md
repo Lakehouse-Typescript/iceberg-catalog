@@ -1,6 +1,7 @@
-# Ninety JVM-migration workflows
+# One hundred fifty JVM-migration workflows
 
-These opt-in cases (121–210) follow the Lakekeeper cases (91–120). Each one
+These opt-in cases (121–240 and 249–278) follow the Lakekeeper cases
+(91–120); cases 241–248 live in `../scenarios-engine-interop/`. Each one
 replays what a data engineer does in the first weeks on this TypeScript stack
 after years of Spark, Iceberg Java, Polaris, Lakekeeper, Kafka Connect, and
 Flink. The engineer pastes Spark DDL, calls Spark procedures, re-points
@@ -15,6 +16,9 @@ The KafkaJS runner cases use the fake consumer from
 `../lakehouse-kafka/test/support/fake-kafka.mjs`.
 
 They are not part of `npm test`, any `package.json` script, or CI.
+
+`../scenarios-iceberg-go/` runs the same workloads with iceberg-go against
+Polaris and Spark.
 
 ## Cases
 
@@ -237,27 +241,184 @@ They are not part of `npm test`, any `package.json` script, or CI.
   - Streaming, nightly compaction, expiry, a tag, and orphan cleanup stay
     exact and bounded.
 
-## Open gaps
+- **211 — Read-modify-write counters**
+  - Eight racing `UPDATE`s and `MERGE`s lose no increment in either write
+    mode.
+- **212 — Rows moving partitions**
+  - A partition-changing `UPDATE` races a `DELETE` of its destination; only
+    serial outcomes survive.
+- **213 — In-place dedupe**
+  - A self-referencing `MERGE` races the sink appending duplicates.
+- **214 — Register overwrite vs. a writer**
+  - History never mixes; a writer holding the discarded head is refused.
+- **215 — Racing ref creation**
+  - One branch wins; `CREATE TAG IF NOT EXISTS` stays idempotent under
+    commits.
+- **216 — Racing fast-forwards**
+  - Diverged branches: exactly one fast-forward lands.
+- **217 — NULL equality-delete keys**
+  - NULL matches NULL, and later rows survive older deletes.
+- **218 — Deletion vectors**
+  - Concurrent v3 deletes keep one live vector per data file.
+- **219 — Equality deletes by field ID**
+  - They survive type promotion, rename, and compaction.
+- **220 — Subquery DML**
+  - `IN` subqueries match a `MERGE` rewrite; correlated forms refuse
+    cleanly.
+- **221 — Orphan cleanup safety**
+  - Files reached only by a tag, a branch, or a staged WAP snapshot survive.
+- **222 — Change feeds**
+  - Compaction and manifest rewrites produce no changes.
+- **223 — Java create requests**
+  - Unbound specs, sort orders, and a staged CTAS that only one driver can
+    publish.
+- **224 — Java commit actions**
+  - "Last added" `-1` IDs and invalid actions that change nothing.
+- **225 — Racing requirements**
+  - Exactly one schema change and one branch creation win.
+- **226 — Freshness**
+  - ETags, `304`, `snapshots=refs`, and `HEAD` probes.
+- **227 — Error envelopes**
+  - Every failure is JSON Java can parse, with no stack traces.
+- **228 — Page tokens**
+  - Tampered and cross-listing tokens fail; a replica with another key
+    refuses old tokens.
+- **229 — Time travel after rollback**
+  - The history log decides, and `rollback_to_timestamp` picks ancestors.
+- **230 — Metadata cleanup** (todo for `clean_expired_metadata`)
+  - Plain expiry keeps every schema and spec.
+- **231 — Manifest merging**
+  - Java's merge properties bound manifests under streaming appends.
+- **232 — Target file size**
+  - Compaction splits output near `write.target-file-size-bytes`.
+- **233 — Spark WAP with `wap.id`**
+  - Staged snapshots, audit reads, publish, and refused double publishes.
+- **234 — Ref-graph puzzle**
+  - Rollback, divergence, `setCurrentSnapshot`, and expiry keep reachable
+    data.
+- **235 — Parser abuse**
+  - Deep nesting, huge lists, and stacked statements get `4xx`.
+- **236 — Unencodable strings**
+  - Lone surrogates are refused; NUL, emoji, BOM, and RTL round-trip.
+- **237 — Timestamp extremes** (todo for offsets past ±18:00)
+  - Years 1 and 9999, ±14:00 zones, and invalid instants.
+- **238 — Decimal edges**
+  - Half-up rounding, no wraparound, and scale-insensitive joins.
+- **239 — Colliding names** (todo for `ns.snapshots`)
+  - `tag_*` and `snapshot_id_*` tables, a `system` namespace, and keywords.
+- **240 — Forged snapshots**
+  - Duplicate IDs, stale sequence numbers, and foreign manifest lists fail.
 
-These `todo` subtests describe behavior a JVM engineer expects that the
-stack does not provide yet:
+Cases 249–278 replay tricks engineers trade on forums and in production
+war stories: catalog surgery, erasure, dead-letter queues, blog-post SQL
+recipes, and format v3 types.
+
+- **249 — Zero-copy clones**
+  - Re-registering a table's metadata, or a `cp -r` copy of it, is
+    refused. Orphan cleanup spares a sibling folder that shares the name
+    prefix. A CTAS copy owns its files.
+- **250 — Hand-edited `metadata.json`**
+  - Nine kinds of corruption are refused before registration. A careful
+    edit joins `metadata-log`.
+- **251 — Moving a table between namespaces**
+  - Register refuses locations outside the namespace, and namespace
+    locations cannot overlap. The table goes back with its Kafka checkpoint.
+- **252 — Blue/green swap by rename**
+  - Cached ETags revalidate to green. Writers holding blue get `409`. Views
+    bind by name.
+- **253 — Undrop**
+  - A dropped table registers beside its replacement. Orphan cleanup on
+    either spares the other.
+- **254 — Watermarks in table properties**
+  - Client transactions replay staged writes on conflict without re-running
+    the callback. `retries: 0` keeps the slots exact.
+- **255 — Erasure with equality deletes**
+  - The delete file stores the erased email. Compaction, dangling-delete
+    removal, expiry, and orphan cleanup remove every byte.
+- **256 — Nested PII**
+  - SQL `named_struct`, `map`, and `array_remove` plus client rewrites
+    redact struct fields and list elements.
+- **257 — Retention deletes**
+  - Whole-file matches drop data files in the metadata commit.
+- **258 — Time travel after erasure**
+  - Expired versions, timestamps, change feeds, and rollbacks fail with
+    `4xx`.
+- **259 — Erasure across refs**
+  - A branch and a tag keep the row until both are cleaned.
+- **260 — Orphan cleanup during a write**
+  - A two-day window spares in-flight files. A zero window kills the commit
+    instead of corrupting the table. A lost file fails reads.
+- **261 — Dead-letter table**
+  - Poison batches go to an Iceberg DLQ; restarts quarantine only pending
+    offsets. Multi-table commits move replayed rows back.
+- **262 — Debezium CDC**
+  - A `ROW_NUMBER` `MERGE` over `TABLE_APPENDS` rebuilds the source table
+    through key changes, recreates, and redelivered events.
+- **263 — Rename under a running sink**
+  - The stale mapper fails without committing; the redeployed one resumes.
+    Widening to `BIGINT` mid-stream is safe.
+- **264 — Swap under a running sink**
+  - `UNINITIALIZED_TABLE` instead of writing to green. Blue resumes exactly,
+    and green starts with `allow-existing`.
+- **265 — JSON numbers past 2^53**
+  - `JSON.parse` damage is silent below 2^63 and refused above. Raw
+    payloads let SQL find and repair it. A source-text reviver is exact.
+- **266 — Partition explosion**
+  - 200 files per commit, repaired by `bucket(8)` and two compaction passes.
+- **267 — SCD2 with a NULL merge key**
+  - The blog recipe's `<>` misses NULL transitions; `<=>` catches them.
+- **268 — Point-in-time feature joins**
+  - No future leakage. Tags pin the training set through updates and
+    expiry.
+- **269 — Sessionization**
+  - Gaps and islands with ties and exact 30-minute boundaries match a
+    reference.
+- **270 — Self-referencing DML**
+  - `INSERT`, `UPDATE`, `MERGE`, and `DELETE` read the pre-statement
+    snapshot. `MERGE ON` accepts boolean predicates and table overwrite
+    supports the in-place dedupe recipe.
+- **271 — Change-feed carry-overs**
+  - Copy-on-write and merge-on-read report only real changes, including
+    NULL to NULL no-ops.
+- **272 — Hash surrogate keys**
+  - Spark-compatible `hash()`, `sha1`, `sha2`, `md5`, and `crc32` build
+    deterministic keys; `coalesce` preserves NULL distinctions.
+- **273 — VARIANT**
+  - Drifting JSON, strict and `try_` reads, 64-bit values, JSON null, and
+    client encoding.
+- **274 — Row lineage**
+  - SQL reads `_row_id` and sequence numbers, which survive updates, merges,
+    and compaction.
+- **275 — Nanosecond timestamps**
+  - Every digit, the int64 limits, and one-nanosecond ordering in SQL.
+- **276 — Geometry**
+  - WKB round-trips, and bounding boxes prune files.
+- **277 — The `unknown` type**
+  - Optional only, v3 only, always null, then promoted to `STRING`.
+- **278 — A table as a work queue**
+  - Tags as consumer offsets with compare-and-set. Compaction is not new
+    work. A lagging cursor past expired snapshots fails loudly.
+
+## Compatibility work in progress
+
+These `todo` subtests track JVM compatibility behavior that is still in
+progress. Completed cases keep their IDs and now run as regular subtests.
 
 - **155b**: `POST /v1/sql` returns `501` for `CREATE OR REPLACE TABLE … AS
   SELECT`, which the in-process session runs.
-- **158b**: writes to tables partitioned by `truncate(10, <int or long>)` are
-  refused unless the width is a power of two.
-- **164b**: `allowIncompatibleChanges().requireColumn()` is accepted by the
-  builder but rejected at commit.
 - **182b**: a `SELECT *` view over a table that gained a column returns
   `500`.
 - **191b**: `POST /v1/sql` ignores read restrictions that REST clients must
   honor.
 - **192b**: `createSQLiteCatalogServer` rejects the `issueOAuthToken` option.
-- **194b**: a partition already durable in Iceberg never commits its Kafka
-  group offset.
-- **200b**: `get_json_object` returns `NULL` for `[*]` paths.
-- **201b**: `MAKE_DATE` returns `NULL` for an impossible day instead of an
-  ANSI error.
+- **230b**: no SQL or REST path prunes schemas and specs on expiry.
+- **237b**: offsets beyond ±18:00 (up to ±23:59) are accepted.
+- **239b**: `orders.snapshots` resolves to the metadata table of
+  `<session namespace>.orders` instead of the table `orders.snapshots`.
+
+Case 130 also fails on `lakehouse-kafka-ts` from `ae45b65` onward: a branch
+checkpoint stored as a table property outlives `DROP BRANCH`, so a rebuilt
+branch skips records.
 
 ## Run locally
 

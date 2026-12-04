@@ -72,6 +72,30 @@ For `createIcebergServer()`, provide an `IcebergRestServerCatalog` as
 `delegatedRestCatalog` to enable scan planning, storage credential vending, or
 request signing alongside a custom catalog backend.
 
+When a deleted catalog entry has a metadata location but no table location,
+the server reads the metadata to recover the table location. Its `FileIO`
+adapter must implement `size()` and `readRange()` for this lookup. The server
+reads at most the reported size, up to 64 MiB, verifies the returned byte count,
+then parses the metadata.
+
+## Registry-managed warehouses
+
+Set `allowedWarehouseRoots` on a multi-warehouse server to allow storage for
+warehouses created through the management API or returned by a dynamic
+warehouse resolver. Each registry-managed warehouse root must be contained in
+one of these locations and must remain separate from configured warehouse
+roots. The default empty list reserves storage access for configured
+warehouses.
+
+```ts
+const server = await createSQLiteMultiWarehouseServer({
+  database: './catalog.sqlite',
+  warehouses: { primary: { warehouse: './warehouse' } },
+  allowedWarehouseRoots: ['./managed-warehouses'],
+  authenticate,
+});
+```
+
 To publish tables, a custom REST backend implements
 `listTableLocations({ overlappingLocation })`. The server uses this lookup
 to check for locations that may overlap.

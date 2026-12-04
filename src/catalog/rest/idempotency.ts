@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http';
+import type { IncomingMessage } from 'node:http';
 import { IcebergError } from 'iceberg-typescript';
 import {
   parseIcebergJson,
@@ -14,7 +14,6 @@ import type {
 import {
   cacheRequestBody,
   HttpError,
-  type HttpResponseWriter,
   readBody,
   sendIcebergError,
 } from '../../shared/http-utils.js';
@@ -25,6 +24,7 @@ import {
   internalIdempotencyCredentialHeader,
   tableResponseWithStorageCredentials,
 } from './storage-vending.js';
+import { createResponseCapture, writeResponse } from './response-capture.js';
 
 const uuidV7Pattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -152,10 +152,16 @@ export async function runIdempotentMutation(
   context: NamespaceRouteContext,
   action: (context: NamespaceRouteContext) => Promise<void>,
 ): Promise<void> {
+  const runMutation = (mutationContext: NamespaceRouteContext) => {
+    const work = action(mutationContext);
+    return mutationContext.trackWork
+      ? mutationContext.trackWork(work)
+      : work;
+  };
   const idempotency = context.idempotency;
   const request = context.idempotencyRequest;
   if (!idempotency || !request) {
-    await action(context);
+    await runMutation(context);
     return;
   }
   const response = await idempotency.store.run({
@@ -165,7 +171,7 @@ export async function runIdempotentMutation(
   }, async () => {
     const capture = createResponseCapture();
     try {
-      await action({
+      await runMutation({
         ...context,
         response: capture.response,
         signal: context.signal,
@@ -187,104 +193,13 @@ export async function runIdempotentMutation(
     }
     return capture.toResponse();
   });
+  if (context.signal.aborted) {
+    return;
+  }
   await writeResponse(
     context.response,
     await refreshVendedCredentials(context, response),
   );
-}
-
-interface ResponseCapture {
-  readonly response: HttpResponseWriter;
-  readonly ended: boolean;
-  toResponse(): Response;
-}
-
-function createResponseCapture(): ResponseCapture {
-  const headers = new Map<string, string>();
-  const chunks: Buffer[] = [];
-  let statusCode = 200;
-  let ended = false;
-  let shouldKeepAlive = true;
-  const response: HttpResponseWriter = {
-    get statusCode() {
-      return statusCode;
-    },
-    set statusCode(value: number) {
-      statusCode = value;
-    },
-    get headersSent() {
-      return ended;
-    },
-    get shouldKeepAlive() {
-      return shouldKeepAlive;
-    },
-    set shouldKeepAlive(value: boolean) {
-      shouldKeepAlive = value;
-    },
-    setHeader(name: string, value: string | number | string[]) {
-      headers.set(
-        name.toLowerCase(),
-        Array.isArray(value) ? value.join(', ') : String(value),
-      );
-    },
-    writeHead(status: number, values?: OutgoingHttpHeaders) {
-      statusCode = status;
-      if (values) {
-        for (const [name, value] of Object.entries(values)) {
-          if (value !== undefined) {
-            headers.set(
-              name.toLowerCase(),
-              Array.isArray(value) ? value.join(', ') : String(value),
-            );
-          }
-        }
-      }
-    },
-    end(chunk?: string | Uint8Array | null) {
-      if (chunk !== undefined && chunk !== null) {
-        chunks.push(Buffer.from(chunk));
-      }
-      ended = true;
-    },
-  };
-  return {
-    response,
-    get ended() {
-      return ended;
-    },
-    toResponse() {
-      const responseHeaders = new Headers();
-      for (const [name, value] of headers) {
-        responseHeaders.append(name, value);
-      }
-      let body = Buffer.concat(chunks);
-      if (headers.has(internalIdempotencyCredentialHeader)) {
-        try {
-          const payload: unknown = parseIcebergJson(body.toString('utf8'));
-          if (!isRecord(payload)) {
-            throw new IcebergError(
-              'INVALID_METADATA',
-              'Unexpected credential response body',
-            );
-          }
-          delete payload['storage-credentials'];
-          body = Buffer.from(stringifyIcebergJson(payload));
-        } catch {
-          throw new IcebergError(
-            'INTERNAL_ERROR',
-            'Unable to safely store a vended-credential response',
-          );
-        }
-      }
-      responseHeaders.set('content-length', String(body.byteLength));
-      const bodyAllowed = statusCode !== 204 && statusCode !== 205 &&
-        statusCode !== 304;
-      return new Response(bodyAllowed && body.byteLength ? body : null, {
-        status: statusCode,
-        headers: responseHeaders,
-      });
-    },
-  };
 }
 
 function withoutCredentialReplay(stored: Response): Response {
@@ -484,19 +399,4 @@ async function createCredentialReplayResponse(
   const body = Buffer.from(stringifyIcebergJson(replayBody));
   headers.set('content-length', String(body.byteLength));
   return new Response(body, { status: stored.status, headers });
-}
-
-async function writeResponse(
-  response: HttpResponseWriter,
-  stored: Response,
-): Promise<void> {
-  const headers = Object.fromEntries(stored.headers.entries());
-  const body = Buffer.from(await stored.arrayBuffer());
-  response.writeHead(stored.status, headers);
-  if (body.byteLength && stored.status !== 204 && stored.status !== 205 &&
-    stored.status !== 304) {
-    response.end(body);
-  } else {
-    response.end();
-  }
 }

@@ -1,3 +1,4 @@
+import { validateTableUpdate } from '../../metadata/validation.js';
 import {
   applyTableCommit,
 } from 'iceberg-typescript/rest';
@@ -36,6 +37,7 @@ import {
 } from './commit-request.js';
 import { runIdempotentMutation } from './idempotency.js';
 import { commitStateUnknownError } from './storage-vending.js';
+import { assertNoRequiredFieldTightening } from './schema-evolution.js';
 
 interface ParsedTableChange {
   readonly identifier: ReturnType<typeof bodyIdentifier>;
@@ -144,6 +146,7 @@ async function commitTransaction(
             change.requirements,
             change.updates,
           );
+          assertNoRequiredFieldTightening(base, metadata);
         } catch (error) {
           throw clientMetadataValidationFailure(error);
         }
@@ -163,19 +166,22 @@ async function commitTransaction(
           metadata.properties = properties;
         }
         try {
-          await validateTable(change.identifier, {
+          await validateTableUpdate(validateTable, change.identifier, {
             metadata,
             metadataLocation: table.metadataLocation,
-          }, { signal });
+          }, base, signal);
         } catch (error) {
           throw clientMetadataValidationFailure(error);
+        }
+        if (!change.updates.length) {
+          return undefined;
         }
         const result: MetastoreTableMetadataChange = {
           identifier: change.identifier,
           expectedMetadataLocation: table.metadataLocation,
           metadata,
         };
-        return change.updates.length ? result : undefined;
+        return result;
       },
     );
     const changes = preparedChanges.filter(
@@ -187,7 +193,13 @@ async function commitTransaction(
       return;
     }
     try {
-      await commitTableMetadataTransaction.call(catalog, changes, { signal });
+      await mutationContext.trackWork(Promise.resolve(
+        commitTableMetadataTransaction.call(
+          catalog,
+          changes,
+          { signal },
+        ),
+      ));
     } catch (error) {
       throwTransactionCommitError(error);
     }

@@ -1,4 +1,3 @@
-import type { ServerResponse } from 'node:http';
 import { getSqlErrorCode } from 'iceberg-sql';
 import type { SqlErrorCode } from 'iceberg-sql';
 import {
@@ -9,6 +8,7 @@ import {
   isSQLiteBusy,
   sendJson,
 } from '../../shared/http-utils.js';
+import type { HttpResponseWriter } from '../../shared/http-utils.js';
 
 export function sqlStatus(error: unknown): number {
   if (error instanceof HttpError) {
@@ -28,7 +28,8 @@ export function sqlStatus(error: unknown): number {
   if (icebergCode === 'SERVICE_UNAVAILABLE') {
     return 503;
   }
-  if (icebergCode === 'COMMIT_CONFLICT' ||
+  if (icebergCode === 'CATALOG_ALREADY_EXISTS' ||
+    icebergCode === 'COMMIT_CONFLICT' ||
     icebergCode === 'COMMIT_BASE_REPLACED') {
     return 409;
   }
@@ -153,6 +154,10 @@ export function sqlErrorMessage(error: unknown): string {
   if (status === 503) {
     return 'Service unavailable';
   }
+  if (status === 500 && error instanceof HttpError &&
+    error.icebergCode === 'INVALID_METADATA') {
+    return 'Stored table metadata is invalid';
+  }
   if (status >= 500) {
     return 'Internal server error';
   }
@@ -226,6 +231,9 @@ export function sqlErrorCode(error: unknown): SqlErrorCode {
     return code;
   }
   if (error instanceof HttpError) {
+    if (error.status === 500 && error.icebergCode === 'INVALID_METADATA') {
+      return 'INVALID_RESPONSE';
+    }
     const httpCode = sqlCodeForHttpStatus(error.status);
     if (httpCode) {
       return httpCode;
@@ -244,6 +252,8 @@ export function sqlErrorType(error: unknown): string {
   switch (getIcebergErrorCode(error)) {
     case 'FILE_NOT_FOUND':
       return 'NoSuchTableException';
+    case 'CATALOG_ALREADY_EXISTS':
+      return 'AlreadyExistsException';
     case 'THROTTLED':
       return 'TooManyRequestsException';
     case 'SERVICE_UNAVAILABLE':
@@ -283,7 +293,10 @@ export function sqlErrorType(error: unknown): string {
   }
 }
 
-export function sendSqlError(response: ServerResponse, error: unknown): void {
+export function sendSqlError(
+  response: HttpResponseWriter,
+  error: unknown,
+): void {
   const status = sqlStatus(error);
   const code = sqlErrorCode(error);
   const message = sqlErrorMessage(error);

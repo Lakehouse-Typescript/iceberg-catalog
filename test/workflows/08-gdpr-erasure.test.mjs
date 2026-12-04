@@ -333,7 +333,7 @@ test('08 GDPR erasure across tables, snapshots, tags, and storage', async (t) =>
     for (const { name } of tables) {
       await lake.execute(
         `CALL system.expire_snapshots(table => 'crm.${name}', ` +
-          'older_than => $1, retain_last => 1)',
+          "older_than => $1, retain_last => 1, cleanup_level => 'none')",
         { ...sql, parameters: [now] },
       );
     }

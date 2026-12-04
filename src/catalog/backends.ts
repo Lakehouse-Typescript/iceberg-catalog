@@ -45,11 +45,12 @@ export async function createSQLiteCatalogServer(
     ...serverOptions
   } = options;
   const storage = fileIO ?? localFileIO;
+  const effectiveBusyTimeoutMs = busyTimeoutMs ?? 5_000;
   const catalog = await SQLiteCatalog.open(database, {
     warehouse,
     fileIO: storage,
     ...(name && { name }),
-    ...(busyTimeoutMs !== undefined && { busyTimeoutMs }),
+    busyTimeoutMs: effectiveBusyTimeoutMs,
     ...(strictNamespaces !== undefined && { strictNamespaces }),
   });
   let snapshotValidationCache = serverOptions.snapshotValidationCache;
@@ -62,6 +63,7 @@ export async function createSQLiteCatalogServer(
         snapshotValidationCache = await openSQLiteSnapshotValidationCache(
           database,
           name ?? 'iceberg',
+          effectiveBusyTimeoutMs,
         );
       } catch {
         logValidationCacheOpenFailure(serverOptions.logger, 'SQLite');
@@ -69,7 +71,7 @@ export async function createSQLiteCatalogServer(
     }
     authorizationManagement = await openSQLiteCatalogAuthorizationManagement(
       database,
-      busyTimeoutMs,
+      effectiveBusyTimeoutMs,
       serverOptions.authorizationManagement,
     );
     const server = createIcebergServer({

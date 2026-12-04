@@ -32,6 +32,7 @@ import {
   isLocationWithin,
   loadNamespaceLocation,
   namespaceLocationFor,
+  namespaceLocationNeedsStoredOverride,
   parentStorageLocation,
   resolveTableLocation,
   tableLocationFor,
@@ -63,6 +64,37 @@ test('resolves missing local path segments in order', async () => {
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('maps URI-reserved local namespace names to distinct safe folders', () => {
+  const warehouse = '/tmp/iceberg-location-warehouse';
+  const names = ['q?mark', 'ha#sh', 'per%25cent', 'q~3Fmark'];
+  const locations = names.map((name) =>
+    localPath(namespaceLocationFor(warehouse, [name]))
+  );
+
+  assert.deepEqual(locations, [
+    resolve(warehouse, 'q~3Fmark'),
+    resolve(warehouse, 'ha~23sh'),
+    resolve(warehouse, 'per~2525cent'),
+    resolve(warehouse, 'q~7E3Fmark'),
+  ]);
+  assert.equal(new Set(locations).size, names.length);
+});
+
+test('stores only local namespace locations that need an encoded folder', () => {
+  assert.equal(
+    namespaceLocationNeedsStoredOverride('/warehouse', ['analytics']),
+    false,
+  );
+  assert.equal(
+    namespaceLocationNeedsStoredOverride('/warehouse', ['q?mark']),
+    true,
+  );
+  assert.equal(
+    namespaceLocationNeedsStoredOverride('s3://bucket/warehouse', ['q?mark']),
+    false,
+  );
 });
 
 test('blocks local symlinks that lead outside the warehouse', async () => {
@@ -98,6 +130,29 @@ test('rejects local locations with encoded parent segments', async () => {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('accepts Hadoop-style data paths whose every decoding stays inside',
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'iceberg-location-'));
+    try {
+      const table = join(directory, 'warehouse', 'ns', 'table-t');
+      await mkdir(table, { recursive: true });
+      // A partition value of `../../escape` is written as one literal
+      // directory; decoded, it still resolves inside the table.
+      const inside =
+        `file:${table}/data/tenant=..%2F..%2Fescape/part-0.parquet`;
+      assert.equal(await isLocationWithin(table, inside, true), true);
+      // Decoded once or twice, these leave the table: refused.
+      for (const outside of [
+        `file:${table}/data/tenant=..%2F..%2F..%2F..%2Fx/part-0.parquet`,
+        `file:${table}/data/tenant=..%252F..%252F..%252F..%252Fx/part.parquet`,
+      ]) {
+        assert.equal(await isLocationWithin(table, outside, true), false);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 
 test('rejects local parent segments after a symlink', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-location-'));
@@ -834,6 +889,212 @@ test('covers namespace isolation, table collisions, locks, and rollback paths', 
   );
   assert.notEqual(selectedLocation, location);
   assert.ok(selectedLocation.startsWith(`${location}-`));
+});
+
+test('keeps local shared location locks concurrent and queues writers fairly', async () => {
+  const catalog = {};
+  const signal = new AbortController().signal;
+  const namespace = 'file:///warehouse/analytics';
+  const firstTable = 'file:///warehouse/analytics/first';
+  const secondTable = 'file:///warehouse/analytics/second';
+  let releaseFirst;
+  let releaseSecond;
+  let markFirstStarted;
+  let markSecondStarted;
+  let markWriterStarted;
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+  const secondGate = new Promise((resolve) => { releaseSecond = resolve; });
+  const firstStarted = new Promise((resolve) => {
+    markFirstStarted = resolve;
+  });
+  const secondStarted = new Promise((resolve) => {
+    markSecondStarted = resolve;
+  });
+  const writerStarted = new Promise((resolve) => {
+    markWriterStarted = resolve;
+  });
+  let writerEntered = false;
+
+  const first = withCatalogLocationLockRequests(
+    catalog,
+    signal,
+    async () => {
+      markFirstStarted();
+      await firstGate;
+    },
+    undefined,
+    undefined,
+    [
+      { key: namespace, mode: 'shared' },
+      { key: firstTable, mode: 'exclusive' },
+    ],
+  );
+  await firstStarted;
+  const second = withCatalogLocationLockRequests(
+    catalog,
+    signal,
+    async () => {
+      markSecondStarted();
+      await secondGate;
+    },
+    undefined,
+    undefined,
+    [
+      { key: namespace, mode: 'shared' },
+      { key: secondTable, mode: 'exclusive' },
+    ],
+  );
+  let concurrentStartTimer;
+  const secondStartedConcurrently = await Promise.race([
+    secondStarted.then(() => true),
+    new Promise((resolve) => {
+      concurrentStartTimer = setTimeout(() => resolve(false), 100);
+    }),
+  ]);
+  clearTimeout(concurrentStartTimer);
+  if (!secondStartedConcurrently) {
+    releaseFirst();
+  }
+  await secondStarted;
+  const writer = withCatalogLocationLock(
+    catalog,
+    signal,
+    async () => {
+      writerEntered = true;
+      markWriterStarted();
+    },
+    undefined,
+    namespace,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(writerEntered, false);
+
+  releaseFirst();
+  await first;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(writerEntered, false);
+
+  releaseSecond();
+  await Promise.all([second, writer, writerStarted]);
+  assert.equal(secondStartedConcurrently, true);
+  assert.equal(writerEntered, true);
+});
+
+test('falls back to ordered locks and completes actions that already started', async () => {
+  const catalog = {};
+  const signal = new AbortController().signal;
+  assert.equal(
+    await withCatalogLocationLocks(
+      catalog,
+      signal,
+      async () => 'locked',
+      undefined,
+      ['z', 'a', 'z'],
+    ),
+    'locked',
+  );
+
+  const observed = [];
+  assert.equal(
+    await withCatalogLocationLockRequests(
+      catalog,
+      signal,
+      async () => 'requested',
+      async (_signal, action, key, mode) => {
+        observed.push([key, mode]);
+        return await action();
+      },
+      undefined,
+      [
+        { key: 'table', mode: 'shared' },
+        { key: 'namespace', mode: 'shared' },
+        { key: 'table', mode: 'exclusive' },
+      ],
+    ),
+    'requested',
+  );
+  assert.deepEqual(observed, [
+    ['namespace', 'shared'],
+    ['table', 'exclusive'],
+  ]);
+  assert.equal(
+    await withCatalogLocationLockRequests(
+      catalog,
+      signal,
+      async () => 'no-locks',
+      undefined,
+      undefined,
+      [],
+    ),
+    'no-locks',
+  );
+
+  let allowLock;
+  const lockGate = new Promise((resolve) => { allowLock = resolve; });
+  let markStarted;
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  let finishAction;
+  const actionGate = new Promise((resolve) => { finishAction = resolve; });
+  const controller = new AbortController();
+  const startedWork = withCatalogLocationLock(
+    catalog,
+    controller.signal,
+    async () => {
+      markStarted();
+      return await actionGate;
+    },
+    async (_signal, action) => {
+      await lockGate;
+      return await action();
+    },
+    'started',
+    'exclusive',
+    { finishStartedAction: true },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  allowLock();
+  await started;
+  controller.abort(new Error('caller canceled after work began'));
+  finishAction('finished');
+  assert.equal(await startedWork, 'finished');
+
+  const failure = new Error('shared lock failed before starting');
+  await assert.rejects(
+    withCatalogLocationLock(
+      catalog,
+      new AbortController().signal,
+      async () => 'unreachable',
+      async () => { throw failure; },
+      'failed',
+      'exclusive',
+      { finishStartedAction: true },
+    ),
+    (error) => error === failure,
+  );
+
+  const abortController = new AbortController();
+  const abortReason = new Error('lock wait aborted before starting');
+  let releaseAbortedLock;
+  const abortedLockGate = new Promise((resolve) => {
+    releaseAbortedLock = resolve;
+  });
+  await assert.rejects(
+    withCatalogLocationLock(
+      catalog,
+      abortController.signal,
+      async () => 'unreachable',
+      async () => {
+        abortController.abort(abortReason);
+        await abortedLockGate;
+      },
+      'aborted',
+      'exclusive',
+      { finishStartedAction: true },
+    ),
+    (error) => error === abortReason,
+  );
+  releaseAbortedLock();
+  await new Promise((resolve) => setImmediate(resolve));
 });
 
 test('expires cached view locations so later requests reload metadata', async () => {

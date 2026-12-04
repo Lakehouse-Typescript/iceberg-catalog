@@ -1,9 +1,21 @@
 import type { Server } from 'node:http';
 import type { Socket } from 'node:net';
 import { IcebergError } from 'iceberg-typescript';
-import type { IcebergCatalogServer, IcebergServerOptions } from '../types.js';
+import type {
+  IcebergCatalogServer,
+  IcebergServerOptions,
+  ServerLogEntry,
+} from '../types.js';
 import type { ServerAddress, ServerRuntimeState } from './state.js';
 import { waitForSqlWork } from './state.js';
+
+type RuntimeStates = readonly ServerRuntimeState[] |
+  (() => readonly ServerRuntimeState[]);
+
+function additionalRuntimeStates(states: RuntimeStates):
+  readonly ServerRuntimeState[] {
+  return typeof states === 'function' ? states() : states;
+}
 
 function listenHttpServer(
   server: Server,
@@ -74,6 +86,11 @@ async function waitForHandlers(
       [...state.activeHandlers]);
     if (activeHandlers.length > 0) {
       await Promise.allSettled(activeHandlers);
+      continue;
+    }
+    const activeWork = states.flatMap((state) => [...state.activeWork]);
+    if (activeWork.length > 0) {
+      await Promise.allSettled(activeWork);
       continue;
     }
     const activeSqlStates = states.filter((state) =>
@@ -167,12 +184,18 @@ async function stopHttpServer(
     5_000,
     Math.max(1, Math.ceil(shutdownTimeoutMs / 5)),
   );
+  // Node arms each socket's idle timer from this value when a response
+  // finishes, so connections that are still answering close right after
+  // their last response instead of waiting for keep-alive clients to leave.
+  server.keepAliveTimeout = 1;
   server.closeIdleConnections();
   const drained = await waitForDrain(
     states,
     Math.max(0, shutdownTimeoutMs - forceCloseGraceMs),
   );
-  if (!drained) {
+  if (drained) {
+    server.closeIdleConnections();
+  } else {
     await forceCloseRequests(
       server,
       states,
@@ -278,7 +301,7 @@ function listen(
 function close(
   server: Server,
   state: ServerRuntimeState,
-  additionalStates: readonly ServerRuntimeState[],
+  additionalStates: RuntimeStates,
   options: IcebergServerOptions,
   shutdownTimeoutMs: number,
   closeAdditionalResources?: () => Promise<void>,
@@ -287,12 +310,13 @@ function close(
     return state.closePromise;
   }
   state.closingOrClosed = true;
-  for (const additionalState of additionalStates) {
+  const states = additionalRuntimeStates(additionalStates);
+  for (const additionalState of states) {
     additionalState.closingOrClosed = true;
   }
   state.closePromise = closeResources(
     server,
-    [state, ...additionalStates],
+    [state, ...states],
     options,
     shutdownTimeoutMs,
     closeAdditionalResources,
@@ -305,7 +329,7 @@ export function createServerLifecycle(
   state: ServerRuntimeState,
   options: IcebergServerOptions,
   shutdownTimeoutMs: number,
-  additionalStates: readonly ServerRuntimeState[] = [],
+  additionalStates: RuntimeStates = [],
   closeAdditionalResources?: () => Promise<void>,
   beforeListen?: () => Promise<void>,
 ): Pick<IcebergCatalogServer, 'listen' | 'close'> {
@@ -314,10 +338,30 @@ export function createServerLifecycle(
     socket.once('close', () => state.sockets.delete(socket));
     if (
       state.closingOrClosed ||
-      additionalStates.some((additionalState) =>
+      additionalRuntimeStates(additionalStates).some((additionalState) =>
         additionalState.closingOrClosed)
     ) {
       socket.destroy();
+    }
+  });
+  server.on('error', (error: Error) => {
+    const entry: ServerLogEntry = {
+      level: 'error',
+      requestId: 'server',
+      method: 'SERVER',
+      path: '/',
+      errorName: error.name,
+      message: error.message,
+      ...(error.stack && { stack: error.stack }),
+    };
+    try {
+      if (options.logger) {
+        options.logger(entry);
+      } else {
+        process.stderr.write(JSON.stringify(entry) + '\n');
+      }
+    } catch {
+      // Logging failures must not affect the server lifecycle.
     }
   });
   return {

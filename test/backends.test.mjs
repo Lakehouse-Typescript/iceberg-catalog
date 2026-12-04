@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import * as icebergSql from 'iceberg-typescript/sql';
+import { PostgreSQLCatalog } from 'iceberg-typescript/sql';
 import { localFileIO } from 'iceberg-typescript/storage';
 import { awaitWithSignal } from '../dist/shared/async-utils.js';
 import {
@@ -24,13 +25,24 @@ import {
   openPostgreSQLCatalogAuthorizationManagement,
   openSQLiteCatalogAuthorizationManagement,
 } from '../dist/catalog/authorization-management.js';
-import { createSQLiteCatalogServer } from '../dist/catalog/backends.js';
+import {
+  createPostgreSQLCatalogServer,
+  createSQLiteCatalogServer,
+} from '../dist/catalog/backends.js';
 import { bearerToken } from '../dist/catalog/auth.js';
 import {
   isValidWarehouseRouteId,
   routeIdForRequest,
   validateWarehouseConfigSelection,
 } from '../dist/catalog/server/warehouse-routing.js';
+import {
+  backendValidatesTableMetadata,
+  inheritBackendTableMetadataValidation,
+  markBackendTableMetadataValidation,
+} from '../dist/catalog/backend-validation.js';
+import {
+  logValidationCacheOpenFailure,
+} from '../dist/catalog/validation-cache-logging.js';
 
 test('uses supplied authorization stores and supports disabled management', async () => {
   const disabled = await openSQLiteCatalogAuthorizationManagement(
@@ -510,6 +522,118 @@ test('closes SQLite backend resources when server setup fails', async (t) => {
   });
 });
 
+test('starts a PostgreSQL backend with a supplied cache', async (t) => {
+  const originalOpen = Object.getOwnPropertyDescriptor(
+    PostgreSQLCatalog,
+    'open',
+  );
+  const pool = {};
+  const optionsSeen = [];
+  const catalog = {
+    name: 'reports',
+    warehouse: '/unused/reports',
+    async dropTable() {
+      return false;
+    },
+    async listNamespaces() {
+      return [];
+    },
+  };
+  for (const method of [
+    'createNamespace',
+    'loadNamespace',
+    'updateNamespaceProperties',
+    'dropNamespace',
+    'listTables',
+    'tableOrViewExists',
+    'loadTable',
+    'createTable',
+    'prepareTableMetadata',
+    'commitTableMetadata',
+    'commitTableMetadataTransaction',
+    'renameTable',
+    'registerTable',
+  ]) {
+    catalog[method] = async () => undefined;
+  }
+  Object.defineProperty(PostgreSQLCatalog, 'open', {
+    configurable: true,
+    value: async (receivedPool, options) => {
+      optionsSeen.push({ receivedPool, options });
+      return catalog;
+    },
+  });
+  let cacheCloseCount = 0;
+  let server;
+  let closed = false;
+  t.after(async () => {
+    if (server && !closed) {
+      await server.close();
+    }
+    if (originalOpen) {
+      Object.defineProperty(PostgreSQLCatalog, 'open', originalOpen);
+    } else {
+      Reflect.deleteProperty(PostgreSQLCatalog, 'open');
+    }
+  });
+
+  server = await createPostgreSQLCatalogServer({
+    pool,
+    warehouse: '/unused/reports',
+    name: 'reports',
+    strictNamespaces: false,
+    initialize: false,
+    snapshotValidationCache: {
+      async close() {
+        cacheCloseCount += 1;
+      },
+    },
+    authenticate: bearerToken('postgres-backend-test'),
+    authorizationManagement: false,
+    logger: () => {},
+  });
+  const address = await server.listen(0, '127.0.0.1');
+  const health = await fetch(`http://127.0.0.1:${address.port}/health`);
+  assert.equal(health.status, 200);
+  assert.equal(optionsSeen.length, 1);
+  assert.notEqual(optionsSeen[0].receivedPool, pool);
+  assert.equal(optionsSeen[0].options.name, 'reports');
+  assert.equal(optionsSeen[0].options.strictNamespaces, false);
+  assert.equal(optionsSeen[0].options.initialize, false);
+  assert.equal(cacheCloseCount, 0);
+  await server.close();
+  closed = true;
+  assert.equal(cacheCloseCount, 1);
+
+  await assert.rejects(createPostgreSQLCatalogServer({
+    pool,
+    warehouse: '/unused/reports',
+    authenticate: bearerToken('postgres-backend-test'),
+    authorizationManagement: false,
+    logger: () => {},
+    requestTimeoutMs: 1,
+  }), /Unknown server option/u);
+
+  await assert.rejects(createPostgreSQLCatalogServer({
+    pool,
+    warehouse: '/unused/reports',
+    snapshotValidationCache: {
+      async close() {
+        throw new Error('cache cleanup failed');
+      },
+    },
+    authenticate: bearerToken('postgres-backend-test'),
+    authorizationManagement: false,
+    logger: () => {},
+    requestTimeoutMs: 1,
+  }), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.message, 'PostgreSQL catalog server setup failed');
+    assert.match(error.errors[1].message, /cache cleanup failed/u);
+    return true;
+  });
+});
+
 test('preserves shared mode through a supplied PostgreSQL lock', async () => {
   const modes = [];
   const postgresLock = async (_signal, action, _key, mode) => {
@@ -655,6 +779,10 @@ test('adapts local SQL tables and scopes table purges', async () => {
     },
   });
   const catalog = {
+    async dropTable(...args) {
+      calls.push(['dropTable', ...args]);
+      return false;
+    },
     listNamespaces(...args) {
       calls.push(['listNamespaces', ...args]);
       return [];
@@ -801,6 +929,44 @@ test('adapts local SQL tables and scopes table purges', async () => {
     '/warehouse/analytics/events',
     { signal: abortedPurge.signal },
   ));
+});
+
+test('anchors SQL orphan-file trust to the table location', async () => {
+  const identifier = { namespace: ['analytics'], name: 'events' };
+  const tableRoot = 'file:///warehouse/analytics/events';
+  const received = [];
+  const table = {
+    metadata: {
+      location: tableRoot,
+      'format-version': 2,
+      snapshots: [],
+    },
+    metadataLocation: `${tableRoot}/metadata/v1.json`,
+    async removeOrphanFiles(options) {
+      received.push(options);
+    },
+  };
+  const catalog = {
+    name: 'orphan-root-test',
+    warehouse: '/warehouse',
+    async loadTable() {
+      return table;
+    },
+    async dropTable() {
+      return true;
+    },
+  };
+  const adapter = sqlCatalogAdapter(catalog, localFileIO);
+  const sqlTable = await adapter.loadTable(identifier);
+  await sqlTable.removeOrphanFiles({
+    location: 'file:///warehouse/other-table',
+    dryRun: true,
+  });
+  assert.deepEqual(received, [{
+    location: 'file:///warehouse/other-table',
+    dryRun: true,
+    trustedLocation: tableRoot,
+  }]);
 });
 
 test('acquires unique PostgreSQL locks in order and releases them in reverse', async () => {
@@ -1028,4 +1194,57 @@ test('handles work rejection when the signal is already aborted', async () => {
   } finally {
     process.off('unhandledRejection', onUnhandled);
   }
+});
+
+test('marks metadata-validating backends and carries that capability to wrappers', () => {
+  assert.equal(backendValidatesTableMetadata(null), false);
+  assert.equal(backendValidatesTableMetadata('backend'), false);
+  assert.equal(backendValidatesTableMetadata({}), false);
+
+  const backend = {};
+  assert.equal(markBackendTableMetadataValidation(backend), backend);
+  assert.equal(backendValidatesTableMetadata(backend), true);
+
+  const wrapper = {};
+  assert.equal(
+    inheritBackendTableMetadataValidation(backend, wrapper),
+    wrapper,
+  );
+  assert.equal(backendValidatesTableMetadata(wrapper), true);
+
+  const plainWrapper = {};
+  inheritBackendTableMetadataValidation({}, plainWrapper);
+  assert.equal(backendValidatesTableMetadata(plainWrapper), false);
+
+  const unreadable = new Proxy({}, {
+    get() {
+      throw new Error('property access denied');
+    },
+  });
+  assert.equal(backendValidatesTableMetadata(unreadable), false);
+});
+
+test('logs persistent cache failures without letting logging break startup', () => {
+  const entries = [];
+  logValidationCacheOpenFailure((entry) => entries.push(entry), 'SQLite');
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].level, 'warn');
+  assert.match(entries[0].message, /SQLite snapshot validation cache/u);
+
+  assert.doesNotThrow(() => logValidationCacheOpenFailure(() => {
+    throw new Error('logger unavailable');
+  }, 'PostgreSQL'));
+
+  let stderr = '';
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk) => {
+    stderr += chunk;
+    return true;
+  };
+  try {
+    logValidationCacheOpenFailure(undefined, 'SQLite');
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  assert.match(stderr, /metadata validation will continue without/u);
 });

@@ -1,6 +1,7 @@
 import type { IcebergLocalCatalog } from 'iceberg-sql';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import type {
+  CatalogFileIO,
   CatalogLocationLock,
   CatalogLocationLockSet,
   IcebergCatalogBackend,
@@ -20,6 +21,8 @@ import {
 import { getIcebergErrorCode, HttpError } from '../../shared/http-utils.js';
 import { backendValidatesTableMetadata } from '../backend-validation.js';
 import { ensureSelectedLocation } from './authorized-locations.js';
+import { assertNoDeletedTableLocationOverlap } from
+  '../rest/deleted-table-location-security.js';
 import { isTableMetadata, tableResource, validatePublishedTable } from
   './table-access.js';
 
@@ -62,6 +65,7 @@ async function publishTransactionTable(
   catalog: IcebergLocalCatalog,
   createTransaction: TransactionCreator,
   backend: IcebergCatalogBackend,
+  fileIO: CatalogFileIO | undefined,
   authorize: ResourceAuthorizer,
   validateTable: TableMetadataValidator,
   catalogLocationLock: CatalogLocationLock | undefined,
@@ -97,6 +101,13 @@ async function publishTransactionTable(
         selectedLocation,
         location,
         definition?.properties,
+      );
+      await assertNoDeletedTableLocationOverlap(
+        backend,
+        fileIO,
+        selectedLocation,
+        undefined,
+        signal,
       );
       const published = await createTransaction.call(
         catalog,
@@ -138,6 +149,7 @@ export async function createAuthorizedTransaction(
   catalog: IcebergLocalCatalog,
   createTransaction: TransactionCreator,
   backend: IcebergCatalogBackend,
+  fileIO: CatalogFileIO | undefined,
   authorize: ResourceAuthorizer,
   validateTable: TableMetadataValidator,
   catalogLocationLock: CatalogLocationLock | undefined,
@@ -188,6 +200,7 @@ export async function createAuthorizedTransaction(
     catalog,
     createTransaction,
     backend,
+    fileIO,
     authorize,
     validateTable,
     catalogLocationLock,

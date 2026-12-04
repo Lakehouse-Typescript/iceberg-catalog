@@ -8,14 +8,21 @@ import {
   HttpError,
   readBody,
 } from '../../shared/http-utils.js';
+import { isRecord } from '../../shared/value-utils.js';
 import {
   handleSqlRequest,
   type SqlRequestContext,
+  type SqlResponse,
 } from '../sql/handler.js';
 import { sendSqlError, sqlStatus } from '../sql/errors.js';
 import { acquireSqlRequest, releaseSqlRequest } from './state.js';
 import { logError } from './request-logging.js';
 import type { RequestContext } from './request-context.js';
+import { createServerFetchRequest } from '../rest/server-rest-bridge.js';
+import { prepareIdempotencyRequest } from '../rest/idempotency.js';
+import { runIdempotentResponse } from '../rest/response-capture.js';
+import type { PreparedIdempotencyRequest } from '../rest/idempotency.js';
+import type { SqlReadRestrictionsLoader } from '../sql/sql-table-policy.js';
 
 interface SqlRequestLogContext {
   url: URL | undefined;
@@ -101,6 +108,25 @@ function sqlRouteConfiguration(context: RequestContext): SqlRouteConfiguration {
   };
 }
 
+function createSqlReadRestrictionsLoader(
+  request: IncomingMessage,
+  maximumRequestBytes: number,
+  loadTableEnrichment: NonNullable<
+    RequestContext['options']['loadTableEnrichment']
+  >,
+): SqlReadRestrictionsLoader {
+  return async ({ identifier, metadata, metadataLocation, signal }) => {
+    const body = await readBody(request, maximumRequestBytes, signal);
+    const enrichment = await loadTableEnrichment({
+      request: createServerFetchRequest({ request, signal }, body),
+      identifier,
+      metadata,
+      ...(metadataLocation !== undefined && { metadataLocation }),
+    });
+    return enrichment.readRestrictions;
+  };
+}
+
 async function readSqlRequestBody(
   request: IncomingMessage,
   response: ServerResponse,
@@ -143,15 +169,112 @@ async function readSqlRequestBody(
   }
 }
 
-export async function handleSqlRoute(
+interface SqlHandlerRequest {
+  readonly signal: AbortSignal;
+  readonly requestId: string;
+  readonly authorize: ResourceAuthorizer;
+  readonly logContext: SqlRequestLogContext;
+  readonly track: <T>(work: Promise<T>) => Promise<T>;
+}
+
+function sqlHandlerContext(
+  request: IncomingMessage,
+  context: RequestContext,
+  configuration: SqlRouteConfiguration,
+  { signal, requestId, authorize, logContext, track }: SqlHandlerRequest,
+): Parameters<typeof handleSqlRequest>[2] {
+  const loadTableEnrichment = context.options.loadTableEnrichment;
+  return {
+    catalog: configuration.catalog,
+    settings: configuration.settings,
+    signal,
+    authorize,
+    backend: context.options.catalog,
+    ...(context.options.fileIO && { fileIO: context.options.fileIO }),
+    ...(context.options.softDelete !== undefined && {
+      softDelete: context.options.softDelete,
+    }),
+    validateTable: context.validateTable,
+    catalogLocationLock: context.options.catalogLocationLock,
+    catalogLocationLockSet: context.options.catalogLocationLockSet,
+    ...(loadTableEnrichment && {
+      loadReadRestrictions: createSqlReadRestrictionsLoader(
+        request,
+        configuration.maximumRequestBytes,
+        loadTableEnrichment,
+      ),
+    }),
+    trackWork: track,
+    onError: (error) => {
+      if (!logContext.clientDisconnected) {
+        logError(
+          context.options,
+          requestId,
+          request,
+          logContext.url,
+          error,
+          sqlStatus(error),
+        );
+      }
+    },
+  };
+}
+
+/**
+ * SQL mutations answered as one JSON document take part in REST
+ * idempotency, so a client that retries a write after a lost response gets
+ * the first answer instead of a second write. Queries are safe to rerun.
+ */
+async function prepareSqlIdempotency(
+  request: IncomingMessage,
+  idempotencyContext: RequestContext['idempotency'],
+  maximumRequestBytes: number,
+  signal: AbortSignal,
+  principalSubject: string,
+): Promise<PreparedIdempotencyRequest | undefined> {
+  if (
+    !idempotencyContext ||
+    request.headers['idempotency-key'] === undefined ||
+    (request.headers.accept ?? '').includes('application/x-ndjson')
+  ) {
+    return undefined;
+  }
+  let mode: unknown;
+  try {
+    const body: unknown = JSON.parse(
+      (await readBody(request, maximumRequestBytes, signal)).toString('utf8'),
+    );
+    mode = isRecord(body) ? body['mode'] : undefined;
+  } catch {
+    return undefined;
+  }
+  if (mode !== 'execute') {
+    return undefined;
+  }
+  return prepareIdempotencyRequest(
+    request,
+    idempotencyContext,
+    maximumRequestBytes,
+    signal,
+    principalSubject,
+  );
+}
+
+interface SqlRoutePreparation {
+  configuration: SqlRouteConfiguration;
+  idempotencyContext: RequestContext['idempotency'];
+  idempotencyRequest: PreparedIdempotencyRequest | undefined;
+}
+
+async function prepareSqlRouteRequest(
   request: IncomingMessage,
   response: ServerResponse,
   context: RequestContext,
   signal: AbortSignal,
   requestId: string,
-  authorize: ResourceAuthorizer,
   logContext: SqlRequestLogContext,
-): Promise<void> {
+  principalSubject: string,
+): Promise<SqlRoutePreparation | undefined> {
   let configuration: SqlRouteConfiguration;
   try {
     configuration = sqlRouteConfiguration(context);
@@ -176,6 +299,46 @@ export async function handleSqlRoute(
   )) {
     return;
   }
+  const idempotencyContext = context.idempotency;
+  let idempotencyRequest: PreparedIdempotencyRequest | undefined;
+  try {
+    idempotencyRequest = await prepareSqlIdempotency(
+      request,
+      idempotencyContext,
+      configuration.maximumRequestBytes,
+      signal,
+      principalSubject,
+    );
+  } catch (error) {
+    sendSqlError(response, error);
+    return;
+  }
+  return { configuration, idempotencyContext, idempotencyRequest };
+}
+
+export async function handleSqlRoute(
+  request: IncomingMessage,
+  response: ServerResponse,
+  context: RequestContext,
+  signal: AbortSignal,
+  requestId: string,
+  authorize: ResourceAuthorizer,
+  logContext: SqlRequestLogContext,
+  principalSubject: string,
+): Promise<void> {
+  const prepared = await prepareSqlRouteRequest(
+    request,
+    response,
+    context,
+    signal,
+    requestId,
+    logContext,
+    principalSubject,
+  );
+  if (!prepared) {
+    return;
+  }
+  const { configuration, idempotencyContext, idempotencyRequest } = prepared;
   let acquired: boolean;
   try {
     acquired = await acquireSqlRequest(
@@ -217,30 +380,39 @@ export async function handleSqlRoute(
   }
   const sqlWork = createSqlWorkCounter(() =>
     releaseSqlRequest(context.state));
+  const run = (target: SqlResponse) => handleSqlRequest(
+    request,
+    target,
+    sqlHandlerContext(request, context, configuration, {
+      signal, requestId, authorize, logContext, track: sqlWork.track,
+    }),
+  );
   try {
-    await handleSqlRequest(request, response, {
-      catalog: configuration.catalog,
-      settings: configuration.settings,
-      signal,
-      authorize,
-      backend: context.options.catalog,
-      validateTable: context.validateTable,
-      catalogLocationLock: context.options.catalogLocationLock,
-      catalogLocationLockSet: context.options.catalogLocationLockSet,
-      trackWork: sqlWork.track,
-      onError: (error) => {
-        if (!logContext.clientDisconnected) {
-          logError(
-            context.options,
-            requestId,
-            request,
-            logContext.url,
-            error,
-            sqlStatus(error),
-          );
-        }
-      },
-    });
+    if (idempotencyRequest) {
+      if (!idempotencyContext) {
+        throw new HttpError(
+          500,
+          'SQL idempotency context is unavailable',
+          'InternalServerErrorException',
+        );
+      }
+      await runIdempotentResponse(
+        idempotencyContext,
+        idempotencyRequest,
+        response,
+        signal,
+        run,
+      );
+    } else {
+      await run(response);
+    }
+  } catch (error) {
+    if (signal.aborted || response.headersSent) {
+      throw error;
+    }
+    logError(context.options, requestId, request, logContext.url, error,
+      sqlStatus(error));
+    sendSqlError(response, error);
   } finally {
     sqlWork.finish();
   }

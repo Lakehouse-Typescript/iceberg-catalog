@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { IcebergError, getIcebergErrorCode } from 'iceberg-typescript';
+import { IcebergError } from 'iceberg-typescript';
 import type { FileIO } from 'iceberg-typescript/storage';
 import type { DeepReadonly } from 'iceberg-typescript';
 import {
@@ -14,6 +14,7 @@ import { resolveTableLocation } from '../catalog/locations.js';
 import type { LocationChecker } from '../catalog/locations.js';
 import type { SnapshotValidationDependency } from '../catalog/types.js';
 import { canonicalStoragePath } from './validation-paths.js';
+import { isMissingFileError } from './latest-validation.js';
 
 export { currentFileVersions } from './validation-file-versions.js';
 export {
@@ -23,21 +24,20 @@ export {
 } from './validation-paths.js';
 
 type SnapshotWorkBudget = { maximum: number; count: number };
-type RetainedSnapshotFilesWithBudget = (
+
+// Older peer declarations expose the strict form of this function.
+const collectSnapshotFiles: (
   io: Parameters<typeof retainedSnapshotFiles>[0],
   metadata: Parameters<typeof retainedSnapshotFiles>[1],
-  includeContent: Parameters<typeof retainedSnapshotFiles>[2],
+  includeContent: boolean,
   encryption?: Parameters<typeof retainedSnapshotFiles>[3],
-  readManifests?: Parameters<typeof retainedSnapshotFiles>[4],
+  readManifests?: Set<string>,
   workBudget?: SnapshotWorkBudget,
-) => ReturnType<typeof retainedSnapshotFiles>;
-
-const retainedSnapshotFilesWithBudget: RetainedSnapshotFilesWithBudget =
-  retainedSnapshotFiles;
-
+  options?: { allowMissing?: boolean },
+) => ReturnType<typeof retainedSnapshotFiles> = retainedSnapshotFiles;
 export const snapshotValidationBatchSize = 16;
 export const localValidationCacheFreshnessMs = 300_000;
-export const remoteValidationCacheFreshnessMs = 1_000;
+export const remoteValidationCacheFreshnessMs = 30_000;
 export const unwatchedValidationCacheFreshnessMs = 10;
 
 export interface SnapshotValidationRecord {
@@ -154,24 +154,20 @@ export function createSnapshotBatches(
       return;
     }
     const first = group[0];
-    if (bitOffset >= 256 || group.every((entry) => entry.key === first?.key)) {
-      const ordered = [...group].sort((left, right) => {
-        if (left.key < right.key) {
-          return -1;
-        }
-        return left.key > right.key ? 1 : 0;
-      });
-      pushBatches(ordered);
+    if (!first) {
+      return;
+    }
+    if (group.every((entry) => entry.key === first.key)) {
+      pushBatches(group);
       return;
     }
     const partitions: [typeof entries, typeof entries] = [[], []];
     for (const entry of group) {
       const character = entry.key[Math.floor(bitOffset / 6)];
       const encoded = character === undefined
-        ? 0
+        ? -1
         : snapshotKeyAlphabet.indexOf(character);
-      const value = encoded < 0 ? 0 : encoded;
-      const bit = (value >> (5 - bitOffset % 6)) & 1;
+      const bit = (encoded >> (5 - bitOffset % 6)) & 1;
       const partition = bit === 0 ? partitions[0] : partitions[1];
       partition.push(entry);
     }
@@ -194,6 +190,7 @@ export async function validateSnapshot(
   signal?: AbortSignal,
   readManifests = new Set<string>(),
   workBudget?: SnapshotWorkBudget,
+  allowMissing = false,
 ): Promise<void> {
   const manifestReferences = await legacyManifestReferences(
     io,
@@ -201,6 +198,7 @@ export async function validateSnapshot(
     snapshot,
     root,
     signal,
+    allowMissing,
   );
   const paths = manifestReferences.paths;
   const manifestList = snapshot['manifest-list'];
@@ -208,13 +206,14 @@ export async function validateSnapshot(
     paths.add(manifestList);
   }
   await assertPathsWithin(root, paths, withinRoot, signal);
-  const files = await retainedSnapshotFilesWithBudget(
+  const files = await collectSnapshotFiles(
     manifestReferences.io,
     { ...metadata, snapshots: [snapshot] },
     true,
     undefined,
     readManifests,
     workBudget,
+    { allowMissing },
   );
   for (const path of paths) {
     files.delete(path);
@@ -232,7 +231,8 @@ async function legacyManifestReferences(
   metadata: TableMetadata,
   snapshot: NonNullable<TableMetadata['snapshots']>[number],
   root: string,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  allowMissing: boolean,
 ): Promise<LegacyManifestReferences> {
   const paths = new Set<string>();
   let snapshotIO = io;
@@ -247,6 +247,7 @@ async function legacyManifestReferences(
       root,
       signal,
       paths,
+      allowMissing,
     );
   }
   return { io: snapshotIO, paths };
@@ -258,6 +259,7 @@ async function readLegacyManifestReferences(
   root: string,
   signal: AbortSignal | undefined,
   references: Set<string>,
+  allowMissing: boolean,
 ): Promise<FileIO> {
   const manifestList = snapshot['manifest-list'];
   if (typeof manifestList !== 'string') {
@@ -271,11 +273,19 @@ async function readLegacyManifestReferences(
   try {
     bytes = await io.read(listLocation, signal);
   } catch (error) {
-    const missingFile = getIcebergErrorCode(error) === 'FILE_NOT_FOUND' ||
-      (error !== null && typeof error === 'object' && 'code' in error &&
-        (error.code === 'ENOENT' || error.code === 'ENOTDIR'));
-    if (!missingFile) {
+    if (!isMissingFileError(error)) {
       throw error;
+    }
+    if (allowMissing) {
+      return {
+        ...io,
+        read: async (path, requestSignal) => {
+          if (path === listLocation) {
+            throw error;
+          }
+          return io.read(path, requestSignal);
+        },
+      };
     }
     throw new IcebergError(
       'INVALID_METADATA',

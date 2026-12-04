@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'node:http';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import type { CatalogTableHandle, IcebergServerOptions } from '../types.js';
 import type { TableMetadataValidator } from '../../metadata/guard.js';
+import { validateLatestTable } from '../../metadata/latest-validation.js';
 import {
   getIcebergErrorCode,
   HttpError,
@@ -177,11 +178,14 @@ export async function loadValidatedTable(
 ): Promise<CatalogTableHandle> {
   const table = await loadTableHandle(catalog, id, signal);
   try {
-    await validateTable(id, table, { signal });
+    return await validateLatestTable(
+      table,
+      (candidate) => validateTable(id, candidate, { signal }),
+      () => loadTableHandle(catalog, id, signal),
+    );
   } catch (error) {
     throw storedMetadataFailure(error);
   }
-  return table;
 }
 
 export async function loadTableHandle(
@@ -201,11 +205,13 @@ export async function loadTableHandle(
 }
 
 export function storedMetadataFailure(error: unknown): unknown {
-  if (getIcebergErrorCode(error) === 'INVALID_METADATA') {
+  const code = getIcebergErrorCode(error);
+  if (code === 'CORRUPT_DATA' || code === 'INVALID_METADATA') {
     return new HttpError(
       500,
       'Stored table metadata is invalid',
       'InternalServerError',
+      'INVALID_METADATA',
     );
   }
   return error;

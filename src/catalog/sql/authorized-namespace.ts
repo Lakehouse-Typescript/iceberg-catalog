@@ -7,6 +7,7 @@ import {
 import {
   assertLocationWithin,
   namespaceLocationFor,
+  namespaceLocationNeedsStoredOverride,
   tableLocationLockKey,
 } from '../locations.js';
 
@@ -28,6 +29,10 @@ export async function createAuthorizedNamespace(
   const isDefaultLocation = namespaceProperties.location === undefined;
   const location = namespaceProperties.location ??
     namespaceLocationFor(backend.warehouse, namespace);
+  const createProperties = isDefaultLocation &&
+      namespaceLocationNeedsStoredOverride(backend.warehouse, namespace)
+    ? { ...namespaceProperties, location }
+    : namespaceProperties;
   if (!isDefaultLocation) {
     await assertLocationWithin(
       backend.warehouse,
@@ -51,7 +56,7 @@ export async function createAuthorizedNamespace(
       return await createNamespace.call(
         catalog,
         namespace,
-        namespaceProperties,
+        createProperties,
         options,
       );
     },

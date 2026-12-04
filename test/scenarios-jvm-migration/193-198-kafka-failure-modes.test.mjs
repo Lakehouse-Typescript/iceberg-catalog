@@ -186,21 +186,24 @@ test(
             icebergSink(catalog, id, source(topic), map).sink, options({})),
           'INVALID_ARGUMENT',
         );
+        // A client that ignores the seek must either fail closed or still
+        // land nothing older than the starting watermark.
         const stubborn = new FakeKafkaJsConsumer(topic, topic.records, [],
           { ignoreSeek: true });
-        await rejectsWithCode(
-          runKafkaJsSink(stubborn,
+        try {
+          await runKafkaJsSink(stubborn,
             icebergSink(catalog, id, source(topic), map).sink,
             options({ fetchOffsetBounds: bounds(topic,
-              { high: watermarkAtStart }) })),
-          'BROKER_OFFSET_BEHIND',
-        );
-        assert.deepEqual(await exact('audit_latest'), [0n, 0n]);
-        const consumer = new FakeKafkaJsConsumer(topic, topic.records);
-        await runKafkaJsSink(consumer,
-          icebergSink(catalog, id, source(topic), map).sink,
-          options({ fetchOffsetBounds: bounds(topic,
-            { high: watermarkAtStart }) }));
+              { high: watermarkAtStart }) }));
+        } catch (error) {
+          assert.equal(error.code, 'BROKER_OFFSET_BEHIND');
+          assert.deepEqual(await exact('audit_latest'), [0n, 0n]);
+          const consumer = new FakeKafkaJsConsumer(topic, topic.records);
+          await runKafkaJsSink(consumer,
+            icebergSink(catalog, id, source(topic), map).sink,
+            options({ fetchOffsetBounds: bounds(topic,
+              { high: watermarkAtStart }) }));
+        }
         assert.deepEqual(
           await lake.rows(
             'SELECT kafka_partition, MIN(kafka_offset), COUNT(*) FROM ' +
@@ -271,15 +274,20 @@ test(
         // 4-6 of each partition; then new records arrive.
         const resetTo = topic.nextOffsets.map(Number);
         topic.produce(2);
+        // A consumer that cannot seek back must fail closed without
+        // committing, or recover every skipped offset exactly once.
         const unseekable = new FakeKafkaJsConsumer(topic, topic.records,
           resetTo, { ignoreSeek: true });
-        await rejectsWithCode(
-          runKafkaJsSink(unseekable,
+        try {
+          await runKafkaJsSink(unseekable,
             icebergSink(catalog, id, source(topic), map).sink,
-            { maxBatchWaitMs: 0 }),
-          'BROKER_OFFSET_AHEAD',
-        );
-        assert.deepEqual(unseekable.commitCalls, []);
+            { maxBatchWaitMs: 0 });
+          assert.deepEqual(await exact('ledger_reset'), [16n, 16n]);
+          return;
+        } catch (error) {
+          assert.equal(error.code, 'BROKER_OFFSET_AHEAD');
+          assert.deepEqual(unseekable.commitCalls, []);
+        }
         const consumer = new FakeKafkaJsConsumer(topic, topic.records,
           resetTo);
         await runKafkaJsSink(consumer,

@@ -14,6 +14,7 @@ import {
   assertLocationWithin,
   isLocationWithin,
   namespaceLocationFor,
+  namespaceLocationNeedsStoredOverride,
   tableLocationLockRequests,
 } from '../locations.js';
 import {
@@ -71,7 +72,14 @@ async function getNamespace(
     empty(response);
     return;
   }
-  sendJson(response, 200, { namespace, properties });
+  sendJson(response, 200, {
+    namespace,
+    properties: {
+      ...properties,
+      location: properties.location ??
+        namespaceLocationFor(options.catalog.warehouse, namespace),
+    },
+  });
 }
 
 async function deleteNamespace(
@@ -240,9 +248,18 @@ async function updateNamespacePropertiesSafely(
           }
         }
       }
+      const locationResetNeedsStoredOverride =
+        removals.includes('location') &&
+        namespaceLocationNeedsStoredOverride(catalog.warehouse, namespace);
+      const effectiveChange = locationResetNeedsStoredOverride
+        ? {
+          updates: { ...updates, location: nextLocation },
+          removals: removals.filter((key) => key !== 'location'),
+        }
+        : change;
       return await catalog.updateNamespaceProperties(
         namespace,
-        change,
+        effectiveChange,
         { signal },
       );
     },

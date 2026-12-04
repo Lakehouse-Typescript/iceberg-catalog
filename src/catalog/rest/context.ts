@@ -14,6 +14,7 @@ import type {
 export type CatalogServerRestHandler = (
   request: Request,
   authorize: ResourceAuthorizer,
+  onError: (error: unknown) => void,
 ) => Promise<Response>;
 
 export interface NamespaceRouteContext {
@@ -31,4 +32,5 @@ export interface NamespaceRouteContext {
   idempotencyRequest: PreparedIdempotencyRequest | undefined;
   serverRestHandler: CatalogServerRestHandler | undefined;
   onError: (error: unknown) => void;
+  trackWork: <T>(work: Promise<T>) => Promise<T>;
 }

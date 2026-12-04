@@ -194,6 +194,65 @@ test('keeps namespace locations consistent with table roots', async (t) => {
   );
 });
 
+test('keeps a safe default location when resetting a special namespace', async (t) => {
+  const app = await startServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  const namespace = 'q?mark';
+  const path = encodeURIComponent(namespace);
+  const created = await createNamespace(
+    app.base,
+    app.headers,
+    [namespace],
+  );
+  assert.equal(created.status, 200);
+  const expectedLocation = pathToFileURL(
+    join(app.warehouse, 'q~3Fmark'),
+  ).href;
+  assert.equal(
+    (await created.json()).properties.location,
+    expectedLocation,
+  );
+
+  const reset = await fetch(
+    `${app.base}/v1/namespaces/${path}/properties`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({ removals: ['location'] }),
+    },
+  );
+  assert.equal(reset.status, 200);
+  const loaded = await fetch(
+    `${app.base}/v1/namespaces/${path}`,
+    { headers: app.headers },
+  ).then((response) => response.json());
+  assert.equal(loaded.properties.location, expectedLocation);
+
+  const table = await fetch(
+    `${app.base}/v1/namespaces/${path}/tables`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        name: 'events',
+        schema: {
+          type: 'struct',
+          'schema-id': 0,
+          fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+        },
+      }),
+    },
+  );
+  assert.equal(table.status, 200);
+  assert.equal(
+    fileURLToPath((await table.json()).config['table-location']),
+    join(app.warehouse, 'q~3Fmark', 'table-events'),
+  );
+});
+
 test('keeps table metadata and data write paths inside the table root', async (t) => {
   const app = await startServer({ sql: { writeEnabled: true } });
   t.after(async () => {
@@ -733,7 +792,10 @@ test('commits REST table transactions atomically', async (t) => {
     `${app.base}/v1/namespaces/analytics/tables/events`,
     { headers: app.headers },
   ).then((response) => response.text()));
-  assert.equal(afterNoOp['metadata-location'], beforeNoOp['metadata-location']);
+  assert.equal(
+    afterNoOp['metadata-location'],
+    beforeNoOp['metadata-location'],
+  );
 
   const rejected = await fetch(`${app.base}/v1/transactions/commit`, {
     method: 'POST',
@@ -1657,7 +1719,7 @@ test('validates table registration requests and metadata boundaries', async (t) 
 
   for (const [body, expectedStatus] of [
     [null, 400],
-    [{ name: 'events', overwrite: true }, 406],
+    [{ name: 'events', overwrite: true }, 400],
     [{ name: 'events', overwrite: false }, 400],
     [{ name: '../events', 'metadata-location': '/warehouse/events.json' }, 400],
     [{ name: 'events', 'metadata-location': 42 }, 400],
@@ -1787,6 +1849,20 @@ test('registers validated metadata stored under the target namespace', async (t)
     result['metadata-location'],
     pathToFileURL(metadataLocation).href,
   );
+
+  const overwritten = await fetch(
+    `${app.base}/v1/namespaces/analytics/register`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        name: 'imported',
+        overwrite: true,
+        'metadata-location': pathToFileURL(metadataLocation).href,
+      }),
+    },
+  );
+  assert.equal(overwritten.status, 200);
 
   const loaded = await fetch(
     `${app.base}/v1/namespaces/analytics/tables/imported`,

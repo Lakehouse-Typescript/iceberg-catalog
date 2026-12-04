@@ -195,32 +195,48 @@ test('29 partition transforms at their edges, pruning, and five spec generations
     assert.equal(hourOrdinal(-1n), -1);
   });
 
-  await t.test('reject truncate widths that Java readers cannot evaluate', async () => {
+  await t.test('accepts spec-valid integer truncate widths', async () => {
     await catalog.createNamespace(['archive'], { owner: 'records-mgmt' });
-    const rejected = await lake.sqlFailure(
-      'CREATE TABLE odd_width (v BIGINT) PARTITIONED BY (truncate(10, v))',
-      { ...sql, mode: 'execute' },
+    await lake.execute(
+      'CREATE TABLE odd_width_sql (v BIGINT) ' +
+        'PARTITIONED BY (truncate(10, v))',
+      sql,
     );
-    assert.equal(rejected.status, 400);
-    await assert.rejects(
-      catalog.createTable(
-        { namespace: ['archive'], name: 'odd_width' },
-        ledgerSchema,
-        {
-          partitionSpec: {
-            'spec-id': 0,
-            fields: [{
-              'source-id': 3, 'field-id': 1000, name: 'a', transform:
-                'truncate[10]',
-            }],
-          },
-        },
+    await lake.execute(
+      'INSERT INTO odd_width_sql VALUES (-11), (-1), (0), (9), (10)',
+      sql,
+    );
+    assert.deepEqual(
+      (await lake.rows('SELECT v FROM odd_width_sql ORDER BY v', sql))
+        .map(([value]) => value),
+      [-11n, -1n, 0n, 9n, 10n],
+    );
+
+    const apiTable = { namespace: ['archive'], name: 'odd_width_api' };
+    await catalog.createTable(apiTable, {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [{ id: 1, name: 'v', required: true, type: 'long' }],
+    }, {
+      partitionSpec: {
+        'spec-id': 0,
+        fields: [{
+          'source-id': 1,
+          'field-id': 1000,
+          name: 'v_trunc',
+          transform: 'truncate[10]',
+        }],
+      },
+    });
+    await catalog.append(
+      apiTable,
+      [-11n, -1n, 0n, 9n, 10n].map((v) => ({ v })),
+    );
+    assert.deepEqual(
+      (await collect(catalog.scan(apiTable))).map(({ v }) => v).sort(
+        (left, right) => left < right ? -1 : Number(left > right),
       ),
-      /power-of-two/u,
-    );
-    assert.equal(
-      await catalog.tableExists({ namespace: ['archive'], name: 'odd_width' }),
-      false,
+      [-11n, -1n, 0n, 9n, 10n],
     );
   });
 

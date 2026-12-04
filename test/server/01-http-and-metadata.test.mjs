@@ -61,6 +61,15 @@ import {
   viewUuid,
   withPrefix,
 } from './support.mjs';
+import {
+  isFilesystemNameTooLong,
+  isFilesystemNotFound,
+  isSQLiteBusy,
+} from '../../dist/shared/http-utils.js';
+import {
+  assertJsonNestingBounded,
+  assertValidJsonStrings,
+} from '../../dist/shared/json-safety.js';
 
 test('covers shared HTTP body parsing and error responses', async () => {
   const cached = requestFrom([]);
@@ -69,6 +78,15 @@ test('covers shared HTTP body parsing and error responses', async () => {
   cachedBody[0] = 0;
   assert.equal((await readBody(cached, 32)).toString(), 'cached body');
   await assert.rejects(readBody(cached, 4), { status: 413 });
+
+  const nonErrorAbort = new AbortController();
+  nonErrorAbort.abort('request cancelled');
+  const cancelledCached = requestFrom([]);
+  cacheRequestBody(cancelledCached, Buffer.from('body'));
+  await assert.rejects(
+    readBody(cancelledCached, 32, nonErrorAbort.signal),
+    { status: 408 },
+  );
 
   const aborted = new AbortController();
   const abortReason = new Error('request cancelled');
@@ -80,6 +98,10 @@ test('covers shared HTTP body parsing and error responses', async () => {
   await assert.rejects(readBody(requestFrom([]), 0), { status: 500 });
   const declaredLarge = requestFrom([], { 'content-length': '5' });
   await assert.rejects(readBody(declaredLarge, 4), { status: 413 });
+  await assert.rejects(
+    readBody(requestFrom([], { 'content-encoding': 'gzip' }), 32),
+    { status: 415 },
+  );
 
   await assert.rejects(
     readBody(requestFrom([Buffer.from('123'), Buffer.from('45')]), 4),
@@ -107,6 +129,11 @@ test('covers shared HTTP body parsing and error responses', async () => {
   });
   cacheRequestBody(emptyJson, Buffer.alloc(0));
   assert.deepEqual(await readJson(emptyJson, 32), {});
+  const vendorJson = requestFrom([], {
+    'content-type': 'application/vnd.iceberg.catalog+json; charset=utf-8',
+  });
+  cacheRequestBody(vendorJson, Buffer.from('{"ok":true}'));
+  assert.deepEqual(await readJson(vendorJson, 32), { ok: true });
   const icebergJson = requestFrom([], {
     'content-type': 'application/json; charset=utf-8',
   });
@@ -121,6 +148,7 @@ test('covers shared HTTP body parsing and error responses', async () => {
   const malformedJson = requestFrom([], { 'content-type': 'application/json' });
   cacheRequestBody(malformedJson, Buffer.from('{bad json'));
   await assert.rejects(readJson(malformedJson, 32), { status: 400 });
+  await assert.rejects(readJson(requestFrom([], {}), 0), { status: 500 });
 
   assert.equal(requiredString(' value ', 'name'), ' value ');
   assert.throws(() => requiredString('  ', 'name'), { status: 400 });
@@ -131,17 +159,33 @@ test('covers shared HTTP body parsing and error responses', async () => {
   assert.equal(getIcebergErrorCode(new IcebergError('COMMIT_CONFLICT')),
     'COMMIT_CONFLICT');
   assert.equal(getIcebergErrorCode(null), undefined);
+  assert.equal(isSQLiteBusy({ errcode: 5 }), true);
+  assert.equal(isSQLiteBusy({ errcode: 6 }), true);
+  assert.equal(isSQLiteBusy({ errcode: 0x105 }), true);
+  assert.equal(isSQLiteBusy({ errcode: '5' }), false);
+  assert.equal(isFilesystemNameTooLong({ code: 'ENAMETOOLONG' }), true);
+  assert.equal(isFilesystemNameTooLong(new Error('long path')), false);
+  assert.equal(isFilesystemNotFound({ code: 'ENOENT' }), true);
+  assert.equal(isFilesystemNotFound({ code: 'ENOTDIR' }), true);
+  assert.equal(isFilesystemNotFound({ code: 'EACCES' }), false);
   assert.equal(assertLiveResponse instanceof Function, true);
   assert.throws(() => assertLiveResponse(responseCapture()), { status: 500 });
 
   const statusCases = [
     ['INVALID_ARGUMENT', 400],
+    ['INVALID_METADATA', 400],
+    ['INVALID_OPERATION', 400],
+    ['IDEMPOTENCY_KEY_REUSED', 400],
     ['AUTHENTICATION_FAILED', 401],
     ['ACCESS_DENIED', 403],
     ['CATALOG_NOT_FOUND', 404],
+    ['FILE_NOT_FOUND', 404],
     ['COMMIT_CONFLICT', 409],
+    ['COMMIT_BASE_REPLACED', 409],
+    ['NAMESPACE_NOT_EMPTY', 409],
     ['UNSUPPORTED_FEATURE', 406],
     ['THROTTLED', 503],
+    ['SERVICE_UNAVAILABLE', 503],
     ['INTERNAL_ERROR', 500],
   ];
   for (const [code, status] of statusCases) {
@@ -171,6 +215,38 @@ test('covers shared HTTP body parsing and error responses', async () => {
   assert.equal(tooLarge.headers.connection, 'close');
   assert.equal(tooLarge.shouldKeepAlive, false);
   assert.equal(JSON.parse(tooLarge.body).error.message, 'body limit');
+});
+
+test('bounds JSON nesting and checks every string for valid Unicode', () => {
+  const escaped = JSON.stringify({
+    text: 'braces {} brackets [] slash \\ quote "',
+  });
+  assert.doesNotThrow(() => assertJsonNestingBounded(escaped));
+  assert.doesNotThrow(() => assertJsonNestingBounded(
+    `${'['.repeat(128)}0${']'.repeat(128)}`,
+  ));
+  assert.throws(
+    () => assertJsonNestingBounded(
+      `${'['.repeat(129)}0${']'.repeat(129)}`,
+    ),
+    /nesting exceeds maximum depth 128/u,
+  );
+  assert.doesNotThrow(() => assertValidJsonStrings({
+    key: 'valid pair: \ud83d\ude00',
+    nested: ['plain text'],
+  }));
+  assert.throws(
+    () => assertValidJsonStrings('unpaired high: \ud800'),
+    /valid Unicode/u,
+  );
+  assert.throws(
+    () => assertValidJsonStrings(['unpaired low: \udc00']),
+    /valid Unicode/u,
+  );
+  assert.throws(
+    () => assertValidJsonStrings({ ['unpaired key: \ud800']: 'value' }),
+    /valid Unicode/u,
+  );
 });
 
 test('covers REST path, identifier, and entity-tag helpers', () => {

@@ -31,6 +31,7 @@ export interface ServerRuntimeState {
   readonly sqlAdmissionQueue: SqlAdmissionWaiter[];
   readonly sqlAdmission: SqlAdmissionCoordinator;
   readonly activeHandlers: Set<Promise<void>>;
+  readonly activeWork: Set<Promise<unknown>>;
   activeSqlRequests: number;
   requestCount: number;
   failedRequestCount: number;
@@ -62,6 +63,7 @@ export function createServerRuntimeState(
     sqlAdmissionQueue: [],
     sqlAdmission,
     activeHandlers: new Set(),
+    activeWork: new Set(),
     activeSqlRequests: 0,
     requestCount: 0,
     failedRequestCount: 0,
@@ -84,7 +86,11 @@ function grantSqlAdmissions(admission: SqlAdmissionCoordinator): void {
     }
     const [waiter] = admission.queue.splice(index, 1);
     if (!waiter) {
-      return;
+      throw new HttpError(
+        500,
+        'SQL admission queue changed unexpectedly',
+        'InternalServerErrorException',
+      );
     }
     const { state } = waiter;
     const localIndex = state.sqlAdmissionQueue.indexOf(waiter);
@@ -174,11 +180,7 @@ export function acquireSqlRequest(
     state.sqlAdmission.queue.push(waiter);
     adjustCatalogSqlQueuedRequests(1);
     signal.addEventListener('abort', waiter.onAbort, { once: true });
-    if (signal.aborted) {
-      waiter.onAbort();
-    } else {
-      grantSqlAdmissions(state.sqlAdmission);
-    }
+    grantSqlAdmissions(state.sqlAdmission);
   });
 }
 
@@ -204,4 +206,16 @@ export function trackHandler(
     () => state.activeHandlers.delete(handler),
     () => state.activeHandlers.delete(handler),
   );
+}
+
+export function trackServerWork<T>(
+  state: ServerRuntimeState,
+  work: Promise<T>,
+): Promise<T> {
+  state.activeWork.add(work);
+  void work.then(
+    () => state.activeWork.delete(work),
+    () => state.activeWork.delete(work),
+  );
+  return work;
 }

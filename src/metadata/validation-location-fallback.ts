@@ -25,6 +25,13 @@ export async function validatedIndexedTableLocation(
     if (getIcebergErrorCode(error) !== 'CATALOG_ALREADY_EXISTS') {
       throw error;
     }
+    if (!catalog) {
+      throw new HttpError(
+        503,
+        'Unable to verify table storage locations',
+        'ServiceUnavailableException',
+      );
+    }
     await assertNoOverlappingTableInNamespace(
       catalog,
       identifier,
@@ -59,18 +66,11 @@ function isSameTable(
 }
 
 async function assertNoOverlappingTableInNamespace(
-  catalog: ValidationContext['catalog'],
+  catalog: NonNullable<ValidationContext['catalog']>,
   identifier: TableIdentifier,
   root: string,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  if (!catalog) {
-    throw new HttpError(
-      503,
-      'Unable to verify table storage locations',
-      'ServiceUnavailableException',
-    );
-  }
   const tables = await catalog.listTables(
     identifier.namespace,
     signal ? { signal } : undefined,

@@ -25,6 +25,11 @@ import {
   token,
   waitForSqlWork,
 } from './support.mjs';
+import {
+  createDynamicWarehouseResolver,
+  loadDynamicRuntime,
+} from
+  '../../dist/catalog/server/dynamic-warehouse-runtime.js';
 
 test('supports idempotent close and request metrics', async (t) => {
   const app = await startServer();
@@ -652,6 +657,7 @@ test('resolves dynamic warehouses only after Host and authentication checks', as
   const server = createIcebergMultiWarehouseServer({
     defaultWarehouse: 'primary',
     allowedHosts: ['catalog.example'],
+    allowedWarehouseRoots: ['/tmp'],
     warehouses: {
       primary: {
         catalog: catalog('primary'),
@@ -704,6 +710,372 @@ test('resolves dynamic warehouses only after Host and authentication checks', as
   assert.match(authenticated, /^HTTP\/1\.1 200 /u);
   assert.equal(resolutions, 1);
   assert.deepEqual(authorizedWarehouses, ['dynamic']);
+});
+
+test('retires removed dynamic warehouses after active requests drain', async (t) => {
+  let active = true;
+  let markListStarted;
+  let releaseList;
+  let markCatalogClosed;
+  const listStarted = new Promise((resolve) => { markListStarted = resolve; });
+  const listGate = new Promise((resolve) => { releaseList = resolve; });
+  const catalogClosed = new Promise((resolve) => {
+    markCatalogClosed = resolve;
+  });
+  let closeCalls = 0;
+  const catalog = (name, warehouse, listNamespaces) => ({
+    name,
+    warehouse,
+    listNamespaces,
+    async close() {
+      closeCalls += 1;
+      markCatalogClosed();
+    },
+  });
+  const server = createIcebergMultiWarehouseServer({
+    defaultWarehouse: 'primary',
+    allowedWarehouseRoots: ['/tmp'],
+    warehouses: {
+      primary: {
+        catalog: catalog('primary', '/tmp/primary-warehouse', async () => []),
+        authenticate: bearerToken(token),
+        logger: () => {},
+      },
+    },
+    resolveWarehouse: async (reference) => {
+      assert.equal(reference, 'dynamic');
+      if (!active) {
+        return;
+      }
+      return {
+        id: 'dynamic',
+        async load() {
+          return {
+            catalog: catalog(
+              'dynamic-catalog',
+              '/tmp/dynamic-warehouse',
+              async () => {
+                markListStarted();
+                await listGate;
+                return [['analytics']];
+              },
+            ),
+            closeCatalog: true,
+            logger: () => {},
+          };
+        },
+      };
+    },
+  });
+  const address = await server.listen(0, '127.0.0.1');
+  t.after(async () => {
+    releaseList();
+    await server.close();
+  });
+  const url = `http://127.0.0.1:${address.port}/v1/dynamic/namespaces`;
+  const firstRequest = fetch(url, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  await listStarted;
+
+  active = false;
+  const missing = await fetch(url, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(missing.status, 404);
+  assert.equal(closeCalls, 0);
+
+  releaseList();
+  assert.equal((await firstRequest).status, 200);
+  let closeTimer;
+  await Promise.race([
+    catalogClosed,
+    new Promise((_, reject) => {
+      closeTimer = setTimeout(
+        () => reject(new Error('Dynamic catalog did not close after drain')),
+        1_000,
+      );
+    }),
+  ]);
+  clearTimeout(closeTimer);
+  assert.equal(closeCalls, 1);
+});
+
+test('retires loaded dynamic warehouses after management changes', async () => {
+  let closeCalls = 0;
+  const primaryOptions = {
+    catalog: { name: 'primary-catalog', warehouse: '/tmp/primary' },
+    authenticate: bearerToken(token),
+    logger: () => {},
+  };
+  const primary = {
+    options: primaryOptions,
+    state: createServerRuntimeState(),
+    context: {},
+    requestTimeoutMs: 100,
+    shutdownTimeoutMs: 100,
+    disposeValidation() {},
+  };
+  const dynamicOptions = {
+    catalog: {
+      name: 'dynamic-catalog',
+      warehouse: '/tmp/dynamic',
+      async close() {
+        closeCalls += 1;
+      },
+    },
+    closeCatalog: true,
+  };
+  const dynamicRuntimes = new Map();
+  const dynamicWarehouseReferences = new Map();
+  const dynamicLoads = new Map();
+  const retiringRuntimes = new Map();
+  const states = [primary.state];
+  const resolver = createDynamicWarehouseResolver({
+    options: {
+      warehouses: { primary: primaryOptions },
+      allowedWarehouseRoots: ['/tmp'],
+      resolveWarehouse: async () => ({
+        id: 'dynamic',
+        load: async () => dynamicOptions,
+      }),
+    },
+    defaultWarehouse: 'primary',
+    defaultRuntime: primary,
+    runtimes: [primary],
+    runtimeById: new Map([['primary', primary]]),
+    warehouseNames: new Map([['primary-catalog', 'primary']]),
+    dynamicRuntimes,
+    dynamicWarehouseReferences,
+    dynamicLoads,
+    retiringRuntimes,
+    states,
+    retirementErrors: [],
+    prepareRuntime: (options, state) => ({
+      options,
+      state,
+      context: { options, state },
+      requestTimeoutMs: 100,
+      shutdownTimeoutMs: 100,
+      disposeValidation() {},
+    }),
+  });
+
+  const selected = await resolver(
+    { url: '/v1/dynamic/namespaces', method: 'GET' },
+    new AbortController().signal,
+  );
+  selected.releaseRuntimeRequest();
+  resolver.onWarehouseManagementAction('dynamic');
+  const retirement = retiringRuntimes.get('dynamic');
+  assert.ok(retirement);
+  await retirement;
+  assert.equal(closeCalls, 1);
+  assert.equal(dynamicRuntimes.has('dynamic'), false);
+  assert.equal(states.includes(selected.state), false);
+});
+
+test('validates and coalesces dynamic warehouse runtime loads', async (t) => {
+  const runtime = (options, state = createServerRuntimeState()) => ({
+    options,
+    state,
+    context: {},
+    requestTimeoutMs: 100,
+    shutdownTimeoutMs: 100,
+    disposeValidation() {},
+  });
+  const loadOptions = (overrides = {}) => {
+    let loadCalls = 0;
+    const catalog = {
+      name: overrides.catalogName ?? 'dynamic-catalog',
+      warehouse: overrides.warehouse ?? '/tmp/dynamic',
+      ...(overrides.closeCatalog && { close: overrides.closeCatalog }),
+    };
+    const serverOptions = overrides.serverOptions ?? {
+      catalog,
+      ...(overrides.closeCatalog && { closeCatalog: true }),
+    };
+    return {
+      options: {
+        resolution: {
+          id: overrides.id ?? 'dynamic',
+          async load() {
+            loadCalls += 1;
+            await overrides.beforeLoad?.();
+            return serverOptions;
+          },
+        },
+        dynamicRuntimes: overrides.dynamicRuntimes ?? new Map(),
+        dynamicLoads: overrides.dynamicLoads ?? new Map(),
+        runtimeById: overrides.runtimeById ?? new Map(),
+        warehouseNames: overrides.warehouseNames ?? new Map(),
+        configuredRuntimes: overrides.configuredRuntimes ?? [],
+        defaultWarehouse: 'primary',
+        authenticate: bearerToken(token),
+        allowedHosts: ['catalog.example'],
+        allowedWarehouseRoots: overrides.allowedWarehouseRoots ?? ['/tmp'],
+        prepareRuntime: overrides.prepareRuntime ?? runtime,
+      },
+      serverOptions,
+      get loadCalls() {
+        return loadCalls;
+      },
+    };
+  };
+
+  await t.test('rejects invalid IDs and configured ID collisions', async () => {
+    const invalid = loadOptions({ id: 'bad/id' });
+    await assert.rejects(loadDynamicRuntime(invalid.options), { status: 400 });
+    assert.equal(invalid.loadCalls, 0);
+
+    const primary = runtime({
+      catalog: { name: 'primary', warehouse: '/tmp/primary' },
+    });
+    const collision = loadOptions({
+      id: 'primary',
+      runtimeById: new Map([['primary', primary]]),
+    });
+    await assert.rejects(
+      loadDynamicRuntime(collision.options),
+      { status: 409 },
+    );
+    assert.equal(collision.loadCalls, 0);
+  });
+
+  await t.test('reuses existing and pending runtimes', async () => {
+    const existing = runtime({
+      catalog: { name: 'dynamic', warehouse: '/tmp/dynamic' },
+    });
+    const cached = loadOptions({
+      dynamicRuntimes: new Map([['dynamic', existing]]),
+    });
+    assert.strictEqual(await loadDynamicRuntime(cached.options), existing);
+    assert.equal(cached.loadCalls, 0);
+
+    const pendingRuntime = runtime({
+      catalog: { name: 'dynamic', warehouse: '/tmp/dynamic' },
+    });
+    const pending = loadOptions({
+      dynamicLoads: new Map([['dynamic', Promise.resolve(pendingRuntime)]]),
+    });
+    assert.strictEqual(
+      await loadDynamicRuntime(pending.options),
+      pendingRuntime,
+    );
+    assert.equal(pending.loadCalls, 0);
+  });
+
+  await t.test('closes warehouses rejected by storage roots', async () => {
+    let closeCalls = 0;
+    const outside = loadOptions({
+      allowedWarehouseRoots: [],
+      closeCatalog: async () => { closeCalls += 1; },
+    });
+    await assert.rejects(loadDynamicRuntime(outside.options), { status: 403 });
+    assert.equal(closeCalls, 1);
+
+    const cleanupFailure = new Error('warehouse close failed');
+    const aggregate = loadOptions({
+      allowedWarehouseRoots: [],
+      closeCatalog: async () => { throw cleanupFailure; },
+    });
+    await assert.rejects(
+      loadDynamicRuntime(aggregate.options),
+      (error) => error instanceof AggregateError &&
+        error.errors[0]?.status === 403 &&
+        error.errors[1] instanceof AggregateError &&
+        error.errors[1].errors[0] === cleanupFailure,
+    );
+  });
+
+  await t.test('rejects overlapping roots and duplicate catalog names', async () => {
+    const configured = runtime({
+      catalog: { name: 'primary', warehouse: '/tmp/warehouse' },
+    });
+    const configuredOverlap = loadOptions({
+      warehouse: '/tmp/warehouse/dynamic',
+      configuredRuntimes: [configured],
+    });
+    await assert.rejects(
+      loadDynamicRuntime(configuredOverlap.options),
+      { status: 400 },
+    );
+
+    const dynamic = runtime({
+      catalog: { name: 'existing', warehouse: '/tmp/shared' },
+    });
+    const dynamicOverlap = loadOptions({
+      warehouse: '/tmp/shared/dynamic',
+      dynamicRuntimes: new Map([['existing', dynamic]]),
+    });
+    await assert.rejects(
+      loadDynamicRuntime(dynamicOverlap.options),
+      { status: 400 },
+    );
+
+    const named = runtime({
+      catalog: { name: 'shared-catalog', warehouse: '/tmp/existing' },
+    });
+    const duplicateName = loadOptions({
+      id: 'second',
+      catalogName: 'shared-catalog',
+      warehouse: '/tmp/second',
+      dynamicRuntimes: new Map([['first', named]]),
+      warehouseNames: new Map([['shared-catalog', 'first']]),
+    });
+    await assert.rejects(
+      loadDynamicRuntime(duplicateName.options),
+      { status: 409 },
+    );
+  });
+
+  await t.test('coalesces concurrent loads and applies shared server options', async () => {
+    let beginLoad;
+    const loadStarted = new Promise((resolve) => { beginLoad = resolve; });
+    let releaseLoad;
+    const loadGate = new Promise((resolve) => { releaseLoad = resolve; });
+    let preparedOptions;
+    let preparedRoute;
+    let healthCatalogs;
+    const primary = runtime({
+      catalog: { name: 'primary', warehouse: '/tmp/primary' },
+    });
+    const coalesced = loadOptions({
+      warehouseNames: new Map([['dynamic-catalog', 'dynamic']]),
+      runtimeById: new Map([['primary', primary]]),
+      configuredRuntimes: [primary],
+      beforeLoad: async () => {
+        beginLoad();
+        await loadGate;
+      },
+      prepareRuntime(options, state, route, catalogs) {
+        preparedOptions = options;
+        preparedRoute = route;
+        healthCatalogs = catalogs;
+        return runtime(options, state);
+      },
+    });
+    const first = loadDynamicRuntime(coalesced.options);
+    await loadStarted;
+    const second = loadDynamicRuntime(coalesced.options);
+    releaseLoad();
+    const [loaded, reused] = await Promise.all([first, second]);
+
+    assert.strictEqual(loaded, reused);
+    assert.equal(coalesced.loadCalls, 1);
+    assert.equal(preparedOptions.prefix, 'dynamic');
+    assert.deepEqual(preparedOptions.allowedHosts, ['catalog.example']);
+    assert.deepEqual(preparedRoute, {
+      id: 'dynamic',
+      defaultId: 'primary',
+      registryManaged: true,
+    });
+    assert.deepEqual(healthCatalogs, [
+      primary.options.catalog,
+      coalesced.serverOptions.catalog,
+    ]);
+    assert.equal(coalesced.options.dynamicLoads.size, 0);
+  });
 });
 
 test('times out and logs dynamic warehouse resolution', async (t) => {

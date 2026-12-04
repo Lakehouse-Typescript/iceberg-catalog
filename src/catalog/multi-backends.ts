@@ -36,6 +36,7 @@ import {
   openSQLiteSnapshotValidationCache,
 } from '../metadata/cache-store.js';
 import {
+  assertStorageLocationAllowed,
   assertStorageDoesNotOverlapConfigured,
   assertWarehouseRootsDoNotOverlap,
   createPostgreSQLWarehouseResolver,
@@ -102,6 +103,7 @@ async function openSQLiteWarehouseRoute(
       snapshotValidationCache = await openSQLiteSnapshotValidationCache(
         options.database,
         name,
+        options.busyTimeoutMs ?? 5_000,
       );
     } catch {
       logValidationCacheOpenFailure(options.serverOptions.logger, 'SQLite');
@@ -221,10 +223,12 @@ export async function createSQLiteMultiWarehouseServer(
     database = './catalog.sqlite',
     warehouses,
     defaultWarehouse,
+    allowedWarehouseRoots = [],
     busyTimeoutMs,
     fileIO,
     ...serverOptions
   } = options;
+  const effectiveBusyTimeoutMs = busyTimeoutMs ?? 5_000;
   const defaultFileIO = fileIO ?? localFileIO;
   const openedWarehouses: OpenedSQLiteWarehouse[] = [];
   const routeOptions: Record<string, Omit<IcebergServerOptions, 'prefix'>> = {};
@@ -235,7 +239,7 @@ export async function createSQLiteMultiWarehouseServer(
     await assertWarehouseRootsDoNotOverlap(warehouses);
     authorizationManagement = await openSQLiteCatalogAuthorizationManagement(
       database,
-      busyTimeoutMs,
+      effectiveBusyTimeoutMs,
       serverOptions.authorizationManagement,
     );
     const staticWarehouseIds = new Set(Object.keys(warehouses));
@@ -243,7 +247,7 @@ export async function createSQLiteMultiWarehouseServer(
     for (const [id, warehouseOptions] of Object.entries(warehouses)) {
       const opened = await openSQLiteWarehouseRoute(id, warehouseOptions, {
         database,
-        busyTimeoutMs,
+        busyTimeoutMs: effectiveBusyTimeoutMs,
         defaultFileIO,
         serverOptions,
         authorizationManagement: authorizationManagement?.options ?? false,
@@ -253,24 +257,30 @@ export async function createSQLiteMultiWarehouseServer(
       routeOptions[id] = opened.routeOptions;
     }
     const registry = authorizationManagement?.options.registry;
-    if (registry && authorizationManagement) {
-      authorizationManagement.options.registry = guardWarehouseRegistry(
+    const guardedRegistry = authorizationManagement && registry
+      ? guardWarehouseRegistry(
         registry,
         Object.values(warehouses).map((warehouse) => warehouse.warehouse),
+        allowedWarehouseRoots,
         staticWarehouseIds,
         staticCatalogNames,
-      );
+      )
+      : undefined;
+    if (authorizationManagement && guardedRegistry) {
+      authorizationManagement.options.registry = guardedRegistry;
     }
-    const dynamicWarehouseResolver = registry
+    const dynamicWarehouseResolver = guardedRegistry
       ? createSQLiteWarehouseResolver({
-          registry: authorizationManagement?.options.registry ?? registry,
+          registry: guardedRegistry,
           database,
-          busyTimeoutMs,
+          busyTimeoutMs: effectiveBusyTimeoutMs,
           fileIO: defaultFileIO,
           serverOptions,
           authorizationManagement: authorizationManagement?.options ?? false,
-          assertStorageLocation: (location) =>
-            assertStorageDoesNotOverlapConfigured(location, warehouses),
+          assertStorageLocation: async (location) => {
+            await assertStorageLocationAllowed(location, allowedWarehouseRoots);
+            await assertStorageDoesNotOverlapConfigured(location, warehouses);
+          },
         })
       : undefined;
     const server = createIcebergMultiWarehouseServer({
@@ -280,6 +290,7 @@ export async function createSQLiteMultiWarehouseServer(
         allowedHosts: serverOptions.allowedHosts,
       }),
       ...(defaultWarehouse && { defaultWarehouse }),
+      ...(allowedWarehouseRoots.length > 0 && { allowedWarehouseRoots }),
       ...(dynamicWarehouseResolver && {
         resolveWarehouse: dynamicWarehouseResolver,
       }),
@@ -310,6 +321,7 @@ export async function createPostgreSQLMultiWarehouseServer(
     pool,
     warehouses,
     defaultWarehouse,
+    allowedWarehouseRoots = [],
     fileIO,
     ...serverOptions
   } = options;
@@ -340,23 +352,29 @@ export async function createPostgreSQLMultiWarehouseServer(
       routeOptions[id] = opened.routeOptions;
     }
     const registry = authorizationManagement?.options.registry;
-    if (registry && authorizationManagement) {
-      authorizationManagement.options.registry = guardWarehouseRegistry(
+    const guardedRegistry = authorizationManagement && registry
+      ? guardWarehouseRegistry(
         registry,
         Object.values(warehouses).map((warehouse) => warehouse.warehouse),
+        allowedWarehouseRoots,
         staticWarehouseIds,
         staticCatalogNames,
-      );
+      )
+      : undefined;
+    if (authorizationManagement && guardedRegistry) {
+      authorizationManagement.options.registry = guardedRegistry;
     }
-    const dynamicWarehouseResolver = registry
+    const dynamicWarehouseResolver = guardedRegistry
       ? createPostgreSQLWarehouseResolver({
-          registry: authorizationManagement?.options.registry ?? registry,
+          registry: guardedRegistry,
           pool,
           fileIO: defaultFileIO,
           serverOptions,
           authorizationManagement: authorizationManagement?.options ?? false,
-          assertStorageLocation: (location) =>
-            assertStorageDoesNotOverlapConfigured(location, warehouses),
+          assertStorageLocation: async (location) => {
+            await assertStorageLocationAllowed(location, allowedWarehouseRoots);
+            await assertStorageDoesNotOverlapConfigured(location, warehouses);
+          },
         })
       : undefined;
     const server = createIcebergMultiWarehouseServer({
@@ -366,6 +384,7 @@ export async function createPostgreSQLMultiWarehouseServer(
         allowedHosts: serverOptions.allowedHosts,
       }),
       ...(defaultWarehouse && { defaultWarehouse }),
+      ...(allowedWarehouseRoots.length > 0 && { allowedWarehouseRoots }),
       ...(dynamicWarehouseResolver && {
         resolveWarehouse: dynamicWarehouseResolver,
       }),

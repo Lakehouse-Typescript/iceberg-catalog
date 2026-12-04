@@ -1,10 +1,18 @@
+import { Worker } from 'node:worker_threads';
+import { IcebergError } from 'iceberg-typescript';
 import type { PostgreSQLPool } from 'iceberg-typescript/sql';
-import type { DatabaseSync } from 'node:sqlite';
 import { isRecord, isUnknownArray } from '../shared/value-utils.js';
 import type {
+  SnapshotValidationCacheEntry,
   SnapshotValidationCache,
   SnapshotValidationDependency,
 } from '../catalog/types.js';
+import type {
+  SQLiteCacheWorkerData,
+  SQLiteCacheWorkerMessage,
+  SQLiteCacheWorkerPayload,
+  SQLiteCacheWorkerRequest,
+} from './cache-store-protocol.js';
 
 const cacheTable = 'iceberg_catalog_snapshot_validation_cache';
 const sqliteLoadBatchSize = 900;
@@ -64,6 +72,30 @@ function chunks<T>(values: readonly T[], maximum: number): T[][] {
   return groups;
 }
 
+function decodeCacheRows(
+  input: unknown,
+): readonly (readonly [string, unknown])[] {
+  if (!isUnknownArray(input)) {
+    throw new IcebergError(
+      'INTERNAL_ERROR',
+      'Invalid SQLite cache worker response',
+    );
+  }
+  const rows: (readonly [string, unknown])[] = [];
+  for (const row of input) {
+    if (
+      !isUnknownArray(row) || row.length !== 2 || typeof row[0] !== 'string'
+    ) {
+      throw new IcebergError(
+        'INTERNAL_ERROR',
+        'Invalid SQLite cache worker response',
+      );
+    }
+    rows.push([row[0], row[1]]);
+  }
+  return rows;
+}
+
 async function sqliteFilename(
   database: string | URL,
 ): Promise<string | undefined> {
@@ -76,56 +108,175 @@ async function sqliteFilename(
   return (await import('node:url')).fileURLToPath(database);
 }
 
-function loadSQLiteCacheEntries(
-  db: DatabaseSync,
-  catalogName: string,
-  keys: readonly string[],
-): ReadonlyMap<string, readonly SnapshotValidationDependency[]> {
-  const entries = new Map<
-    string,
-    readonly SnapshotValidationDependency[]
-  >();
-  const now = Date.now();
-  const touchBefore = now - cacheTouchIntervalMs;
-  for (const group of chunks(keys, sqliteLoadBatchSize)) {
-    const placeholders = group.map(() => '?').join(', ');
-    const rows = db.prepare(
-      `SELECT cache_key, dependencies, accessed_at FROM ${cacheTable} ` +
-        `WHERE catalog_name = ? AND cache_key IN (${placeholders})`,
-    ).all(catalogName, ...group);
-    const staleKeys: string[] = [];
-    for (const row of rows) {
-      const key = row.cache_key;
-      if (typeof key !== 'string') {
-        continue;
+interface SQLiteCacheWorkerPending {
+  resolve(value: unknown): void;
+  reject(error: Error): void;
+}
+
+class SQLiteSnapshotCacheWorker {
+  readonly #worker: Worker;
+  readonly #pending = new Map<number, SQLiteCacheWorkerPending>();
+  #nextId = 0;
+  #failure: Error | undefined;
+  #closed = false;
+
+  constructor(
+    filename: string,
+    catalogName: string,
+    busyTimeoutMs: number,
+  ) {
+    const workerData: SQLiteCacheWorkerData = {
+      filename,
+      catalogName,
+      table: cacheTable,
+      loadBatchSize: sqliteLoadBatchSize,
+      touchInterval: cacheTouchIntervalMs,
+      busyTimeoutMs,
+    };
+    this.#worker = new Worker(
+      new URL('./cache-store-worker.js', import.meta.url),
+      { workerData },
+    );
+    this.#worker.on('message', (message: SQLiteCacheWorkerMessage) => {
+      const pending = this.#pending.get(message.id);
+      if (!pending) {
+        return;
       }
-      if (shouldTouchCacheEntry(row.accessed_at, touchBefore)) {
-        staleKeys.push(key);
+      this.#pending.delete(message.id);
+      if (message.error) {
+        const error = new IcebergError(
+          'INTERNAL_ERROR',
+          message.error.message,
+        );
+        error.name = message.error.name;
+        pending.reject(error);
+      } else {
+        pending.resolve(message.result);
       }
-      const dependencies = decodeDependencies(row.dependencies);
-      if (dependencies) {
-        entries.set(key, dependencies);
+      if (this.#pending.size === 0) {
+        this.#worker.unref();
+      }
+    });
+    this.#worker.on('error', (error: Error) => this.#fail(error));
+    this.#worker.on('exit', (code: number) => {
+      if (!this.#closed) {
+        this.#fail(new IcebergError(
+          'INTERNAL_ERROR',
+          `SQLite cache worker exited with code ${code}`,
+        ));
+      }
+    });
+    this.#worker.unref();
+  }
+
+  async open(): Promise<void> {
+    await this.#request({ operation: 'open' });
+  }
+
+  async load(
+    catalogName: string,
+    keys: readonly string[],
+  ): Promise<ReadonlyMap<string, readonly SnapshotValidationDependency[]>> {
+    const entries = new Map<
+      string,
+      readonly SnapshotValidationDependency[]
+    >();
+    for (const group of chunks(keys, sqliteLoadBatchSize)) {
+      const rows = decodeCacheRows(await this.#request({
+        operation: 'load',
+        catalogName,
+        keys: group,
+      }));
+      for (const [key, rawDependencies] of rows) {
+        const dependencies = decodeDependencies(rawDependencies);
+        if (dependencies) {
+          entries.set(key, dependencies);
+        }
       }
     }
-    for (const staleGroup of chunks(staleKeys, sqliteLoadBatchSize)) {
-      const stalePlaceholders = staleGroup.map(() => '?').join(', ');
-      try {
-        db.prepare(
-          `UPDATE ${cacheTable} SET accessed_at = ? ` +
-            `WHERE accessed_at <= ? AND catalog_name = ? ` +
-            `AND cache_key IN (${stalePlaceholders})`,
-        ).run(now, touchBefore, catalogName, ...staleGroup);
-      } catch {
-        // A failed recency update does not invalidate a verified cache hit.
-      }
+    return entries;
+  }
+
+  async save(
+    catalogName: string,
+    entries: readonly SnapshotValidationCacheEntry[],
+    maximumEntries: number,
+  ): Promise<void> {
+    for (const group of chunks(entries, 500)) {
+      await this.#request({
+        operation: 'save',
+        catalogName,
+        entries: group,
+        maximumEntries,
+      });
     }
   }
-  return entries;
+
+  async close(): Promise<void> {
+    if (this.#closed) {
+      return;
+    }
+    try {
+      await this.#request({ operation: 'close' });
+    } finally {
+      this.#closed = true;
+      await this.#worker.terminate();
+    }
+  }
+
+  async terminate(): Promise<void> {
+    this.#closed = true;
+    this.#fail(new IcebergError(
+      'INVALID_OPERATION',
+      'SQLite cache worker was closed',
+    ));
+    await this.#worker.terminate();
+  }
+
+  #request(payload: SQLiteCacheWorkerPayload): Promise<unknown> {
+    if (this.#failure) {
+      return Promise.reject(this.#failure);
+    }
+    if (this.#closed) {
+      return Promise.reject(new IcebergError(
+        'INVALID_OPERATION',
+        'SQLite cache worker is closed',
+      ));
+    }
+    const id = ++this.#nextId;
+    const request: SQLiteCacheWorkerRequest = { ...payload, id };
+    this.#worker.ref();
+    return new Promise<unknown>((resolve, reject) => {
+      this.#pending.set(id, { resolve, reject });
+      try {
+        this.#worker.postMessage(request);
+      } catch (error) {
+        this.#pending.delete(id);
+        if (this.#pending.size === 0) {
+          this.#worker.unref();
+        }
+        reject(error);
+      }
+    });
+  }
+
+  #fail(error: Error): void {
+    if (this.#failure) {
+      return;
+    }
+    this.#failure = error;
+    for (const pending of this.#pending.values()) {
+      pending.reject(error);
+    }
+    this.#pending.clear();
+    this.#worker.unref();
+  }
 }
 
 export async function openSQLiteSnapshotValidationCache(
   database: string | URL,
   catalogName: string,
+  busyTimeoutMs = 5_000,
 ): Promise<SnapshotValidationCache | undefined> {
   const filename = await sqliteFilename(database);
   if (
@@ -136,80 +287,26 @@ export async function openSQLiteSnapshotValidationCache(
     return;
   }
 
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(filename);
+  const worker = new SQLiteSnapshotCacheWorker(
+    filename,
+    catalogName,
+    busyTimeoutMs,
+  );
   try {
-    // Treat cache contention as a miss so validation can continue immediately.
-    db.exec('PRAGMA busy_timeout = 0');
-    db.exec(
-      `CREATE TABLE IF NOT EXISTS ${cacheTable} (` +
-        'catalog_name TEXT NOT NULL, ' +
-        'cache_key TEXT NOT NULL, ' +
-        'dependencies TEXT NOT NULL, ' +
-        'accessed_at INTEGER NOT NULL, ' +
-        'PRIMARY KEY (catalog_name, cache_key)' +
-      ') WITHOUT ROWID',
-    );
-    db.exec(
-      `CREATE INDEX IF NOT EXISTS ${cacheTable}_lru ` +
-        `ON ${cacheTable} (catalog_name, accessed_at)`,
-    );
+    await worker.open();
   } catch (error) {
-    db.close();
+    await worker.terminate();
     throw error;
   }
 
-  let writesSincePrune = 512;
   return {
     async load(keys) {
-      return loadSQLiteCacheEntries(db, catalogName, keys);
+      return await worker.load(catalogName, keys);
     },
     async save(entries, maximumEntries) {
-      if (!entries.length) {
-        return;
-      }
-      const upsert = db.prepare(
-        `INSERT INTO ${cacheTable} ` +
-          '(catalog_name, cache_key, dependencies, accessed_at) ' +
-          'VALUES (?, ?, ?, ?) ' +
-          'ON CONFLICT (catalog_name, cache_key) DO UPDATE SET ' +
-          'dependencies = excluded.dependencies, ' +
-          'accessed_at = excluded.accessed_at',
-      );
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        const now = Date.now();
-        for (const entry of entries) {
-          upsert.run(
-            catalogName,
-            entry.key,
-            JSON.stringify(entry.dependencies),
-            now,
-          );
-        }
-        writesSincePrune += entries.length;
-        if (writesSincePrune >= 512) {
-          db.prepare(
-            `DELETE FROM ${cacheTable} WHERE catalog_name = ? ` +
-              'AND cache_key NOT IN (' +
-              `SELECT cache_key FROM ${cacheTable} WHERE catalog_name = ? ` +
-              'ORDER BY accessed_at DESC, cache_key LIMIT ?)',
-          ).run(catalogName, catalogName, Math.max(1, maximumEntries));
-          writesSincePrune = 0;
-        }
-        db.exec('COMMIT');
-      } catch (error) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // Preserve the write failure after SQLite ends the transaction.
-        }
-        throw error;
-      }
+      await worker.save(catalogName, entries, maximumEntries);
     },
-    close() {
-      db.close();
-    },
+    close: () => worker.close(),
   };
 }
 

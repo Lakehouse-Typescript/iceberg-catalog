@@ -371,7 +371,15 @@ test('consolidates page token and backend page validation cases', async () => {
 });
 
 test('orders tuple prefixes before longer tuples with empty parts', () => {
+  assert.equal(compareKeyParts([], []), 0);
+  assert.equal(compareKeyParts(['a'], ['b']), -1);
+  assert.equal(compareKeyParts(['b'], ['a']), 1);
   assert.equal(compareKeyParts(['a'], ['a', '']), -1);
   assert.equal(compareKeyParts(['a', ''], ['a']), 1);
   assert.equal(compareKeyParts(['a', 'b'], ['a', 'b']), 0);
+
+  const sparseLeft = ['a', undefined, 'z'];
+  const sparseRight = ['a', 'b', 'z'];
+  assert.equal(compareKeyParts(sparseLeft, sparseRight), -1);
+  assert.equal(compareKeyParts(sparseRight, ['a', undefined, 'z']), 1);
 });

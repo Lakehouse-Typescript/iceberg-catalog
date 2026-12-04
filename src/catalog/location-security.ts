@@ -6,16 +6,18 @@ import {
   tableLocationLookupKeys,
 } from './locations.js';
 import type {
-  CatalogLocationLock,
-  CatalogLocationLockRequest,
-  CatalogLocationLockSet,
   CatalogTableLocation,
   CatalogViewBackend,
   IcebergCatalogBackend,
 } from './types.js';
-import { awaitWithSignal } from '../shared/async-utils.js';
 import { validateIndexedTableStorageLocation } from '../metadata/guard.js';
 import { compareKeyParts } from '../shared/key-order.js';
+
+export {
+  withCatalogLocationLock,
+  withCatalogLocationLocks,
+  withCatalogLocationLockRequests,
+} from './location-locks.js';
 
 type CatalogViewLocationBackend = Pick<CatalogViewBackend, 'loadView'> &
   Partial<Pick<
@@ -65,7 +67,6 @@ const viewStorageLocations = new WeakMap<
   object,
   Map<string, CachedViewStorageLocations>
 >();
-const catalogLocks = new WeakMap<object, Map<string, Promise<void>>>();
 
 function pruneViewStorageLocations(
   cache: Map<string, CachedViewStorageLocations>,
@@ -80,13 +81,6 @@ function pruneViewStorageLocations(
 
 function viewStorageKey(identifier: TableIdentifier): string {
   return JSON.stringify([identifier.namespace, identifier.name]);
-}
-
-function compareLockKeys(left: string, right: string): number {
-  if (left < right) {
-    return -1;
-  }
-  return left > right ? 1 : 0;
 }
 
 export function cacheCatalogViewStorageLocations(
@@ -126,112 +120,6 @@ export function moveCatalogViewStorageLocations(
   if (locations) {
     cache?.set(viewStorageKey(to), locations);
   }
-}
-
-export async function withCatalogLocationLock<T>(
-  catalog: object,
-  signal: AbortSignal,
-  action: () => Promise<T>,
-  sharedLock?: CatalogLocationLock,
-  lockKey?: string,
-  mode: 'shared' | 'exclusive' = 'exclusive',
-): Promise<T> {
-  if (mode === 'shared' && sharedLock) {
-    signal.throwIfAborted();
-    return await awaitWithSignal(
-      sharedLock(signal, action, lockKey ?? 'catalog', 'shared'),
-      signal,
-    );
-  }
-  let locks = catalogLocks.get(catalog);
-  if (!locks) {
-    locks = new Map();
-    catalogLocks.set(catalog, locks);
-  }
-  const key = lockKey ?? 'catalog';
-  const previous = locks.get(key) ?? Promise.resolve();
-  const work = previous.then(() => {
-    signal.throwIfAborted();
-    return sharedLock
-      ? sharedLock(signal, action, key, 'exclusive')
-      : action();
-  });
-  const tail = work.then(() => {}, () => {}).then(() => {
-    if (locks?.get(key) === tail) {
-      locks.delete(key);
-      if (!locks.size && catalogLocks.get(catalog) === locks) {
-        catalogLocks.delete(catalog);
-      }
-    }
-  });
-  locks.set(key, tail);
-  return await awaitWithSignal(work, signal);
-}
-
-export async function withCatalogLocationLocks<T>(
-  catalog: object,
-  signal: AbortSignal,
-  action: () => Promise<T>,
-  sharedLock: CatalogLocationLock | undefined,
-  lockKeys: readonly (string | undefined)[],
-): Promise<T> {
-  const keys = [...new Set(lockKeys.filter(
-    (key): key is string => key !== undefined,
-  ))].sort();
-  if (!keys.length) {
-    return await withCatalogLocationLock(
-      catalog,
-      signal,
-      action,
-      sharedLock,
-    );
-  }
-  const acquire = (index: number): Promise<T> => {
-    const key = keys[index];
-    if (key === undefined) {
-      return action();
-    }
-    return withCatalogLocationLock(
-      catalog,
-      signal,
-      () => acquire(index + 1),
-      sharedLock,
-      key,
-    );
-  };
-  return await acquire(0);
-}
-
-export async function withCatalogLocationLockRequests<T>(
-  catalog: object,
-  signal: AbortSignal,
-  action: () => Promise<T>,
-  sharedLock: CatalogLocationLock | undefined,
-  lockSet: CatalogLocationLockSet | undefined,
-  lockRequests: readonly CatalogLocationLockRequest[],
-): Promise<T> {
-  const requests = new Map<string, CatalogLocationLockRequest['mode']>();
-  for (const request of lockRequests) {
-    const previous = requests.get(request.key);
-    requests.set(
-      request.key,
-      previous === 'exclusive' || request.mode === 'exclusive'
-        ? 'exclusive'
-        : 'shared',
-    );
-  }
-  const ordered = [...requests].map(([key, mode]) => ({ key, mode }))
-    .sort((left, right) => compareLockKeys(left.key, right.key));
-  if (lockSet) {
-    return await awaitWithSignal(lockSet(signal, action, ordered), signal);
-  }
-  return await withCatalogLocationLocks(
-    catalog,
-    signal,
-    action,
-    sharedLock,
-    ordered.map(({ key }) => key),
-  );
 }
 
 export async function assertNoOverlappingTable(

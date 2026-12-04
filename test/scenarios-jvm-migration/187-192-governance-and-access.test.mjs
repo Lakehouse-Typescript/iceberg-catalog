@@ -303,25 +303,12 @@ test(
           /read restrictions/u,
         );
 
-        await t.test(
-          '191b POST /v1/sql applies the same restrictions',
-          {
-            todo: 'the server SQL endpoint never consults ' +
-              'loadTableEnrichment, so it returns every row and the ssn ' +
-              'column that REST clients are told they must not see',
-          },
-          async () => {
-            const response = await restricted.sqlRequest(
-              'SELECT * FROM patients ORDER BY id', clinic,
-            );
-            const body = await response.json();
-            if (response.status === 200) {
-              assert.deepEqual(body.rows, [[1, 'eu']]);
-            } else {
-              assert.equal(response.status, 403);
-            }
-          },
-        );
+        await t.test('191b POST /v1/sql enforces read restrictions', async () => {
+          const response = await restricted.sqlRequest(
+            'SELECT * FROM patients ORDER BY id', clinic,
+          );
+          assert.equal(response.status, 403);
+        });
       },
     );
 

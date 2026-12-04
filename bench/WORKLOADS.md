@@ -123,3 +123,10 @@ The local file-version lookup used by warm snapshot validation can be measured
 in isolation with `npm run build && node bench/local-file-versions.mjs 1000 7`.
 The script emits JSON with the recursive-list and batched-stat medians and
 confirms that both paths return matching file versions.
+
+The remote snapshot-validation cache can be measured with
+`npm run build && node bench/remote-snapshot-validation.mjs 1000 3`. This
+generates 1,000 snapshots with three empty manifests each, counts object reads
+and file-version checks for a cold load, a warm load, and an expired-cache load.
+Its synthetic FileIO models version checks without network latency; use the
+REST workloads above for service-level timing against a configured object store.

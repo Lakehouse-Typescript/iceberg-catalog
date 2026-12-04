@@ -3,6 +3,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import test from 'node:test';
 import {
   openPostgreSQLSnapshotValidationCache,
@@ -48,6 +50,37 @@ test('coalesces persistent snapshot cache recency writes', async (t) => {
 
   await cache.load([entry.key]);
   assert.equal(readTimestamp(), firstTouch);
+});
+
+test('waits through concurrent SQLite catalog writes', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-cache-lock-'));
+  const filename = join(directory, 'catalog.sqlite');
+  const cache = await openSQLiteSnapshotValidationCache(
+    filename,
+    'test',
+    1_000,
+  );
+  assert.ok(cache);
+  const database = new DatabaseSync(filename);
+  t.after(async () => {
+    database.close();
+    await cache.close?.();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  database.exec('BEGIN IMMEDIATE');
+  const save = cache.save([{
+    key: 'busy-cache-entry',
+    dependencies: [{
+      path: 'file:///warehouse/metadata/manifest.avro',
+      version: 'version-1',
+      lastModifiedMs: 1,
+    }],
+  }], 10);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  database.exec('COMMIT');
+  await save;
+  assert.ok((await cache.load(['busy-cache-entry'])).has('busy-cache-entry'));
 });
 
 test('refreshes recency and trims the oldest entry', () => {
@@ -96,6 +129,10 @@ test('ignores malformed SQLite cache rows and treats memory stores as disabled',
         'catalog.sqlite?mode=memory',
         'test',
       ),
+      undefined,
+    );
+    assert.equal(
+      await openSQLiteSnapshotValidationCache('file::memory:', 'test'),
       undefined,
     );
     assert.equal(
@@ -167,6 +204,102 @@ test('ignores malformed SQLite cache rows and treats memory stores as disabled',
     await cache.save([], 10);
   },
 );
+
+test('opens file URL caches and closes a worker after startup failure',
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'iceberg-cache-url-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+
+    const filename = join(directory, 'catalog.sqlite');
+    const cache = await openSQLiteSnapshotValidationCache(
+      pathToFileURL(filename),
+      'file-url',
+    );
+    assert.ok(cache);
+    await cache.close?.();
+
+    await assert.rejects(
+      openSQLiteSnapshotValidationCache(
+        join(directory, 'missing', 'catalog.sqlite'),
+        'startup-error',
+      ),
+    );
+  },
+);
+
+test('validates SQLite cache worker startup data', async () => {
+  const workerFile = new URL(
+    '../dist/metadata/cache-store-worker.js',
+    import.meta.url,
+  );
+  const valid = {
+    filename: ':memory:',
+    catalogName: 'test',
+    table: 'cache',
+    loadBatchSize: 10,
+    touchInterval: 60_000,
+    busyTimeoutMs: 5_000,
+  };
+  const invalidConfigurations = [
+    null,
+    { ...valid, filename: 1 },
+    { ...valid, catalogName: null },
+    { ...valid, table: {} },
+    { ...valid, loadBatchSize: '10' },
+    { ...valid, loadBatchSize: 1.5 },
+    { ...valid, loadBatchSize: 0 },
+    { ...valid, touchInterval: '60' },
+    { ...valid, touchInterval: Infinity },
+    { ...valid, touchInterval: -1 },
+    { ...valid, busyTimeoutMs: 1.5 },
+    { ...valid, busyTimeoutMs: -1 },
+  ];
+
+  for (const workerData of invalidConfigurations) {
+    const error = await new Promise((resolve, reject) => {
+      const worker = new Worker(workerFile, { workerData });
+      worker.once('error', resolve);
+      worker.once('exit', (code) => {
+        if (code === 0) {
+          reject(new Error('Invalid worker configuration was accepted'));
+        }
+      });
+    });
+    assert.match(error.message, /Invalid SQLite cache worker configuration/u);
+  }
+});
+
+test('reports cache worker requests made before opening its database', async () => {
+  const worker = new Worker(
+    new URL('../dist/metadata/cache-store-worker.js', import.meta.url),
+    {
+      workerData: {
+        filename: ':memory:',
+        catalogName: 'test',
+        table: 'cache',
+        loadBatchSize: 10,
+        touchInterval: 60_000,
+        busyTimeoutMs: 5_000,
+      },
+    },
+  );
+  try {
+    const result = await new Promise((resolve, reject) => {
+      worker.once('message', resolve);
+      worker.once('error', reject);
+      worker.postMessage({
+        operation: 'load',
+        catalogName: 'test',
+        keys: [],
+        id: 1,
+      });
+    });
+    assert.equal(result.id, 1);
+    assert.equal(result.error.message, 'SQLite cache worker is not open');
+  } finally {
+    await worker.terminate();
+  }
+});
 
 test('batches PostgreSQL cache reads and writes and tolerates touch failures',
   async () => {

@@ -16,6 +16,55 @@ import {
   isTableMetadata,
   validatePublishedTable,
 } from '../dist/catalog/sql/table-access.js';
+import {
+  emptyReadRestrictions,
+  isMissingSqlTable,
+} from '../dist/catalog/sql/sql-table-policy.js';
+import {
+  createAuthorizedSqlView,
+  loadAuthorizedSqlView,
+} from '../dist/catalog/sql/authorized-views.js';
+
+test('classifies empty SQL restrictions and missing table errors', () => {
+  assert.equal(emptyReadRestrictions(undefined), true);
+  assert.equal(emptyReadRestrictions(null), false);
+  assert.equal(emptyReadRestrictions([]), false);
+  assert.equal(emptyReadRestrictions({ unknown: true }), false);
+  assert.equal(emptyReadRestrictions({
+    'required-column-projections': [],
+  }), true);
+  assert.equal(emptyReadRestrictions({
+    'required-column-projections': ['id'],
+  }), false);
+  assert.equal(emptyReadRestrictions({
+    'required-column-projections': 'id',
+  }), false);
+  assert.equal(emptyReadRestrictions({ 'required-row-filter': null }), true);
+  assert.equal(emptyReadRestrictions({ 'required-row-filter': true }), true);
+  assert.equal(emptyReadRestrictions({
+    'required-row-filter': { type: 'true' },
+  }), true);
+  assert.equal(emptyReadRestrictions({
+    'required-row-filter': { type: 'true', extra: true },
+  }), false);
+  assert.equal(emptyReadRestrictions({ 'required-row-filter': false }), false);
+  assert.equal(emptyReadRestrictions({
+    'required-row-filter': null,
+    'required-column-projections': [],
+  }), true);
+
+  assert.equal(
+    isMissingSqlTable(new IcebergError('CATALOG_NOT_FOUND', 'missing')),
+    true,
+  );
+  assert.equal(
+    isMissingSqlTable(new IcebergError('FILE_NOT_FOUND', 'missing')),
+    true,
+  );
+  assert.equal(isMissingSqlTable(new HttpError(404, 'missing')), true);
+  assert.equal(isMissingSqlTable(new HttpError(500, 'broken')), false);
+  assert.equal(isMissingSqlTable(new Error('unexpected')), false);
+});
 
 test('checks namespace locations before SQL namespace creation', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-sql-location-'));
@@ -319,6 +368,156 @@ test('rechecks the namespace location while SQL publishes a table', async () => 
   }
 });
 
+test('applies deleted-location checks to SQL creates and table transactions', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-sql-deleted-'));
+  try {
+    const warehouse = join(directory, 'warehouse');
+    const namespace = join(warehouse, 'analytics');
+    const location = pathToFileURL(join(namespace, 'table-events')).href;
+    let createCalls = 0;
+    const backend = {
+      name: 'sql-deleted-location-test',
+      warehouse,
+      async loadNamespace() {
+        return { location: pathToFileURL(namespace).href };
+      },
+      async listTableLocations() {
+        return [];
+      },
+      async listDeletedTabularsPage() {
+        return {
+          values: [{
+            id: 'deleted-event-table',
+            type: 'table',
+            location,
+            metadataLocation: pathToFileURL(
+              join(namespace, 'table-events', 'metadata', 'v1.json'),
+            ).href,
+          }],
+          nextPageToken: null,
+        };
+      },
+      async softDeleteTabular() {},
+    };
+    const catalog = {
+      async createTable() {
+        createCalls += 1;
+        return {};
+      },
+      async loadTable() {
+        throw new IcebergError('CATALOG_NOT_FOUND', 'table not found');
+      },
+      async createTransaction() {
+        createCalls += 1;
+        return {};
+      },
+    };
+    const sql = authorizedSqlCatalog(
+      catalog,
+      backend,
+      async () => {},
+      async () => {},
+      undefined,
+    );
+    const identifier = { namespace: ['analytics'], name: 'events' };
+    const schema = { type: 'struct', 'schema-id': 0, fields: [] };
+
+    await assert.rejects(
+      sql.createTable(identifier, schema, { location }),
+      { status: 400 },
+    );
+    await assert.rejects(
+      sql.createTransaction(identifier, schema, async () => {}, { location }),
+      { status: 400 },
+    );
+    assert.equal(createCalls, 0);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('uses soft deletion and scoped purge for SQL table drops', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-sql-drop-'));
+  try {
+    const warehouse = join(directory, 'warehouse');
+    const location = pathToFileURL(
+      join(warehouse, 'analytics', 'events'),
+    ).href;
+    const table = {
+      metadata: {
+        location,
+        'format-version': 2,
+        snapshots: [],
+        properties: {},
+      },
+      metadataLocation: pathToFileURL(
+        join(warehouse, 'analytics', 'events', 'metadata', 'v1.json'),
+      ).href,
+      scanColumns() {},
+    };
+    const drops = [];
+    const catalog = {
+      async loadTable() {
+        return table;
+      },
+      async dropTable(...args) {
+        drops.push(args);
+        return true;
+      },
+    };
+    const softDeletes = [];
+    const purges = [];
+    const backend = {
+      name: 'sql-drop-test',
+      warehouse,
+      async softDeleteTabular(...args) {
+        softDeletes.push(args);
+        return { id: 'deleted' };
+      },
+      async purgeTableScoped(...args) {
+        purges.push(args);
+        return true;
+      },
+    };
+    let validations = 0;
+    const sql = authorizedSqlCatalog(
+      catalog,
+      backend,
+      async () => {},
+      async () => { validations += 1; },
+      undefined,
+      undefined,
+      [],
+      undefined,
+      undefined,
+      { retentionMs: 60_000 },
+    );
+    const identifier = { namespace: ['analytics'], name: 'events' };
+    const signal = new AbortController().signal;
+
+    assert.equal(
+      await sql.dropTable(identifier, { signal }),
+      true,
+    );
+    assert.equal(softDeletes.length, 1);
+    assert.deepEqual(softDeletes[0].slice(0, 2), [identifier, 'table']);
+    assert.equal(softDeletes[0][4], location);
+    assert.ok(softDeletes[0][2] > Date.now());
+    assert.equal(drops.length, 0);
+
+    assert.equal(
+      await sql.dropTable(identifier, { purge: true, signal }),
+      true,
+    );
+    assert.equal(purges.length, 1);
+    assert.deepEqual(purges[0].slice(0, 2), [identifier, location]);
+    assert.equal(drops.length, 0);
+    assert.equal(validations, 4);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('authorizes SQL table transactions for missing and existing tables', async () => {
   const identifier = { namespace: ['analytics'], name: 'events' };
   const metadata = {
@@ -551,4 +750,237 @@ test('guards SQL table methods and validates metadata property changes', async (
   ]);
   assert.ok(authorizations.every(([, resource]) =>
     resource.kind !== 'table' || resource.identifier === identifier));
+});
+
+test('authorizes, validates, and creates SQL views through the catalog', async () => {
+  const warehouse = '/tmp/authorized-sql-view-test';
+  const identifier = { namespace: ['analytics'], name: 'daily' };
+  const metadataLocation =
+    'file:///tmp/authorized-sql-view-test/analytics/view-daily/metadata.json';
+  const view = {
+    metadata: {
+      location: 'file:///tmp/authorized-sql-view-test/analytics/view-daily',
+    },
+    metadataLocation,
+  };
+  const authorizations = [];
+  const backend = {
+    name: 'authorized-sql-view-test',
+    warehouse,
+    async loadNamespace() {
+      return {};
+    },
+    async listTableLocations() {
+      return [];
+    },
+  };
+  const signal = new AbortController().signal;
+  const catalog = {
+    async loadView(receivedIdentifier, options) {
+      assert.deepEqual(receivedIdentifier, identifier);
+      assert.equal(options.signal, signal);
+      return view;
+    },
+  };
+
+  assert.equal(await loadAuthorizedSqlView(
+    catalog,
+    backend,
+    identifier,
+    { signal },
+    async (...args) => authorizations.push(args),
+    new AbortController().signal,
+  ), view);
+  assert.deepEqual(authorizations.map(([action]) => action), ['read', 'read']);
+
+  await assert.rejects(
+    loadAuthorizedSqlView(
+      {},
+      backend,
+      identifier,
+      undefined,
+      async () => {},
+      signal,
+    ),
+    { status: 501 },
+  );
+  const invalidIdentifierAuthorizations = [];
+  await assert.rejects(
+    loadAuthorizedSqlView(
+      catalog,
+      backend,
+      { namespace: ['analytics'], name: '' },
+      undefined,
+      async (...args) => invalidIdentifierAuthorizations.push(args),
+      signal,
+    ),
+    { icebergCode: 'INVALID_ARGUMENT' },
+  );
+  assert.deepEqual(invalidIdentifierAuthorizations, []);
+
+  const createdCatalog = {
+    async loadTable() {
+      throw new IcebergError('CATALOG_NOT_FOUND', 'table not found');
+    },
+    async createView(receivedIdentifier, definition, options) {
+      assert.deepEqual(receivedIdentifier, identifier);
+      assert.equal(options, undefined);
+      return {
+        ...view,
+        metadata: { location: definition.location },
+      };
+    },
+  };
+  const created = await createAuthorizedSqlView(
+    createdCatalog,
+    backend,
+    async (...args) => authorizations.push(args),
+    undefined,
+    identifier,
+    {},
+    undefined,
+    signal,
+  );
+  assert.equal(created.metadata.location,
+    'file:///tmp/authorized-sql-view-test/analytics/view-daily');
+  assert.deepEqual(authorizations.slice(-2).map(([action]) => action), [
+    'write',
+    'write',
+  ]);
+
+  await assert.rejects(
+    createAuthorizedSqlView(
+      {
+        async loadTable() {
+          return {};
+        },
+        async createView() {
+          assert.fail('an existing table must prevent view creation');
+        },
+      },
+      backend,
+      async () => {},
+      undefined,
+      identifier,
+      {},
+      undefined,
+      signal,
+    ),
+    { status: 409 },
+  );
+
+  const missingFromBoth = {
+    async loadTable() {
+      throw new IcebergError('FILE_NOT_FOUND', 'table not found');
+    },
+    async loadView() {
+      throw new HttpError(404, 'view not found');
+    },
+  };
+  await assert.rejects(
+    createAuthorizedSqlView(
+      missingFromBoth,
+      backend,
+      async () => {},
+      undefined,
+      identifier,
+      {},
+      undefined,
+      signal,
+    ),
+    { status: 501 },
+  );
+
+  const abortedLookup = new AbortController();
+  const abortReason = new Error('view lookup cancelled');
+  await assert.rejects(
+    createAuthorizedSqlView(
+      {
+        async loadTable() {
+          abortedLookup.abort(abortReason);
+          throw abortReason;
+        },
+      },
+      backend,
+      async () => {},
+      undefined,
+      identifier,
+      {},
+      undefined,
+      abortedLookup.signal,
+    ),
+    (error) => error === abortReason,
+  );
+  await assert.rejects(
+    loadAuthorizedSqlView(
+      {
+        async loadView() {
+          return {
+            metadata: { location: view.metadata.location },
+            metadataLocation: 'file:///outside/metadata.json',
+          };
+        },
+      },
+      backend,
+      identifier,
+      undefined,
+      async () => {},
+      signal,
+    ),
+    { icebergCode: 'ACCESS_DENIED' },
+  );
+
+  const dropped = [];
+  const unsafeBackend = {
+    ...backend,
+    async dropView(receivedIdentifier) {
+      dropped.push(receivedIdentifier);
+    },
+  };
+  const createsUnsafeView = {
+    async loadTable() {
+      throw new IcebergError('CATALOG_NOT_FOUND', 'table not found');
+    },
+    async createView() {
+      return {
+        metadata: { location: 'file:///outside/view' },
+        metadataLocation: 'file:///outside/view/metadata.json',
+      };
+    },
+  };
+  await assert.rejects(
+    createAuthorizedSqlView(
+      createsUnsafeView,
+      unsafeBackend,
+      async () => {},
+      undefined,
+      identifier,
+      {},
+      undefined,
+      signal,
+    ),
+    { icebergCode: 'ACCESS_DENIED' },
+  );
+  assert.deepEqual(dropped, [identifier]);
+
+  const cleanupFailure = new Error('view cleanup failed');
+  await assert.rejects(
+    createAuthorizedSqlView(
+      createsUnsafeView,
+      {
+        ...backend,
+        async dropView() {
+          throw cleanupFailure;
+        },
+      },
+      async () => {},
+      undefined,
+      identifier,
+      {},
+      undefined,
+      signal,
+    ),
+    (error) => error instanceof AggregateError &&
+      error.errors.includes(cleanupFailure),
+  );
 });

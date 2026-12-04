@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { IcebergError } from 'iceberg-typescript';
 import { localFileIO } from 'iceberg-typescript/storage';
 import {
   createIcebergRestHandler,
@@ -6,15 +7,14 @@ import {
   type IcebergRestServerOptions,
 } from 'iceberg-typescript/server';
 import { createTableMetadataValidator } from '../../metadata/guard.js';
+import { isUnknownArray } from '../../shared/value-utils.js';
 import type {
   IcebergCatalogServer,
   IcebergServerOptions,
   ResourceAuthorizer,
 } from '../types.js';
-import type {
-  IcebergMultiWarehouseServerOptions,
-} from '../multi-warehouse-types.js';
-import { awaitWithSignal } from '../../shared/async-utils.js';
+import type { IcebergMultiWarehouseServerOptions } from
+  '../multi-warehouse-types.js';
 import { validateServerOptions } from './config.js';
 import {
   delegatedAuthorization,
@@ -31,12 +31,9 @@ import {
 import type { PreparedCatalogRuntime } from './multi-warehouse-lifecycle.js';
 import { createRequestContext } from './request-context.js';
 import { createRequestHandler } from './request-handler.js';
-import {
-  isValidWarehouseRouteId,
-  routeIdForRequest,
-  warehouseReferenceForRequest,
-} from './warehouse-routing.js';
-import { loadDynamicRuntime } from './dynamic-warehouse-runtime.js';
+import { isValidWarehouseRouteId } from './warehouse-routing.js';
+import { createDynamicWarehouseResolver } from
+  './dynamic-warehouse-runtime.js';
 import {
   createSqlAdmissionCoordinator,
   createServerRuntimeState,
@@ -71,15 +68,19 @@ function prepareCatalogRuntime(
     options.catalog,
   );
   const scanPlanning = options.scanPlanning || undefined;
-  const signStorageRequest = options.signStorageRequest;
+  const { signStorageRequest, loadStorageCredentials } = options;
   const restFeaturesEnabled = scanPlanning !== undefined ||
-    options.loadStorageCredentials !== undefined ||
+    loadStorageCredentials !== undefined ||
     signStorageRequest !== undefined;
   const restCatalog = restFeaturesEnabled
     ? validatedRestCatalog(options.delegatedRestCatalog, validateTable)
     : undefined;
   const serverRestHandler = restCatalog
-    ? async (request: Request, authorize: ResourceAuthorizer) => {
+    ? async (
+        request: Request,
+        authorize: ResourceAuthorizer,
+        onError: (error: unknown) => void,
+      ) => {
         const restAuthorizer = (context: IcebergRestAuthorizationContext) =>
           delegatedAuthorization(authorize, context);
         const restOptions: IcebergRestServerOptions = {
@@ -90,8 +91,19 @@ function prepareCatalogRuntime(
           resolvePrincipal: () => ({
             id: authorize.principal?.subject ?? 'anonymous',
           }),
-          ...(options.loadStorageCredentials && {
-            loadStorageCredentials: options.loadStorageCredentials,
+          ...(loadStorageCredentials && {
+            loadStorageCredentials: async (context) => {
+              try {
+                return await loadStorageCredentials(context);
+              } catch {
+                context.request.signal.throwIfAborted();
+                const failure = new IcebergError(
+                  'SERVICE_UNAVAILABLE', 'Storage credential vendor failed',
+                );
+                onError(failure);
+                throw failure;
+              }
+            },
           }),
           ...(options.loadTableEnrichment && {
             loadTableEnrichment: options.loadTableEnrichment,
@@ -180,9 +192,9 @@ interface PreparedMultiWarehouseRuntimes {
   warehouseNames: Map<string, string>;
 }
 
-function prepareMultiWarehouseRuntimes(
+function validateMultiWarehouseOptions(
   options: IcebergMultiWarehouseServerOptions,
-): PreparedMultiWarehouseRuntimes {
+): void {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError(
       'Multi-warehouse options must include a warehouses object',
@@ -193,6 +205,7 @@ function prepareMultiWarehouseRuntimes(
     'defaultWarehouse',
     'authenticate',
     'allowedHosts',
+    'allowedWarehouseRoots',
     'resolveWarehouse',
   ]);
   const renamedOptions: Readonly<Record<string, string>> = {
@@ -216,6 +229,23 @@ function prepareMultiWarehouseRuntimes(
           `"${replacement}"`,
     );
   }
+  const roots: unknown = options.allowedWarehouseRoots;
+  if (
+    roots !== undefined &&
+    (!isUnknownArray(roots) || !roots.every((root) =>
+      (typeof root === 'string' && root.length > 0) || root instanceof URL
+    ))
+  ) {
+    throw new TypeError(
+      'allowedWarehouseRoots must contain non-empty locations',
+    );
+  }
+}
+
+function prepareMultiWarehouseRuntimes(
+  options: IcebergMultiWarehouseServerOptions,
+): PreparedMultiWarehouseRuntimes {
+  validateMultiWarehouseOptions(options);
   if (
     !options.warehouses || typeof options.warehouses !== 'object' ||
     Array.isArray(options.warehouses)
@@ -286,7 +316,7 @@ function prepareMultiWarehouseRuntimes(
       'defaultWarehouse must identify a configured warehouse',
     );
   }
-  defaultRuntime.context.requestTimeoutMs = Math.max(
+  defaultRuntime.context.initialRequestTimeoutMs = Math.max(
     ...runtimes.map((runtime) => runtime.requestTimeoutMs),
   );
   return {
@@ -309,51 +339,29 @@ export function createIcebergMultiWarehouseServer(
     warehouseNames,
   } = prepareMultiWarehouseRuntimes(options);
   const states = runtimes.map((runtime) => runtime.state);
-  const authenticate = defaultRuntime.options.authenticate;
-  const allowedHosts = defaultRuntime.options.allowedHosts;
   const dynamicRuntimes = new Map<string, PreparedCatalogRuntime>();
+  const dynamicWarehouseReferences = new Map<string, string>();
   const dynamicLoads = new Map<string, Promise<PreparedCatalogRuntime>>();
-  defaultRuntime.context.resolveRuntime = async (request, signal) => {
-    signal.throwIfAborted();
-    const routeId = routeIdForRequest(
-      request,
-      defaultWarehouse,
-      warehouseNames,
-    );
-    let runtime = runtimeById.get(routeId);
-    const reference = warehouseReferenceForRequest(request) ??
-      (dynamicRuntimes.has(routeId) ? routeId : undefined);
-    const referenceSelectsConfiguredWarehouse = reference !== undefined &&
-      (runtimeById.has(reference) || warehouseNames.has(reference));
-    if (
-      reference !== undefined && options.resolveWarehouse &&
-      (dynamicRuntimes.has(routeId) ||
-        !referenceSelectsConfiguredWarehouse)
-    ) {
-      const resolution = await awaitWithSignal(
-        Promise.resolve(options.resolveWarehouse(reference, signal)),
-        signal,
-      );
-      signal.throwIfAborted();
-      runtime = resolution
-        ? await awaitWithSignal(loadDynamicRuntime(
-          resolution,
-          dynamicRuntimes,
-          dynamicLoads,
-          runtimeById,
-          warehouseNames,
-          runtimes,
-          defaultRuntime,
-          defaultWarehouse,
-          authenticate,
-          allowedHosts,
-          prepareCatalogRuntime,
-        ), signal)
-        : undefined;
-    }
-    signal.throwIfAborted();
-    return (runtime ?? defaultRuntime).context;
-  };
+  const retiringRuntimes = new Map<string, Promise<void>>();
+  const retirementErrors: unknown[] = [];
+  const dynamicWarehouseResolver = createDynamicWarehouseResolver({
+    options,
+    defaultWarehouse,
+    defaultRuntime,
+    runtimes,
+    runtimeById,
+    warehouseNames,
+    dynamicRuntimes,
+    dynamicWarehouseReferences,
+    dynamicLoads,
+    retiringRuntimes,
+    states,
+    retirementErrors,
+    prepareRuntime: prepareCatalogRuntime,
+  });
+  defaultRuntime.context.resolveRuntime = dynamicWarehouseResolver;
+  defaultRuntime.context.onWarehouseManagementAction =
+    dynamicWarehouseResolver.onWarehouseManagementAction;
   const server = createServer((request, response) => {
     trackHandler(
       defaultRuntime.state,
@@ -373,13 +381,29 @@ export function createIcebergMultiWarehouseServer(
     defaultRuntime.state,
     lifecycleOptions,
     shutdownTimeoutMs,
-    states.filter((state) => state !== defaultRuntime.state),
+    () => states.filter((state) => state !== defaultRuntime.state),
     async () => {
-      await Promise.allSettled(dynamicLoads.values());
-      await closeWarehouseResources([
+      while (dynamicLoads.size > 0) {
+        await Promise.allSettled(dynamicLoads.values());
+      }
+      while (retiringRuntimes.size > 0) {
+        await Promise.allSettled(retiringRuntimes.values());
+      }
+      const closeErrors = retirementErrors.splice(0);
+      try {
+        await closeWarehouseResources([
         ...runtimes,
         ...dynamicRuntimes.values(),
-      ]);
+        ]);
+      } catch (error) {
+        closeErrors.push(error);
+      }
+      if (closeErrors.length === 1) {
+        throw closeErrors[0];
+      }
+      if (closeErrors.length > 1) {
+        throw new AggregateError(closeErrors, 'Warehouse shutdown failed');
+      }
     },
     () => validateWarehouseRoots([
       ...runtimes,

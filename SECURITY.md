@@ -8,10 +8,12 @@ the token signature, issuer, audience, and expiration. It passes the verified
 subject and claims to your authorization callback.
 
 Use the `authorize` callback to choose what each client can read or change.
-When you omit this callback, every authenticated client has the same access.
-The CLI listens on `127.0.0.1` by default. For a public service, use HTTPS,
-set `ICEBERG_ALLOWED_HOSTS` to your service's host names, and choose a long,
-random bearer token.
+CLI OIDC and custom authentication require this callback through
+`ICEBERG_CONFIG_MODULE`; the CLI checks this policy during startup. Bearer
+token mode uses one configured access policy for token holders. The CLI listens
+on `127.0.0.1` by default. For a public service, use HTTPS, set
+`ICEBERG_ALLOWED_HOSTS` to your service's host names, and choose a long, random
+bearer token.
 
 SQL writes are disabled by default in the CLI. Set
 `ICEBERG_SQL_WRITES=true` when clients need to change tables with SQL.

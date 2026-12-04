@@ -20,14 +20,18 @@ export interface RequestContext {
   serverRestHandler: ((
     request: Request,
     authorize: ResourceAuthorizer,
+    onError: (error: unknown) => void,
   ) => Promise<Response>) | undefined;
   requestTimeoutMs: number;
+  initialRequestTimeoutMs?: number;
   idempotency: CatalogIdempotencyContext | undefined;
   warehouseRoute: WarehouseRouteContext | undefined;
   resolveRuntime?: (
     request: IncomingMessage,
     signal: AbortSignal,
   ) => Promise<RequestContext>;
+  onWarehouseManagementAction?: (reference: string) => void;
+  releaseRuntimeRequest?: () => void;
 }
 
 export function createRequestContext(

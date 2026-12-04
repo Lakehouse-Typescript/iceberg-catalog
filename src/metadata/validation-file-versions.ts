@@ -132,12 +132,11 @@ async function readCurrentVersions(
     }
     return complete;
   };
-  const readBatch = async (): Promise<boolean> => {
+  const readBatch = async (
+    listFiles: NonNullable<FileIO['listFiles']>,
+  ): Promise<boolean> => {
     if (!batch.length) {
       return true;
-    }
-    if (!listFiles) {
-      return false;
     }
     signal?.throwIfAborted();
     const outcomes = await Promise.allSettled(
@@ -173,7 +172,8 @@ async function readCurrentVersions(
     } else {
       batch.push([directory, expectedPaths]);
       if (
-        batch.length === directoryListingConcurrency && !await readBatch()
+        batch.length === directoryListingConcurrency &&
+        !await readBatch(listFiles)
       ) {
         return;
       }
@@ -182,8 +182,10 @@ async function readCurrentVersions(
   if (!await readDirectBatch()) {
     return;
   }
-  if (!await readBatch()) {
-    return;
+  if (batch.length) {
+    if (!listFiles || !await readBatch(listFiles)) {
+      return;
+    }
   }
   return versions;
 }
