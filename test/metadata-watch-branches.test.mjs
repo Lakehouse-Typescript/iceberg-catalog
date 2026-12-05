@@ -7,6 +7,8 @@ import test from 'node:test';
 import {
   canonicalStoragePath,
 } from '../dist/metadata/validation-support.js';
+import { currentValidationPaths } from
+  '../dist/metadata/validation-watch-index.js';
 import {
   disposeValidationWatchers,
   settleValidationWatchEvents,
@@ -28,6 +30,51 @@ function createContext(warehouse, watchLocalFiles = true) {
 function dependency(path) {
   return { path, version: 'etag:one', lastModifiedMs: 1 };
 }
+
+test('pruning retains current and cached snapshot validation dependencies', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'iceberg-watch-prune-'));
+  const warehouse = join(directory, 'warehouse');
+  await mkdir(warehouse);
+  const currentPath = pathToFileURL(
+    join(warehouse, 'large-table', 'manifest.avro'),
+  ).href;
+  const metadataPath = pathToFileURL(
+    join(warehouse, 'other-table', 'manifest.avro'),
+  ).href;
+  const snapshotPath = pathToFileURL(
+    join(warehouse, 'cached-table', 'manifest.avro'),
+  ).href;
+  const context = createContext(warehouse);
+  context.validatedMetadata = new Map([[
+    'other-metadata',
+    {
+      dependencies: [dependency(metadataPath)],
+      guardedPaths: [],
+    },
+  ]]);
+  context.validated = new Map([[
+    'cached-snapshot',
+    { dependencies: [dependency(currentPath), dependency(snapshotPath)] },
+  ]]);
+  try {
+    for (let index = 0; index < 256; index += 1) {
+      await watchValidationDependencies(context, [dependency(currentPath)]);
+    }
+    const watched = context.watchedDependencies.get(
+      canonicalStoragePath(warehouse),
+    );
+    assert.ok(watched.has(currentPath));
+    assert.ok(watched.has(metadataPath));
+    assert.ok(watched.has(snapshotPath));
+    assert.deepEqual(
+      currentValidationPaths(context, []),
+      new Set([currentPath, metadataPath, snapshotPath]),
+    );
+  } finally {
+    disposeValidationWatchers(context);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('skips disabled watchers and marks remote dependencies unwatched', async () => {
   const disabled = createContext('/warehouse', false);

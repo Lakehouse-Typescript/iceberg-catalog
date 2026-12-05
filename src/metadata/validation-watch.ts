@@ -6,10 +6,25 @@ import type { SnapshotValidationDependency } from '../catalog/types.js';
 import type { ValidationContext } from './validation-context.js';
 import { canonicalStoragePath } from './validation-support.js';
 import { localPath as storageLocalPath } from '../catalog/storage-location.js';
+import {
+  addWatchedPathToIndex,
+  currentValidationPaths,
+  disposeValidationWatchIndexes,
+  getWatchedPathIndex,
+  shouldPruneWatchedPaths,
+} from './validation-watch-index.js';
 
 const watchedTargets = new WeakMap<
   ValidationContext,
   Map<string, Map<string, Set<string>>>
+>();
+const watchedSymlinkDirectories = new WeakMap<
+  ValidationContext,
+  Map<string, Set<string>>
+>();
+const watcherDependencySets = new WeakMap<
+  ValidationContext,
+  Map<string, Set<string>>
 >();
 
 export async function watchValidationDependencies(
@@ -31,14 +46,41 @@ export async function watchValidationDependencies(
     watchedPaths = new Set();
     context.watchedDependencies.set(key, watchedPaths);
   }
-  for (const dependency of paths) {
+  const pruneStalePaths = shouldPruneWatchedPaths(context, key);
+  const activePaths = pruneStalePaths
+    ? currentValidationPaths(context, paths)
+    : new Set(paths);
+  if (pruneStalePaths) {
+    for (const dependency of watchedPaths) {
+      if (!activePaths.has(dependency)) {
+        watchedPaths.delete(dependency);
+        context.dirtyDependencies.delete(dependency);
+        context.unwatchedDependencies.delete(dependency);
+      }
+    }
+  }
+  const pathIndex = getWatchedPathIndex(context, key);
+  for (const dependency of activePaths) {
+    if (watchedPaths.has(dependency)) {
+      continue;
+    }
     watchedPaths.add(dependency);
+    if (!pruneStalePaths) {
+      addWatchedPathToIndex(pathIndex, rootPath, dependency);
+    }
+  }
+  if (pruneStalePaths) {
+    pathIndex.clear();
+    for (const dependency of watchedPaths) {
+      addWatchedPathToIndex(pathIndex, rootPath, dependency);
+    }
   }
   const realRootPath = await watchWarehouseRoot(
     context,
     key,
     rootPath,
     watchedPaths,
+    pathIndex,
   );
   let targetsByRoot = watchedTargets.get(context);
   if (!targetsByRoot) {
@@ -54,6 +96,7 @@ export async function watchValidationDependencies(
     context,
     key,
     paths,
+    watchedPaths,
     rootPath,
     realRootPath,
     targets,
@@ -64,7 +107,8 @@ async function watchWarehouseRoot(
   context: ValidationContext,
   key: string,
   rootPath: string | undefined,
-  watchedPaths: ReadonlySet<string>,
+  watchedPaths: Set<string>,
+  pathIndex: ReadonlyMap<string, ReadonlySet<string>>,
 ): Promise<string | undefined> {
   if (!rootPath) {
     return;
@@ -84,16 +128,14 @@ async function watchWarehouseRoot(
           return;
         }
         try {
-          const changedPath = canonicalStoragePath(
-            resolve(directory, filename.toString()),
+          const changedPath = resolve(directory, filename.toString());
+          const relativePath = relative(resolve(directory), changedPath);
+          const lexicalPath = resolve(rootPath, relativePath);
+          const dependencies = pathIndex.get(
+            canonicalStoragePath(lexicalPath),
           );
-          for (const dependency of watchedPaths) {
-            if (
-              dependency === changedPath ||
-              dependency.startsWith(`${changedPath}/`)
-            ) {
-              context.dirtyDependencies.add(dependency);
-            }
+          for (const dependency of dependencies ?? []) {
+            context.dirtyDependencies.add(dependency);
           }
         } catch {
           for (const dependency of watchedPaths) {
@@ -121,10 +163,21 @@ async function watchSymlinkTargets(
   context: ValidationContext,
   key: string,
   paths: readonly string[],
+  activePaths: ReadonlySet<string>,
   rootPath: string | undefined,
   realRootPath: string | undefined,
   targets: Map<string, Set<string>>,
 ): Promise<void> {
+  for (const [target, dependencies] of targets) {
+    for (const dependency of dependencies) {
+      if (!activePaths.has(dependency)) {
+        dependencies.delete(dependency);
+      }
+    }
+    if (dependencies.size === 0) {
+      targets.delete(target);
+    }
+  }
   const directoryDependencies = new Map<string, Set<string>>();
   for (const dependency of paths) {
     const lexicalPath = storageLocalPath(dependency);
@@ -161,10 +214,34 @@ async function watchSymlinkTargets(
       directoryDependencies,
     );
   }
+  for (const [target, dependencies] of targets) {
+    const localTarget = storageLocalPath(target);
+    if (!localTarget) {
+      continue;
+    }
+    const directory = dirname(localTarget);
+    let affected = directoryDependencies.get(directory);
+    if (!affected) {
+      affected = new Set();
+      directoryDependencies.set(directory, affected);
+    }
+    for (const dependency of dependencies) {
+      affected.add(dependency);
+    }
+  }
+  let directoryKeys = watchedSymlinkDirectories.get(context);
+  if (!directoryKeys) {
+    directoryKeys = new Map();
+    watchedSymlinkDirectories.set(context, directoryKeys);
+  }
+  const previousKeys = directoryKeys.get(key) ?? new Set<string>();
+  const currentKeys = new Set<string>();
   for (const [directory, affected] of directoryDependencies) {
+    const watcherKey = `${key}\0${canonicalStoragePath(directory)}`;
+    currentKeys.add(watcherKey);
     startWatcher(
       context,
-      `${key}\0${canonicalStoragePath(directory)}`,
+      watcherKey,
       directory,
       false,
       affected,
@@ -173,10 +250,19 @@ async function watchSymlinkTargets(
         directory,
         filename,
         targets,
-        affected,
       ),
     );
   }
+  for (const watcherKey of previousKeys) {
+    if (currentKeys.has(watcherKey)) {
+      continue;
+    }
+    context.fileWatchers.get(watcherKey)?.close();
+    context.fileWatchers.delete(watcherKey);
+    context.failedWatchDirectories.delete(watcherKey);
+    watcherDependencySets.get(context)?.delete(watcherKey);
+  }
+  directoryKeys.set(key, currentKeys);
 }
 
 function addTargetDependencies(
@@ -208,27 +294,38 @@ function markSymlinkDependencies(
   directory: string,
   filename: string | Buffer | null,
   targets: Map<string, Set<string>>,
-  affected: ReadonlySet<string>,
 ): void {
   if (filename === null) {
-    for (const dependency of affected) {
-      context.dirtyDependencies.add(dependency);
-    }
+    markAllSymlinkDependencies(context, directory, targets);
     return;
   }
   try {
     const changedPath = canonicalStoragePath(
       resolve(directory, filename.toString()),
     );
-    for (const [target, dependenciesForTarget] of targets) {
-      if (target === changedPath || target.startsWith(`${changedPath}/`)) {
-        for (const dependency of dependenciesForTarget) {
-          context.dirtyDependencies.add(dependency);
-        }
+    const dependencies = targets.get(changedPath);
+    if (dependencies) {
+      for (const dependency of dependencies) {
+        context.dirtyDependencies.add(dependency);
       }
     }
   } catch {
-    for (const dependency of affected) {
+    markAllSymlinkDependencies(context, directory, targets);
+  }
+}
+
+function markAllSymlinkDependencies(
+  context: ValidationContext,
+  directory: string,
+  targets: ReadonlyMap<string, ReadonlySet<string>>,
+): void {
+  const resolvedDirectory = resolve(directory);
+  for (const [target, dependencies] of targets) {
+    const localTarget = storageLocalPath(target);
+    if (!localTarget || dirname(localTarget) !== resolvedDirectory) {
+      continue;
+    }
+    for (const dependency of dependencies) {
       context.dirtyDependencies.add(dependency);
     }
   }
@@ -239,9 +336,16 @@ function startWatcher(
   key: string,
   directory: string,
   recursive: boolean,
-  dependencies: ReadonlySet<string>,
+  dependencies: Set<string>,
   onChange: (filename: string | Buffer | null) => void,
 ): void {
+  let dependencySets = watcherDependencySets.get(context);
+  if (!dependencySets) {
+    dependencySets = new Map();
+    watcherDependencySets.set(context, dependencySets);
+  }
+  const currentDependencies: Set<string> = dependencies;
+  dependencySets.set(key, currentDependencies);
   if (context.fileWatchers.has(key)) {
     for (const dependency of dependencies) {
       context.unwatchedDependencies.delete(dependency);
@@ -261,7 +365,9 @@ function startWatcher(
       (_event, filename) => onChange(filename),
     );
     watcher.on('error', () => {
-      for (const dependency of dependencies) {
+      const activeDependencies: Set<string> =
+        watcherDependencySets.get(context)?.get(key) ?? currentDependencies;
+      for (const dependency of activeDependencies) {
         context.dirtyDependencies.add(dependency);
         context.unwatchedDependencies.add(dependency);
       }
@@ -305,6 +411,9 @@ export function disposeValidationWatchers(
   context.dirtyDependencies.clear();
   context.unwatchedDependencies.clear();
   watchedTargets.delete(context);
+  watchedSymlinkDirectories.delete(context);
+  disposeValidationWatchIndexes(context);
+  watcherDependencySets.delete(context);
 }
 
 function localPath(location: string | undefined): string | undefined {

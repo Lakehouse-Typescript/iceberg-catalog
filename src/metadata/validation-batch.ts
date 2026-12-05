@@ -32,10 +32,16 @@ export async function validateSnapshotBatch(
   workBudget?: { maximum: number; count: number },
   readManifests = new Set<string>(),
   allowMissing: MissingSnapshotPolicy = false,
+  versionedBefore?: ReadonlyMap<string, SnapshotValidationDependency>,
 ): Promise<Set<string> | undefined> {
   const readPaths = new Set<string>();
   const manifestListPaths = getManifestListPaths(batch, root);
   const manifestListBytes = new Map<string, Uint8Array>();
+  const batchVersionedBefore = batch.snapshots.every((snapshot) =>
+    snapshot['root-manifest'] === undefined && snapshot['key-id'] === undefined
+  )
+    ? versionedBefore
+    : undefined;
   let missingFile = false;
   const observedIO = allowMissing
     ? observeMissingFiles(fileIO, () => { missingFile = true; })
@@ -49,6 +55,7 @@ export async function validateSnapshotBatch(
     manifestListPaths,
     manifestListBytes,
     observedVersions,
+    batchVersionedBefore,
   );
   let nextSnapshotIndex = 0;
   let failed = false;
@@ -135,6 +142,8 @@ function createSnapshotValidationIO(
   manifestListPaths: ReadonlySet<string>,
   manifestListBytes: Map<string, Uint8Array>,
   observedVersions: Map<string, SnapshotValidationDependency> | undefined,
+  versionedBefore:
+    ReadonlyMap<string, SnapshotValidationDependency> | undefined,
 ): CatalogFileIO {
   const storageProvidesVersions = Boolean(
     fileIO.getFileVersion || fileIO.listFiles,
@@ -157,7 +166,14 @@ function createSnapshotValidationIO(
   }, withinRoot);
   const readRange = scopedIO.readRange;
   const versionedRead = observedVersions
-    ? createVersionedRead(scopedIO, root, observedVersions, signal)
+    ? createVersionedRead(
+        scopedIO,
+        root,
+        observedVersions,
+        signal,
+        manifestListPaths,
+        versionedBefore,
+      )
     : undefined;
   const versionedIO = versionedRead &&
       (scopedIO.getFileVersion || scopedIO.listFiles)
@@ -199,6 +215,9 @@ function createVersionedRead(
   root: string,
   observedVersions: Map<string, SnapshotValidationDependency>,
   signal: AbortSignal | undefined,
+  manifestListPaths: ReadonlySet<string>,
+  versionedBefore:
+    ReadonlyMap<string, SnapshotValidationDependency> | undefined,
 ) {
   const listedVersion = createListedVersionReader(scopedIO, root, signal);
   return async <Value>(
@@ -208,6 +227,12 @@ function createVersionedRead(
   ): Promise<Value> => {
     const getFileVersion = scopedIO.getFileVersion;
     const canonical = canonicalStoragePath(resolveTableLocation(root, path));
+    const isBatchCoveredManifestList = manifestListPaths.has(canonical) &&
+      versionedBefore?.has(canonical) === true;
+    if (isBatchCoveredManifestList) {
+      // The batch brackets manifest-list reads with version checks already.
+      return await read();
+    }
     let before: FileVersion | SnapshotValidationDependency | undefined;
     try {
       before = getFileVersion

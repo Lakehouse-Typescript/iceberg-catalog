@@ -130,6 +130,7 @@ export async function validatePendingBatches(
       workBudget,
       parsedManifests,
       details.allowMissing,
+      versionedBefore,
     );
     if (dependencies && await cacheStableSnapshotBatch(
       details,
