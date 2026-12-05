@@ -14,6 +14,7 @@ import type {
   IcebergCatalogBackend,
 } from './types.js';
 import { compareKeyParts } from '../shared/key-order.js';
+import { backendValidatesTableLocationOverlaps } from './backend-validation.js';
 import {
   assertNoOverlappingTable,
   maximumLocationScanNamespaces,
@@ -228,6 +229,10 @@ export async function withUniqueTableLocation<T>(
           identifier,
           selectedLocation,
           signal,
+          {
+            skipActiveTableOverlapScan:
+              backendValidatesTableLocationOverlaps(catalog),
+          },
         );
       } catch (error) {
         if (
@@ -243,6 +248,10 @@ export async function withUniqueTableLocation<T>(
           identifier,
           selectedLocation,
           signal,
+          {
+            skipActiveTableOverlapScan:
+              backendValidatesTableLocationOverlaps(catalog),
+          },
         );
       }
       for (let attempt = 0; ; attempt += 1) {
@@ -262,6 +271,10 @@ export async function withUniqueTableLocation<T>(
             identifier,
             selectedLocation,
             signal,
+            {
+              skipActiveTableOverlapScan:
+                backendValidatesTableLocationOverlaps(catalog),
+            },
           );
         }
       }
@@ -273,9 +286,13 @@ export async function withUniqueTableLocation<T>(
 }
 
 function isNonEmptyTableLocationError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : undefined;
   return getIcebergErrorCode(error) === 'INVALID_ARGUMENT' &&
-    error instanceof Error &&
-    error.message === 'Table locations must be empty when created';
+    (
+      message === 'Table locations must be empty when created' ||
+      message === 'Table locations cannot overlap another catalog table' ||
+      message === 'Table locations must not overlap'
+    );
 }
 
 export async function rollbackPublishedTable(
@@ -303,7 +320,8 @@ export async function rollbackPublishedTable(
       }
     }
     if (currentMetadataLocation === expectedMetadataLocation) {
-      await catalog.dropTable(identifier, false, {
+      await catalog.dropTable(identifier, {
+        purge: false,
         signal: controller.signal,
       });
     }
