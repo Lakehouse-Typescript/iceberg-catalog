@@ -168,7 +168,13 @@ export async function renameViewRoute(
       mutationContext.signal,
       async () => {
         mutationContext.signal.throwIfAborted();
-        await catalog.renameView(source, destination);
+        await catalog.renameView(source, destination, {
+          signal: mutationContext.signal,
+        });
+        await mutationContext.authorize.renameResourceGrants?.(
+          { type: 'view', identifier: source },
+          { type: 'view', identifier: destination },
+        );
         moveCatalogViewStorageLocations(
           mutationContext.options.catalog,
           source,
@@ -200,7 +206,7 @@ async function listViews(
     async () => {
       try {
         signal.throwIfAborted();
-        return await catalog.listViews(namespace);
+        return await catalog.listViews(namespace, { signal });
       } catch (error) {
         noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
       }
@@ -280,7 +286,9 @@ async function createView(
           mutationContext.signal,
         );
         mutationContext.signal.throwIfAborted();
-        const view = await catalog.createView(id, definition);
+        const view = await catalog.createView(id, definition, {
+          signal: mutationContext.signal,
+        });
         await validatePublishedView(
           mutationContext,
           catalog,
@@ -393,7 +401,7 @@ async function commitView(
           identifier: id,
           expectedMetadataLocation: base.metadataLocation,
           metadata,
-        });
+        }, { signal: mutationContext.signal });
         await assertViewStorageLocations(mutationContext, result);
         cacheCatalogViewStorageLocations(
           mutationContext.options.catalog,
@@ -433,7 +441,7 @@ async function dropView(
           'UnsupportedOperationException',
         );
       }
-      const view = await catalog.loadView(id);
+      const view = await catalog.loadView(id, { signal });
       const expiresAt = Date.now() + retentionMs;
       if (!Number.isSafeInteger(expiresAt)) {
         throw new HttpError(400, 'Invalid deletion expiry');
@@ -450,6 +458,10 @@ async function dropView(
       if (!deleted) {
         throw new HttpError(404, 'View not found', 'NoSuchViewException');
       }
+      await mutationContext.authorize.removeResourceGrants?.({
+        type: 'view',
+        identifier: id,
+      });
       signal.throwIfAborted();
       forgetCatalogViewStorageLocations(options.catalog, id);
       empty(response);
@@ -457,9 +469,13 @@ async function dropView(
     }
 
     signal.throwIfAborted();
-    if (!await catalog.dropView(id)) {
+    if (!await catalog.dropView(id, { signal })) {
       throw new HttpError(404, 'View not found', 'NoSuchViewException');
     }
+    await mutationContext.authorize.removeResourceGrants?.({
+      type: 'view',
+      identifier: id,
+    });
     forgetCatalogViewStorageLocations(
       options.catalog,
       id,

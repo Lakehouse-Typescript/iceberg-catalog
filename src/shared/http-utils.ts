@@ -1,4 +1,5 @@
 import { ServerResponse } from 'node:http';
+import type { Writable } from 'node:stream';
 import type {
   IncomingMessage,
   OutgoingHttpHeaders,
@@ -26,6 +27,10 @@ export interface HttpResponseWriter {
   end(chunk?: string | Uint8Array | null): void;
 }
 
+export type HttpStreamingResponse = HttpResponseWriter & Writable & {
+  getHeader(name: string): string | number | string[] | undefined;
+};
+
 export function cacheRequestBody(
   request: IncomingMessage,
   body: Uint8Array,
@@ -52,10 +57,26 @@ export class HttpError extends Error {
 
 export function assertLiveResponse(
   response: HttpResponseWriter,
-): asserts response is ServerResponse {
-  if (!(response instanceof ServerResponse)) {
+): asserts response is HttpStreamingResponse {
+  if (
+    !(response instanceof ServerResponse) &&
+    !isHttpStreamingResponse(response)
+  ) {
     throw new HttpError(500, 'A live HTTP response is required for streaming');
   }
+}
+
+function isHttpStreamingResponse(
+  response: HttpResponseWriter,
+): response is HttpStreamingResponse {
+  return 'write' in response && typeof response.write === 'function' &&
+    'destroy' in response && typeof response.destroy === 'function' &&
+    'writableEnded' in response && 'writableFinished' in response &&
+    'writableNeedDrain' in response && 'destroyed' in response &&
+    'closed' in response && 'getHeader' in response &&
+    typeof response.getHeader === 'function' &&
+    'once' in response && typeof response.once === 'function' &&
+    'off' in response && typeof response.off === 'function';
 }
 
 export function getIcebergErrorCode(error: unknown): string | undefined {

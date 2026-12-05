@@ -16,6 +16,7 @@ import type { TableIdentifier } from 'iceberg-typescript/sql';
 import type { CatalogTableEnrichment } from '../management-types.js';
 import type { NamespaceRouteContext } from './context.js';
 import { HttpError } from '../../shared/http-utils.js';
+import { isRecord } from '../../shared/value-utils.js';
 import { createServerFetchRequest } from './server-rest-bridge.js';
 
 export const internalIdempotencyCredentialHeader =
@@ -126,12 +127,15 @@ export async function tableResponseWithStorageCredentials(
     metadata,
     ...(metadataLocation !== undefined && { metadataLocation }),
   }) ?? {};
+  const hasReadRestrictions = !emptyReadRestrictions(
+    enrichment.readRestrictions,
+  );
   const responseEnrichment: CatalogTableEnrichment = {
     ...enrichment,
     config: {
       ...enrichment.config,
       'table-location': metadata.location,
-      ...(context.options.signStorageRequest && {
+      ...(context.options.signStorageRequest && !hasReadRestrictions && {
         's3.remote-signing-enabled': 'true',
       }),
     },
@@ -151,7 +155,7 @@ export async function tableResponseWithStorageCredentials(
   );
   const vendor = context.options.loadStorageCredentials;
   if (
-    !includeStorageCredentials || !vendor ||
+    hasReadRestrictions || !includeStorageCredentials || !vendor ||
     !requestedVendedCredentials(context)
   ) {
     return {
@@ -205,28 +209,72 @@ export async function tableResponseWithStorageCredentials(
       hasVendedCredentials: credentials.length > 0,
     };
   } catch (error) {
-    try {
-      context.onError(error);
-    } catch {
-      // A logging failure must not turn a saved mutation into an error.
-    }
-    const credentialResponse = credentialEnrichment(
+    return credentialFailureResponse(
       context,
       identifier,
+      metadata,
+      metadataLocation,
       responseEnrichment,
-      [],
-      true,
+      etag,
+      error,
     );
-    return {
-      body: tableResponse(
-        metadata,
-        metadataLocation,
-        [],
-        credentialResponse,
-        { includeEmptyStorageCredentials: false },
-      ),
-      ...(etag !== undefined && { etag }),
-      hasVendedCredentials: false,
-    };
   }
+}
+
+function credentialFailureResponse(
+  context: NamespaceRouteContext,
+  identifier: TableIdentifier,
+  metadata: DeepReadonly<TableMetadata>,
+  metadataLocation: string | undefined,
+  enrichment: CatalogTableEnrichment,
+  etag: string | undefined,
+  error: unknown,
+): BuiltTableResponse {
+  try {
+    context.onError(error);
+  } catch {
+    // A logging failure must not turn a saved mutation into an error.
+  }
+  const credentialResponse = credentialEnrichment(
+    context,
+    identifier,
+    enrichment,
+    [],
+    true,
+  );
+  return {
+    body: tableResponse(
+      metadata,
+      metadataLocation,
+      [],
+      credentialResponse,
+      { includeEmptyStorageCredentials: false },
+    ),
+    ...(etag !== undefined && { etag }),
+    hasVendedCredentials: false,
+  };
+}
+
+function emptyReadRestrictions(value: unknown): boolean {
+  if (value === undefined) {
+    return true;
+  }
+  if (!isRecord(value)) {
+    return false;
+  }
+  const rowFilterKey = 'required-row-filter';
+  const projectionsKey = 'required-column-projections';
+  if (Object.keys(value).some((key) =>
+    key !== rowFilterKey && key !== projectionsKey
+  )) {
+    return false;
+  }
+  const columns = value[projectionsKey];
+  const filter = value[rowFilterKey];
+  const alwaysTrue = filter === true ||
+    (isRecord(filter) && Object.keys(filter).length === 1 &&
+      filter.type === 'true');
+  return (columns === undefined ||
+      (Array.isArray(columns) && columns.length === 0)) &&
+    (filter == null || alwaysTrue);
 }

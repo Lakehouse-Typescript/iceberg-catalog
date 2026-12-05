@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import type { IncomingMessage } from 'node:http';
 import type { NamespaceRouteContext } from './context.js';
 import {
   assertLiveResponse,
@@ -29,6 +30,15 @@ const responseHopByHopHeaders = new Set([
   'x-request-id',
 ]);
 
+const originalRequestUrls = new WeakMap<IncomingMessage, string>();
+
+export function setServerRequestUrl(
+  request: IncomingMessage,
+  url: string,
+): void {
+  originalRequestUrls.set(request, url);
+}
+
 function requestHeaders(
   context: Pick<NamespaceRouteContext, 'request'>,
 ): Headers {
@@ -48,7 +58,10 @@ export function createServerFetchRequest(
 ): Request {
   const method = context.request.method ?? 'GET';
   return new Request(
-    new URL(context.request.url ?? '/', 'http://catalog.local'),
+    new URL(
+      originalRequestUrls.get(context.request) ?? context.request.url ?? '/',
+      'http://catalog.local',
+    ),
     {
       method,
       headers: requestHeaders(context),

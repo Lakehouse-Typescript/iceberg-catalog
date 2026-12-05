@@ -3,7 +3,6 @@ import { HttpError } from '../shared/http-utils.js';
 import {
   isLocationWithin,
   locationsOverlap,
-  tableLocationLookupKeys,
 } from './locations.js';
 import type {
   CatalogTableLocation,
@@ -127,21 +126,24 @@ export async function assertNoOverlappingTable(
   identifier: TableIdentifier,
   location: string,
   signal: AbortSignal,
-  options: { allowSameView?: boolean } = {},
+  options: {
+    allowSameView?: boolean;
+    skipActiveTableOverlapScan?: boolean;
+  } = {},
 ): Promise<void> {
-  const listTableLocations = catalog.listTableLocations;
-  if (!listTableLocations) {
-    throw new HttpError(
-      501,
-      'Table publication requires indexed table location lookup',
-      'UnsupportedOperationException',
-    );
-  }
-  const tablesByIdentifier = new Map<string, CatalogTableLocation>();
-  for (const overlappingLocation of tableLocationLookupKeys(location)) {
+  if (!options.skipActiveTableOverlapScan) {
+    const listTableLocations = catalog.listTableLocations;
+    if (!listTableLocations) {
+      throw new HttpError(
+        501,
+        'Table publication requires indexed table location lookup',
+        'UnsupportedOperationException',
+      );
+    }
+    const tablesByIdentifier = new Map<string, CatalogTableLocation>();
     const indexedTables = await listTableLocations.call(catalog, {
       signal,
-      overlappingLocation,
+      overlappingLocation: location,
     });
     for (const table of indexedTables) {
       tablesByIdentifier.set(
@@ -149,44 +151,45 @@ export async function assertNoOverlappingTable(
         table,
       );
     }
-  }
-  const tables = [...tablesByIdentifier.values()];
-  for (const table of tables) {
-    signal.throwIfAborted();
-    if (
-      table.identifier.name === identifier.name &&
-      compareKeyParts(table.identifier.namespace, identifier.namespace) === 0
-    ) {
-      continue;
-    }
-    try {
-      await validateIndexedTableStorageLocation(
-        catalog.warehouse,
-        table,
-      );
-    } catch (error) {
-      if (signal.aborted) {
-        throw signal.reason ?? error;
+    const tables = [...tablesByIdentifier.values()];
+    for (const table of tables) {
+      signal.throwIfAborted();
+      if (
+        table.identifier.name === identifier.name &&
+        compareKeyParts(table.identifier.namespace, identifier.namespace) ===
+          0
+      ) {
+        continue;
       }
-      throw new HttpError(
-        503,
-        'Unable to verify catalog table locations',
-        'ServiceUnavailableException',
-      );
-    }
-    if (
-      (table.location && await locationsOverlap(location, table.location)) ||
-      (table.metadataLocation && await locationsOverlap(
-        location,
-        table.metadataLocation,
-      ))
-    ) {
-      throw new HttpError(
-        400,
-        'Table locations cannot overlap another catalog table',
-        'BadRequestException',
-        'INVALID_ARGUMENT',
-      );
+      try {
+        await validateIndexedTableStorageLocation(
+          catalog.warehouse,
+          table,
+        );
+      } catch (error) {
+        if (signal.aborted) {
+          throw signal.reason ?? error;
+        }
+        throw new HttpError(
+          503,
+          'Unable to verify catalog table locations',
+          'ServiceUnavailableException',
+        );
+      }
+      if (
+        (table.location && await locationsOverlap(location, table.location)) ||
+        (table.metadataLocation && await locationsOverlap(
+          location,
+          table.metadataLocation,
+        ))
+      ) {
+        throw new HttpError(
+          400,
+          'Table locations cannot overlap another catalog table',
+          'BadRequestException',
+          'INVALID_ARGUMENT',
+        );
+      }
     }
   }
   await assertNoOverlappingViewLocation(
@@ -360,7 +363,7 @@ async function assertViewLocationAvailable(
   }
   if (!locations) {
     try {
-      const view = await views.loadView(viewId);
+      const view = await views.loadView(viewId, { signal });
       locations = {
         location: view.metadata.location,
         metadataLocation: view.metadataLocation,

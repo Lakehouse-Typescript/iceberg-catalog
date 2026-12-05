@@ -112,7 +112,10 @@ export function startCatalogRequestMetrics(
   const instruments = catalogMetricInstruments();
   const attributes = {
     'http.request.method': httpMethod(request.method),
-    'url.scheme': request.socket instanceof TLSSocket ? 'https' : 'http',
+    'url.scheme': request.socket instanceof TLSSocket ||
+        Reflect.get(request.socket, 'encrypted') === true
+      ? 'https'
+      : 'http',
   };
   instruments.activeRequests.add(1, attributes);
   let recorded = false;

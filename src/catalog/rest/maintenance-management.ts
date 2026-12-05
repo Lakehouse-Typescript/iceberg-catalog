@@ -1,6 +1,8 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import type { HttpResponseWriter } from '../../shared/http-utils.js';
 import type { CatalogManagementAction } from '../management-types.js';
 import type {
+  CatalogPrincipal,
   CatalogMaintenancePolicy,
   CatalogMaintenancePolicyContent,
   CatalogMaintenancePolicyScope,
@@ -23,9 +25,10 @@ const defaultMaintenancePolicyPageSize = 100;
 
 interface MaintenanceManagementContext {
   request: IncomingMessage;
-  response: ServerResponse;
+  response: HttpResponseWriter;
   url: URL;
   options: IcebergServerOptions;
+  principal: CatalogPrincipal;
   authorize: ResourceAuthorizer;
   signal: AbortSignal;
 }
@@ -114,6 +117,7 @@ async function authorizeManagementAction(
     : undefined;
   if (!authorize || !await authorize({
     request: createServerFetchRequest(context),
+    principal: context.principal,
     action,
     warehouseId: context.options.catalog.name,
     catalogId: context.options.catalog.name,
@@ -148,6 +152,7 @@ async function listMaintenancePolicies(
   const page = await listPage.call(context.options.catalog, {
     pageToken: url.searchParams.get('pageToken') ?? '',
     pageSize,
+    signal: context.signal,
   });
   sendManagementJson(context, {
     policies: page.values.map(policyJson),
@@ -181,6 +186,7 @@ async function putMaintenancePolicy(
     type,
     scope,
     content,
+    { signal: context.signal },
   );
   sendManagementJson(context, policyJson(policy));
 }
@@ -205,7 +211,12 @@ async function deleteMaintenancePolicy(
     unsupported('Maintenance policy storage');
   }
   context.signal.throwIfAborted();
-  if (!await deletePolicy.call(context.options.catalog, type, scope)) {
+  if (!await deletePolicy.call(
+    context.options.catalog,
+    type,
+    scope,
+    { signal: context.signal },
+  )) {
     throw new HttpError(
       404,
       'Maintenance policy not found',
@@ -236,7 +247,11 @@ async function resolveMaintenancePolicies(
     unsupported('Maintenance policy resolution');
   }
   context.signal.throwIfAborted();
-  const policies = await resolvePolicies.call(context.options.catalog, scope);
+  const policies = await resolvePolicies.call(
+    context.options.catalog,
+    scope,
+    { signal: context.signal },
+  );
   sendManagementJson(context, { policies });
 }
 

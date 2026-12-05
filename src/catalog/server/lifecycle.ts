@@ -166,6 +166,17 @@ async function stopHttpServer(
     }
   }
   if (!server.listening) {
+    const forceCloseGraceMs = Math.min(
+      5_000,
+      Math.max(1, Math.ceil(shutdownTimeoutMs / 5)),
+    );
+    const drained = await waitForDrain(
+      states,
+      Math.max(0, shutdownTimeoutMs - forceCloseGraceMs),
+    );
+    if (!drained) {
+      await forceCloseRequests(server, states, forceCloseGraceMs);
+    }
     return errors;
   }
   const stopped = new Promise<void>((resolve, reject) => {

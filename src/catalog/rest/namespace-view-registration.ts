@@ -96,7 +96,9 @@ export async function registerView(
           mutationContext.signal,
         );
         mutationContext.signal.throwIfAborted();
-        const result = await catalog.registerView(id, metadataLocation);
+        const result = await catalog.registerView(id, metadataLocation, {
+          signal: mutationContext.signal,
+        });
         await validatePublishedView(
           mutationContext,
           catalog,

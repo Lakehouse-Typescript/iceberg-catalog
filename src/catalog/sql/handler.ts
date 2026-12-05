@@ -1,9 +1,10 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage } from 'node:http';
 import {
   icebergLocalCatalog,
   SqlSession,
 } from 'iceberg-sql';
 import type { SqlLimits } from 'iceberg-sql';
+import type { HttpStreamingResponse } from '../../shared/http-utils.js';
 import type { Namespace } from 'iceberg-typescript/sql';
 import type {
   CatalogFileIO,
@@ -53,6 +54,7 @@ import {
   linkAbortSignals,
 } from '../../shared/async-utils.js';
 import { parseSqlPropertyUpdate } from './property-update.js';
+import type { CatalogGrantResource } from '../management-types.js';
 
 const defaultLimits = {
   maxResultRows: 10_000,
@@ -212,7 +214,7 @@ function createSession(
  * A live HTTP response, or an in-memory capture that the idempotency store
  * saves. Captures only carry SQL mutations, which answer with one JSON body.
  */
-export type SqlResponse = ServerResponse | CapturedResponseWriter;
+export type SqlResponse = HttpStreamingResponse | CapturedResponseWriter;
 
 async function runSqlStatement(
   request: IncomingMessage,
@@ -330,7 +332,8 @@ export async function reportSqlRequestError(
   const written = await writeSqlLine(response, {
     type: 'error',
     error: {
-      code: sqlErrorCode(requestError),
+      code: sqlStatus(requestError),
+      sqlCode: sqlErrorCode(requestError),
       message: sqlErrorMessage(requestError),
       type: sqlErrorType(requestError),
     },
@@ -364,11 +367,31 @@ export async function handleSqlRequest(
     ? undefined
     : linkAbortSignals(signal, timeoutController.signal);
   const operationSignal = linkedSignal?.signal ?? signal;
-  const authorize: ResourceAuthorizer = (action, resource) =>
-    awaitWithSignal(
-      context.authorize(action, resource),
-      operationSignal,
-    );
+  const removeResourceGrants = context.authorize.removeResourceGrants;
+  const renameResourceGrants = context.authorize.renameResourceGrants;
+  const authorize: ResourceAuthorizer = Object.assign(
+    (
+      action: Parameters<ResourceAuthorizer>[0],
+      resource: Parameters<ResourceAuthorizer>[1],
+      grantAction?: string,
+    ) =>
+      awaitWithSignal(
+        context.authorize(action, resource, grantAction),
+        operationSignal,
+      ),
+    {
+      ...(removeResourceGrants && {
+        removeResourceGrants: (resource: CatalogGrantResource) =>
+          removeResourceGrants(resource),
+      }),
+      ...(renameResourceGrants && {
+        renameResourceGrants: (
+          from: CatalogGrantResource,
+          to: CatalogGrantResource,
+        ) => renameResourceGrants(from, to),
+      }),
+    },
+  );
   try {
     const statement = await parseSqlStatement(
       request,

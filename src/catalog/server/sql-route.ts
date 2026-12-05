@@ -1,4 +1,5 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import type { HttpStreamingResponse } from '../../shared/http-utils.js';
 import type {
   IcebergServerOptions,
   ResourceAuthorizer,
@@ -129,7 +130,7 @@ function createSqlReadRestrictionsLoader(
 
 async function readSqlRequestBody(
   request: IncomingMessage,
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   context: RequestContext,
   signal: AbortSignal,
   requestId: string,
@@ -268,7 +269,7 @@ interface SqlRoutePreparation {
 
 async function prepareSqlRouteRequest(
   request: IncomingMessage,
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   context: RequestContext,
   signal: AbortSignal,
   requestId: string,
@@ -318,7 +319,7 @@ async function prepareSqlRouteRequest(
 
 export async function handleSqlRoute(
   request: IncomingMessage,
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   context: RequestContext,
   signal: AbortSignal,
   requestId: string,

@@ -298,13 +298,13 @@ export function sendSqlError(
   error: unknown,
 ): void {
   const status = sqlStatus(error);
-  const code = sqlErrorCode(error);
+  const sqlCode = sqlErrorCode(error);
   const message = sqlErrorMessage(error);
   if (error instanceof HttpError && error.closeConnection) {
     response.setHeader('Connection', 'close');
     response.shouldKeepAlive = false;
   }
   sendJson(response, status, {
-    error: { code, message, type: sqlErrorType(error) },
+    error: { code: status, sqlCode, message, type: sqlErrorType(error) },
   });
 }

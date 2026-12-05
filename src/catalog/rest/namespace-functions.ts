@@ -65,7 +65,7 @@ async function listNamespaceFunctions(
     async () => {
       signal.throwIfAborted();
       try {
-        return await functions.listFunctions(namespace);
+        return await functions.listFunctions(namespace, { signal });
       } catch (error) {
         noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
       }
@@ -120,7 +120,7 @@ async function loadNamespaceFunction(
   await authorize('read', { kind: 'function', identifier: functionId });
   let loaded: LocalFunctionResponse;
   try {
-    loaded = await functions.loadFunction(functionId);
+    loaded = await functions.loadFunction(functionId, { signal });
   } catch (error) {
     noSuchResource(error, 'NoSuchFunctionException', 'Function');
   }

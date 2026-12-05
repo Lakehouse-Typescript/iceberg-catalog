@@ -81,10 +81,7 @@ export function validatedRestCatalog(
           identifier: Parameters<IcebergRestServerCatalog['dropTable']>[0],
           purge?: Parameters<IcebergRestServerCatalog['dropTable']>[1],
         ) => {
-          return await catalog.dropTable(
-            identifier,
-            purge === true,
-          );
+          return await catalog.dropTable(identifier, purge);
         };
       }
       if (property === 'listNamespaces') {
@@ -185,7 +182,11 @@ export async function delegatedAuthorization(
     return false;
   }
   if (context.action === 'table.sign') {
-    return await authorizeReadOrWrite(authorize, identifier);
+    return await authorizeReadOrWrite(
+      authorize,
+      identifier,
+      context.action,
+    );
   }
   const catalogAction = delegatedCatalogAction(context.action);
   if (!catalogAction) {
@@ -195,7 +196,7 @@ export async function delegatedAuthorization(
     await authorize(catalogAction, {
       kind: 'table',
       identifier,
-    });
+    }, context.action);
     return true;
   } catch (error) {
     if (error instanceof HttpError && error.status === 403) {

@@ -4,6 +4,7 @@ import type {
 } from 'iceberg-typescript/sql';
 import {
   HttpError,
+  getIcebergErrorCode,
   readJson,
   requiredString,
   sendJson,
@@ -90,25 +91,31 @@ async function deleteNamespace(
   await authorize('write', { kind: 'namespace', namespace });
   await runIdempotentMutation(context, async (mutationContext) => {
     const { options, response, signal } = mutationContext;
-    const listViews = options.catalog.listViews;
-    if (
-      listViews &&
-      (await listViews.call(options.catalog, namespace)).length > 0
-    ) {
-      throw new HttpError(
-        409,
-        'Namespace is not empty',
-        'NamespaceNotEmptyException',
-        'NAMESPACE_NOT_EMPTY',
-      );
+    let dropped: boolean;
+    try {
+      dropped = await options.catalog.dropNamespace(namespace, { signal });
+    } catch (error) {
+      if (getIcebergErrorCode(error) === 'NAMESPACE_NOT_EMPTY') {
+        throw new HttpError(
+          409,
+          'Namespace is not empty',
+          'NamespaceNotEmptyException',
+          'NAMESPACE_NOT_EMPTY',
+        );
+      }
+      throw error;
     }
-    if (!await options.catalog.dropNamespace(namespace, { signal })) {
+    if (!dropped) {
       throw new HttpError(
         404,
         'Namespace not found',
         'NoSuchNamespaceException',
       );
     }
+    await mutationContext.authorize.removeResourceGrants?.({
+      type: 'namespace',
+      namespace,
+    });
     empty(response);
   });
 }
@@ -229,9 +236,11 @@ async function updateNamespacePropertiesSafely(
       const listViews = catalog.listViews;
       const loadView = catalog.loadView;
       if (listViews && loadView) {
-        for (const identifier of await listViews.call(catalog, namespace)) {
+        for (const identifier of await listViews.call(catalog, namespace, {
+          signal,
+        })) {
           signal.throwIfAborted();
-          const view = await loadView.call(catalog, identifier);
+          const view = await loadView.call(catalog, identifier, { signal });
           if (!await isLocationWithin(
             nextLocation,
             view.metadata.location,

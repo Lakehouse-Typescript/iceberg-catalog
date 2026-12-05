@@ -1,27 +1,12 @@
 import { validateTableUpdate } from '../../metadata/validation.js';
 import { setTimeout as delay } from 'node:timers/promises';
-import {
-  applyTableCommit,
-  validateTableCommitRequirements,
-} from 'iceberg-typescript/rest';
-import {
-  parseMetadata,
-  stringifyIcebergJson,
-} from 'iceberg-typescript/metadata';
+import { applyTableCommit } from 'iceberg-typescript/rest';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
-import {
-  failInvalidPublication,
-  withCatalogLocationLock,
-  withUniqueTableLocation,
-} from '../security.js';
+import { withCatalogLocationLock } from '../security.js';
 import {
   assertWritePathsWithin,
   resolveWritePathProperties,
 } from '../../metadata/guard.js';
-import {
-  assertTableLocationWithinNamespace,
-  loadNamespaceLocation,
-} from '../locations.js';
 import {
   icebergStatus,
   HttpError,
@@ -37,8 +22,8 @@ import {
 import type { NamespaceRouteContext } from './context.js';
 import {
   clientMetadataValidationFailure,
+  loadTableHandle,
   loadValidatedTable,
-  noSuchResource,
 } from './route-utils.js';
 import type {
   CatalogTableHandle,
@@ -48,9 +33,9 @@ import {
   committedTableResponseWithoutCredentials,
   tableResponseWithStorageCredentials,
 } from './storage-vending.js';
-import { applyTableCreateCommit } from './create-table-commit.js';
 import { backendValidatesTableMetadata } from '../backend-validation.js';
 import { assertNoRequiredFieldTightening } from './schema-evolution.js';
+import { commitCreatedTable } from './namespace-table-create-commit.js';
 
 const maximumTableCommitRetries = 4;
 const minimumTableCommitRetryWaitMs = 5;
@@ -115,14 +100,23 @@ async function commitTableMutation(
     return;
   }
   if (!updates.length) {
-    const table = await loadValidatedTable(
-      context.options.catalog,
-      id,
-      context.signal,
-      context.validateTable,
-    );
+    let table: CatalogTableHandle;
+    try {
+      table = await loadValidatedTable(
+        context.options.catalog,
+        id,
+        context.signal,
+        context.validateTable,
+      );
+    } catch (error) {
+      throwBeforeCommitFailure(error, context.signal);
+    }
     assertExpectedMetadataLocation(body, table.metadataLocation);
-    applyTableCommit(table.metadata, requirements, updates);
+    try {
+      applyTableCommit(table.metadata, requirements, updates);
+    } catch (error) {
+      throwBeforeCommitFailure(error, context.signal);
+    }
     await sendCommittedTable(context, id, table);
     return;
   }
@@ -177,24 +171,15 @@ async function commitExistingTable(
   requirements: ReturnType<typeof parseCommitRequirements>,
   updates: ReturnType<typeof parseTableUpdates>,
 ): Promise<CatalogTableHandle> {
-  const { options, signal } = context;
   const propertiesOnly = updates.every(({ action }) =>
     action === 'set-properties' || action === 'remove-properties');
-  return await withCatalogLocationLock(
-    options.catalog,
-    signal,
-    () => retryTableCommit(
-      context,
-      id,
-      body,
-      requirements,
-      updates,
-      propertiesOnly,
-    ),
-    options.catalogLocationLock,
-    tableMetadataCommitLockKey(id),
-    'exclusive',
-    { finishStartedAction: true },
+  return await retryTableCommit(
+    context,
+    id,
+    body,
+    requirements,
+    updates,
+    propertiesOnly,
   );
 }
 
@@ -208,16 +193,23 @@ async function retryTableCommit(
 ): Promise<CatalogTableHandle> {
   const { options, signal, validateTable } = context;
   const catalog = options.catalog;
-  let table = await loadValidatedTable(
-    catalog, id, signal, validateTable,
-  );
+  const loadBaseTable = () => loadCommitBaseTable(context, id, propertiesOnly);
+  let table = await loadBaseTable();
   const tableUuid = table.metadata['table-uuid'];
   for (let attempt = 0; ; attempt += 1) {
-    signal.throwIfAborted();
-    const base = parseMetadata(stringifyIcebergJson(table.metadata));
+    try {
+      signal.throwIfAborted();
+    } catch (error) {
+      throwBeforeCommitFailure(error, signal);
+    }
+    const base = table.metadata;
     assertExpectedMetadataLocation(body, table.metadataLocation);
-    validateTableCommitRequirements(base, requirements);
-    const metadata = applyRequestedTableUpdates(base, updates);
+    const metadata = applyRequestedTableUpdates(
+      base,
+      requirements,
+      updates,
+      signal,
+    );
     if (metadata.location !== base.location) {
       throw new HttpError(
         406,
@@ -225,11 +217,20 @@ async function retryTableCommit(
         'UnsupportedOperationException',
       );
     }
-    await assertWritePathsWithin(metadata.location, metadata.properties);
-    const properties = resolveWritePathProperties(
-      metadata.location,
-      metadata.properties,
-    );
+    try {
+      await assertWritePathsWithin(metadata.location, metadata.properties);
+    } catch (error) {
+      throwBeforeCommitFailure(error, signal);
+    }
+    let properties: ReturnType<typeof resolveWritePathProperties>;
+    try {
+      properties = resolveWritePathProperties(
+        metadata.location,
+        metadata.properties,
+      );
+    } catch (error) {
+      throwBeforeCommitFailure(error, signal);
+    }
     if (properties !== undefined) {
       metadata.properties = properties;
     }
@@ -240,26 +241,51 @@ async function retryTableCommit(
           metadataLocation: table.metadataLocation,
         }, base, signal);
       } catch (error) {
-        throw clientMetadataValidationFailure(error);
+        if (signal.aborted) {
+          throwBeforeCommitFailure(error, signal);
+        }
+        const clientFailure = clientMetadataValidationFailure(error);
+        if (clientFailure !== error) {
+          throw clientFailure;
+        }
+        throwBeforeCommitFailure(error, signal);
       }
     }
     try {
       signal.throwIfAborted();
-      return await context.trackWork(Promise.resolve(
-        catalog.commitTableMetadata(
-          id,
-          table.metadataLocation,
-          metadata,
-        ),
-      ));
+    } catch (error) {
+      throwBeforeCommitFailure(error, signal);
+    }
+    try {
+      return await withCatalogLocationLock(
+        catalog,
+        signal,
+        () => context.trackWork(Promise.resolve(
+          catalog.commitTableMetadata(
+            id,
+            table.metadataLocation,
+            metadata,
+          ),
+        )),
+        options.catalogLocationLock,
+        tableMetadataCommitLockKey(id),
+        'exclusive',
+        { finishStartedAction: true },
+      );
     } catch (error) {
       if (!isRetryableCommitConflict(error, attempt)) {
         throwCommitError(error);
       }
-      await delay(tableCommitRetryWaitMs(attempt), undefined, { signal });
-      table = await loadValidatedTable(
-        catalog, id, signal, validateTable,
-      );
+      try {
+        await delay(tableCommitRetryWaitMs(attempt), undefined, { signal });
+      } catch (retryWaitError) {
+        throwBeforeCommitFailure(retryWaitError, signal);
+      }
+      try {
+        table = await loadBaseTable();
+      } catch (loadError) {
+        throwBeforeCommitFailure(loadError, signal);
+      }
       if (table.metadata['table-uuid'] !== tableUuid) {
         throw new HttpError(
           409,
@@ -271,12 +297,48 @@ async function retryTableCommit(
   }
 }
 
+async function loadCommitBaseTable(
+  context: NamespaceRouteContext,
+  id: TableIdentifier,
+  propertiesOnly: boolean,
+): Promise<CatalogTableHandle> {
+  const { options, signal, validateTable } = context;
+  const catalog = options.catalog;
+  try {
+    return await (propertiesOnly && backendValidatesTableMetadata(catalog)
+      ? loadTableHandle(catalog, id, signal)
+      : loadValidatedTable(catalog, id, signal, validateTable));
+  } catch (error) {
+    throwBeforeCommitFailure(error, signal);
+  }
+}
+
+function throwBeforeCommitFailure(
+  error: unknown,
+  signal: AbortSignal,
+): never {
+  if (signal.aborted) {
+    throw signal.reason ?? error;
+  }
+  const errorCode = getIcebergErrorCode(error);
+  if (errorCode === 'INVALID_METADATA' || errorCode === 'CORRUPT_DATA') {
+    throw new HttpError(
+      409,
+      'Table commit failed before publication',
+      'CommitFailedException',
+    );
+  }
+  throw error;
+}
+
 function applyRequestedTableUpdates(
-  base: ReturnType<typeof parseMetadata>,
+  base: CatalogTableHandle['metadata'],
+  requirements: ReturnType<typeof parseCommitRequirements>,
   updates: ReturnType<typeof parseTableUpdates>,
+  signal: AbortSignal,
 ): ReturnType<typeof applyTableCommit> {
   try {
-    const metadata = applyTableCommit(base, [], updates);
+    const metadata = applyTableCommit(base, requirements, updates);
     assertNoRequiredFieldTightening(base, metadata);
     return metadata;
   } catch (error) {
@@ -291,7 +353,7 @@ function applyRequestedTableUpdates(
         'CommitFailedException',
       );
     }
-    throw error;
+    throwBeforeCommitFailure(error, signal);
   }
 }
 
@@ -314,110 +376,6 @@ function throwCommitError(error: unknown): never {
     );
   }
   throw error;
-}
-
-async function commitCreatedTable(
-  context: NamespaceRouteContext,
-  id: TableIdentifier,
-  requirements: ReturnType<typeof parseCommitRequirements>,
-  updates: ReturnType<typeof parseTableUpdates>,
-): Promise<CatalogTableHandle> {
-  const { options, signal, validateTable } = context;
-  const catalog = options.catalog;
-  const metadata = applyTableCreateCommit(requirements, updates);
-  const stagedMetadata = await catalog.loadStagedTableMetadata?.(id);
-  if (
-    stagedMetadata && (
-      stagedMetadata.location !== metadata.location ||
-      typeof metadata['table-uuid'] !== 'string' ||
-      stagedMetadata['table-uuid'] !== metadata['table-uuid']
-    )
-  ) {
-    throw new HttpError(
-      409,
-      'Staged table metadata changed before commit',
-      'CommitFailedException',
-    );
-  }
-  let namespaceLocation: string;
-  try {
-    namespaceLocation = await loadNamespaceLocation(
-      catalog,
-      catalog.warehouse,
-      id.namespace,
-      signal,
-    );
-  } catch (error) {
-    noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
-  }
-  await assertTableLocationWithinNamespace(
-    catalog.warehouse,
-    namespaceLocation,
-    metadata.location,
-  );
-  await assertWritePathsWithin(metadata.location, metadata.properties);
-  const properties = resolveWritePathProperties(
-    metadata.location,
-    metadata.properties,
-  );
-  if (properties !== undefined) {
-    metadata.properties = properties;
-  }
-  const commitTransaction = catalog.commitTableMetadataTransaction;
-  if (!commitTransaction) {
-    throw new HttpError(
-      406,
-      'Atomic table creation is not supported by this catalog backend',
-      'UnsupportedOperationException',
-    );
-  }
-  return await withUniqueTableLocation(
-    catalog,
-    id,
-    metadata.location,
-    signal,
-    async (location) => {
-      const currentNamespaceLocation = await loadNamespaceLocation(
-        catalog,
-        catalog.warehouse,
-        id.namespace,
-        signal,
-      );
-      await assertTableLocationWithinNamespace(
-        catalog.warehouse,
-        currentNamespaceLocation,
-        location,
-      );
-      await assertWritePathsWithin(location, metadata.properties);
-      await context.trackWork(Promise.resolve(commitTransaction.call(
-        catalog,
-        [{ identifier: id, metadata }],
-        { signal },
-      )));
-      const published = await catalog.loadTable(id, { signal });
-      const backendValidatedSameMetadata =
-        backendValidatesTableMetadata(catalog) &&
-        stringifyIcebergJson(published.metadata) ===
-          stringifyIcebergJson(metadata);
-      if (!backendValidatedSameMetadata) {
-        try {
-          await validateTable(id, published, { signal });
-        } catch (error) {
-          return await failInvalidPublication(
-            catalog,
-            id,
-            published.metadataLocation,
-            clientMetadataValidationFailure(error),
-          );
-        }
-      }
-      return published;
-    },
-    options.catalogLocationLock,
-    false,
-    metadata.location,
-    options.catalogLocationLockSet,
-  );
 }
 
 export function assertExpectedMetadataLocation(

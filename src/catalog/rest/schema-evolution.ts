@@ -1,4 +1,5 @@
 import { IcebergError } from 'iceberg-typescript';
+import type { DeepReadonly } from 'iceberg-typescript';
 import {
   indexSchema,
   schemaFor,
@@ -6,7 +7,7 @@ import {
 } from 'iceberg-typescript/metadata';
 
 export function assertNoRequiredFieldTightening(
-  before: TableMetadata,
+  before: TableMetadata | DeepReadonly<TableMetadata>,
   after: TableMetadata,
 ): void {
   const previousFields = indexSchema(schemaFor(before));

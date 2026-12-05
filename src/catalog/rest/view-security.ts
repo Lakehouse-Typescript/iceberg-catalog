@@ -24,7 +24,7 @@ export async function loadViewHandle(
 ) {
   signal.throwIfAborted();
   try {
-    const view = await catalog.loadView(id);
+    const view = await catalog.loadView(id, { signal });
     cacheCatalogViewStorageLocations(catalog, id, view);
     return view;
   } catch (error) {
@@ -123,7 +123,7 @@ export async function validatePublishedView(
     );
   } catch (error) {
     try {
-      await catalog.dropView(id);
+      await catalog.dropView(id, { signal: context.signal });
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],
@@ -149,7 +149,7 @@ export async function assertIdentifierVacant(
     }
   }
   try {
-    await catalog.loadView(id);
+    await catalog.loadView(id, { signal: context.signal });
   } catch (error) {
     if (getIcebergErrorCode(error) !== 'CATALOG_NOT_FOUND' &&
       getIcebergErrorCode(error) !== 'FILE_NOT_FOUND') {

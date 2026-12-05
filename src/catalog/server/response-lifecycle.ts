@@ -1,7 +1,7 @@
-import type { ServerResponse } from 'node:http';
+import type { HttpStreamingResponse } from '../../shared/http-utils.js';
 
 export function waitForResponseCompletion(
-  response: ServerResponse,
+  response: HttpStreamingResponse,
 ): Promise<void> {
   if (response.writableFinished || response.closed) {
     return Promise.resolve();

@@ -8,6 +8,7 @@ import {
   loadTableHandle,
 } from './route-utils.js';
 import { parseMetricsReport } from './metrics-report.js';
+import { createServerFetchRequest } from './server-rest-bridge.js';
 
 export async function namespaceMetricsRoute(
   context: NamespaceRouteContext,
@@ -34,7 +35,7 @@ export async function namespaceMetricsRoute(
   }
   const id = identifier(namespace, decodeSegment(tableName));
   assertSafeIdentifier(id);
-  await context.authorize('read', { kind: 'table', identifier: id });
+  await context.authorize('write', { kind: 'table', identifier: id });
   const body = await readJson(
     request,
     context.maximumBytes,
@@ -44,7 +45,7 @@ export async function namespaceMetricsRoute(
   const report = parseMetricsReport(body);
   await loadTableHandle(options.catalog, id, context.signal);
   await reportMetrics({
-    request,
+    request: createServerFetchRequest(context),
     identifier: id,
     report,
     signal: context.signal,

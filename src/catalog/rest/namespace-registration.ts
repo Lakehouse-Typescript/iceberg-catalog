@@ -17,6 +17,7 @@ import {
 } from '../locations.js';
 import {
   HttpError,
+  getIcebergErrorCode,
   readJson,
   requiredString,
   sendJson,
@@ -36,6 +37,9 @@ import {
 import {
   assertNoDeletedTableLocationOverlap,
 } from './deleted-table-location-security.js';
+import { backendValidatesTableMetadata } from '../backend-validation.js';
+
+const maximumRegistrationMetadataBytes = 64 * 1024 * 1024;
 
 export async function namespaceRegisterRoute(
   context: NamespaceRouteContext,
@@ -83,7 +87,7 @@ export async function namespaceRegisterRoute(
   await runIdempotentMutation(context, async (mutationContext) => {
     const mutationCatalog = mutationContext.options.catalog;
     const fileIO = mutationContext.options.fileIO ?? localFileIO;
-    const namespaceLocation = await loadNamespaceLocation(
+    const namespaceLocation = await loadRegistrationNamespaceLocation(
       mutationCatalog,
       mutationCatalog.warehouse,
       namespace,
@@ -99,44 +103,42 @@ export async function namespaceRegisterRoute(
       namespaceLocation,
       metadata.location,
     );
-    try {
-      await mutationContext.validateTable(
-        id,
-        { metadata, metadataLocation },
-        { signal: mutationContext.signal },
-      );
-    } catch (error) {
-      throw clientMetadataValidationFailure(error);
-    }
     const table = await withUniqueTableLocation(
       mutationCatalog,
       id,
       metadata.location,
       mutationContext.signal,
       async () => {
-        const currentNamespaceLocation = await loadNamespaceLocation(
+        const currentNamespaceLocation =
+          await loadRegistrationNamespaceLocation(
           mutationCatalog,
           mutationCatalog.warehouse,
           namespace,
           mutationContext.signal,
-        );
+          );
         await assertTableLocationWithinNamespace(
           mutationCatalog.warehouse,
           currentNamespaceLocation,
           metadata.location,
         );
-        await assertNamespaceLocationIsolated(
-          mutationCatalog,
-          namespace,
-          mutationContext.signal,
-        );
-        await assertNoDeletedTableLocationOverlap(
-          mutationCatalog,
-          mutationContext.options.fileIO,
-          metadata.location,
-          metadataLocation,
-          mutationContext.signal,
-        );
+        const registrationPreflight = await Promise.allSettled([
+          assertNamespaceLocationIsolated(
+            mutationCatalog,
+            namespace,
+            mutationContext.signal,
+            currentNamespaceLocation,
+          ),
+          assertSafeRegisterTableLocation(
+            mutationContext,
+            metadata.location,
+            metadataLocation,
+          ),
+        ]);
+        for (const result of registrationPreflight) {
+          if (result.status === 'rejected') {
+            throw result.reason;
+          }
+        }
         return await registerAndValidateTable(
           mutationCatalog,
           id,
@@ -153,6 +155,46 @@ export async function namespaceRegisterRoute(
     );
     await sendRegisteredTableResponse(mutationContext, id, table);
   });
+}
+
+async function loadRegistrationNamespaceLocation(
+  catalog: NamespaceRouteContext['options']['catalog'],
+  warehouse: string,
+  namespace: string[],
+  signal: AbortSignal,
+): Promise<string> {
+  try {
+    return await loadNamespaceLocation(
+      catalog,
+      warehouse,
+      namespace,
+      signal,
+    );
+  } catch (error) {
+    noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
+  }
+}
+
+async function assertSafeRegisterTableLocation(
+  context: NamespaceRouteContext,
+  location: string,
+  metadataLocation: string,
+): Promise<void> {
+  if (context.options.softDelete === false) {
+    throw new HttpError(
+      501,
+      'Safe table registration requires dropped table location history',
+      'UnsupportedOperationException',
+    );
+  }
+  await assertNoDeletedTableLocationOverlap(
+    context.options.catalog,
+    context.options.fileIO,
+    location,
+    metadataLocation,
+    context.signal,
+    true,
+  );
 }
 
 async function sendRegisteredTableResponse(
@@ -180,18 +222,11 @@ async function assertNamespaceLocationIsolated(
   catalog: NamespaceRouteContext['options']['catalog'],
   namespace: readonly string[],
   signal: AbortSignal,
+  location: string,
 ): Promise<void> {
-  let properties: Record<string, string>;
-  try {
-    properties = await catalog.loadNamespace(namespace, { signal });
-  } catch (error) {
-    noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
-  }
   const defaultLocation = namespaceLocationFor(catalog.warehouse, namespace);
-  const location = properties.location ?? defaultLocation;
-  const isDefaultLocation = properties.location === undefined ||
-    canonicalStorageLocation(properties.location) ===
-      canonicalStorageLocation(defaultLocation);
+  const isDefaultLocation = canonicalStorageLocation(location) ===
+    canonicalStorageLocation(defaultLocation);
   await assertNamespaceLocationAvailable(
     catalog,
     namespace,
@@ -207,16 +242,83 @@ async function readRegistrationMetadata(
   signal: AbortSignal,
 ): Promise<TableMetadata> {
   try {
-    const metadataSize = await fileIO.size?.(metadataLocation, signal);
-    if (metadataSize !== undefined && metadataSize > 64n * 1024n * 1024n) {
+    let bytes: Uint8Array;
+    if (fileIO.readBounded) {
+      bytes = await fileIO.readBounded(
+        metadataLocation,
+        maximumRegistrationMetadataBytes,
+        signal,
+      );
+    } else if (fileIO.size && fileIO.readRange) {
+      const metadataSize: unknown = await fileIO.size(
+        metadataLocation,
+        signal,
+      );
+      if (metadataSize === undefined) {
+        throw new HttpError(
+          404,
+          'Table metadata file not found',
+          'NoSuchTableException',
+        );
+      }
+      if (typeof metadataSize !== 'bigint' || metadataSize < 0n) {
+        throw new HttpError(
+          503,
+          'Unable to read table metadata safely',
+          'ServiceUnavailableException',
+        );
+      }
+      if (metadataSize > BigInt(maximumRegistrationMetadataBytes)) {
+        throw new HttpError(
+          413,
+          'Table metadata file is too large',
+          'PayloadTooLargeException',
+        );
+      }
+      bytes = await fileIO.readRange(
+        metadataLocation,
+        0n,
+        Number(metadataSize),
+        metadataSize,
+        signal,
+      );
+      if (BigInt(bytes.byteLength) !== metadataSize) {
+        throw new HttpError(
+          503,
+          'Unable to read table metadata safely',
+          'ServiceUnavailableException',
+        );
+      }
+    } else {
+      throw new HttpError(
+        503,
+        'Configured FileIO must support bounded metadata reads',
+        'ServiceUnavailableException',
+      );
+    }
+    if (!(bytes instanceof Uint8Array)) {
+      throw new HttpError(
+        503,
+        'Configured FileIO returned invalid table metadata bytes',
+        'ServiceUnavailableException',
+      );
+    }
+    if (bytes.byteLength > maximumRegistrationMetadataBytes) {
       throw new HttpError(
         413,
         'Table metadata file is too large',
         'PayloadTooLargeException',
       );
     }
-    return parseMetadata(await fileIO.read(metadataLocation, signal));
+    return parseMetadata(bytes);
   } catch (error) {
+    if (getIcebergErrorCode(error) === 'DATA_SIZE_LIMIT') {
+      throw new HttpError(
+        413,
+        'Table metadata file is too large',
+        'PayloadTooLargeException',
+      );
+    }
     noSuchResource(error, 'NoSuchTableException', 'Table metadata');
   }
 }
@@ -231,17 +333,27 @@ async function registerAndValidateTable(
 ): Promise<CatalogTableHandle> {
   let registered: CatalogTableHandle;
   try {
-    registered = await catalog.registerTable(id, metadataLocation, {
+    const options = {
       signal,
       overwrite,
-      validate: async (metadata, publishedLocation) => {
-        await validateTable(
-          id,
-          { metadata, metadataLocation: publishedLocation },
-          { signal },
-        );
-      },
-    });
+      ...(!backendValidatesTableMetadata(catalog) && {
+        validate: async (
+          metadata: TableMetadata,
+          publishedLocation: string,
+        ) => {
+          try {
+            await validateTable(
+              id,
+              { metadata, metadataLocation: publishedLocation },
+              { signal },
+            );
+          } catch (error) {
+            throw clientMetadataValidationFailure(error);
+          }
+        },
+      }),
+    };
+    registered = await catalog.registerTable(id, metadataLocation, options);
   } catch (error) {
     noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
   }

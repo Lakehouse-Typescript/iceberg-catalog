@@ -3,7 +3,7 @@ import type {
 } from 'iceberg-typescript/metadata';
 import { createMetadata } from 'iceberg-typescript/metadata';
 import type { CatalogTableHandle } from '../types.js';
-import { canAuthorize } from '../access-control.js';
+import { canAuthorize, hasResourceAuthorization } from '../access-control.js';
 import {
   assertWritePathsWithin,
   resolveWritePathProperties,
@@ -75,7 +75,8 @@ async function listNamespaceTables(
   namespace: string[],
 ): Promise<void> {
   const { options, pageSnapshots, url, signal, authorize, response } = context;
-  if (options.authorize) {
+  const authorizeResources = hasResourceAuthorization(options);
+  if (authorizeResources) {
     await authorize('read', { kind: 'namespace', namespace });
   }
   const listTablesPage = options.catalog.listTablesPage?.bind(
@@ -97,7 +98,7 @@ async function listNamespaceTables(
     ),
     isTableIdentifier,
     identifierKey,
-    options.authorize
+    authorizeResources
       ? {
           isAllowed: (table) => canAuthorize(authorize, {
             kind: 'table',
@@ -277,7 +278,6 @@ async function createPublishedNamespaceTable(
     request.location,
     signal,
     async (selectedLocation) => {
-      await assertNamespaceLocationUnchanged(context, request);
       return await publishCreatedTable(
         context,
         request,
@@ -434,29 +434,43 @@ async function publishCreatedTable(
 ) {
   const { options, signal, validateTable } = context;
   const catalog = options.catalog;
+  const preflightChecks: (() => Promise<void>)[] = [
+    () => assertNamespaceLocationUnchanged(context, request),
+  ];
   if (request.hasCustomNamespaceLocation) {
-    await assertNamespaceLocationAvailable(
+    preflightChecks.push(() => assertNamespaceLocationAvailable(
       catalog,
       request.id.namespace,
       request.namespaceLocation,
       false,
       signal,
-    );
+    ));
   }
-  await assertTableLocationWithinNamespace(
+  preflightChecks.push(() => assertTableLocationWithinNamespace(
     catalog.warehouse,
     request.namespaceLocation,
     selectedLocation,
-  );
-  await assertNoDeletedTableLocationOverlap(
+  ));
+  preflightChecks.push(() => assertNoDeletedTableLocationOverlap(
     catalog,
     options.fileIO,
     selectedLocation,
     undefined,
     signal,
-  );
+  ));
   if (selectedLocation !== request.location) {
-    await assertWritePathsWithin(selectedLocation, request.options.properties);
+    preflightChecks.push(() => assertWritePathsWithin(
+      selectedLocation,
+      request.options.properties,
+    ));
+  }
+  const preflightResults = await Promise.allSettled(
+    preflightChecks.map((check) => check()),
+  );
+  for (const result of preflightResults) {
+    if (result.status === 'rejected') {
+      throw result.reason;
+    }
   }
   const properties = resolveWritePathProperties(
     selectedLocation,

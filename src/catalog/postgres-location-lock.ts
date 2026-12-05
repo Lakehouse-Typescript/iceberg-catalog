@@ -11,6 +11,8 @@ import type {
 } from './types.js';
 import { awaitWithSignal } from '../shared/async-utils.js';
 
+const maximumLocationLocksPerQuery = 64;
+
 export async function acquireLocationLock(
   client: PostgreSQLClient,
   namespace: string,
@@ -19,13 +21,83 @@ export async function acquireLocationLock(
   signal: AbortSignal,
   onError: () => void,
 ): Promise<void> {
-  const lockFunction = lock.mode === 'shared'
-    ? 'pg_advisory_lock_shared'
-    : 'pg_advisory_lock';
-  const query = client.query(
-    `SELECT ${lockFunction}(hashtext($1), hashtext($2))`,
-    [namespace, JSON.stringify([catalogName, lock.key])],
+  await acquireLocationLocks(
+    client,
+    namespace,
+    catalogName,
+    [lock],
+    signal,
+    onError,
   );
+}
+
+function locationLockStatement(
+  namespace: string,
+  catalogName: string,
+  locks: readonly CatalogLocationLockRequest[],
+  action: 'acquire' | 'release',
+): { text: string; values: string[] } {
+  const values: string[] = [];
+  const ctes: string[] = [];
+  const lastLockName = action === 'acquire' ? 'new' : 'legacy';
+  for (const [index, lock] of locks.entries()) {
+    const mode = lock.mode === 'shared' ? '_shared' : '';
+    const functionName = action === 'acquire'
+      ? `pg_advisory_lock${mode}`
+      : `pg_advisory_unlock${mode}`;
+    const legacyNamespaceParameter = values.length + 1;
+    const legacyKeyParameter = values.length + 2;
+    const currentKeyParameter = values.length + 3;
+    values.push(
+      namespace,
+      JSON.stringify([catalogName, lock.key]),
+      JSON.stringify([namespace, catalogName, lock.key]),
+    );
+    const previousLockName = action === 'acquire' ? 'new' : 'legacy';
+    const previous = index === 0
+      ? ''
+      : ` FROM location_lock_${index - 1}_${previousLockName}`;
+    const legacyLockName = `location_lock_${index}_legacy`;
+    const currentLockName = `location_lock_${index}_new`;
+    const legacyLock =
+      `${legacyLockName} AS MATERIALIZED (` +
+      `SELECT ${functionName}(` +
+      `hashtext($${legacyNamespaceParameter}), ` +
+      `hashtext($${legacyKeyParameter})) AS acquired`;
+    const currentLock =
+      `${currentLockName} AS MATERIALIZED (` +
+      `SELECT ${functionName}(` +
+      `hashtextextended($${currentKeyParameter}, 0::bigint)) AS acquired`;
+    if (action === 'acquire') {
+      ctes.push(`${legacyLock}${previous})`);
+      ctes.push(`${currentLock} FROM ${legacyLockName})`);
+    } else {
+      ctes.push(`${currentLock}${previous})`);
+      ctes.push(`${legacyLock} FROM ${currentLockName})`);
+    }
+  }
+  return {
+    text: `WITH ${ctes.join(', ')} SELECT acquired FROM ` +
+      `location_lock_${locks.length - 1}_${lastLockName}`,
+    values,
+  };
+}
+
+async function acquireLocationLocks(
+  client: PostgreSQLClient,
+  namespace: string,
+  catalogName: string,
+  locks: readonly CatalogLocationLockRequest[],
+  signal: AbortSignal,
+  onError: () => void,
+): Promise<void> {
+  const statement = locationLockStatement(
+    namespace,
+    catalogName,
+    locks,
+    'acquire',
+  );
+  const query = client.query(statement.text, statement.values);
   const onAbort = () => onError();
   signal.addEventListener('abort', onAbort, { once: true });
   try {
@@ -38,10 +110,30 @@ export async function acquireLocationLock(
   }
 }
 
+async function releaseLocationLocks(
+  client: PostgreSQLClient,
+  namespace: string,
+  catalogName: string,
+  locks: readonly CatalogLocationLockRequest[],
+): Promise<void> {
+  const statement = locationLockStatement(
+    namespace,
+    catalogName,
+    locks,
+    'release',
+  );
+  await client.query(statement.text, statement.values);
+}
+
 export interface PostgreSQLLockScope {
   readonly client: PostgreSQLClient;
   readonly active: boolean;
   query(
+    text: string,
+    values?: unknown[],
+  ): ReturnType<PostgreSQLClient['query']>;
+  queryNamed(
+    name: string,
     text: string,
     values?: unknown[],
   ): ReturnType<PostgreSQLClient['query']>;
@@ -55,14 +147,7 @@ function createPostgreSQLLockScope(
 ): PostgreSQLLockScope {
   let acceptingQueries = true;
   const pendingQueries = new Set<Promise<unknown>>();
-  const query: PostgreSQLLockScope['query'] = (text, values) => {
-    if (!acceptingQueries) {
-      return Promise.reject(new IcebergError(
-        'INVALID_OPERATION',
-        'PostgreSQL lock scope is no longer active',
-      ));
-    }
-    const work = client.query(text, values);
+  const track = <T>(work: Promise<T>): Promise<T> => {
     pendingQueries.add(work);
     void work.then(
       () => pendingQueries.delete(work),
@@ -70,12 +155,37 @@ function createPostgreSQLLockScope(
     );
     return work;
   };
+  const query: PostgreSQLLockScope['query'] = (text, values) => {
+    if (!acceptingQueries) {
+      return Promise.reject(new IcebergError(
+        'INVALID_OPERATION',
+        'PostgreSQL lock scope is no longer active',
+      ));
+    }
+    return track(client.query(text, values));
+  };
+  const queryNamed: PostgreSQLLockScope['queryNamed'] = (
+    name,
+    text,
+    values,
+  ) => {
+    if (!acceptingQueries) {
+      return Promise.reject(new IcebergError(
+        'INVALID_OPERATION',
+        'PostgreSQL lock scope is no longer active',
+      ));
+    }
+    return track(client.queryNamed
+      ? client.queryNamed(name, text, values)
+      : client.query(text, values));
+  };
   return {
     client,
     get active() {
       return acceptingQueries;
     },
     query,
+    queryNamed,
     async stopAndDrain() {
       acceptingQueries = false;
       while (pendingQueries.size) {
@@ -113,6 +223,15 @@ export function scopedPostgreSQLPool(
         ? lockScope.query(text, values)
         : pool.query(text, values);
     },
+    queryNamed(name, text, values) {
+      const lockScope = scope.getStore();
+      if (lockScope?.active) {
+        return lockScope.queryNamed(name, text, values);
+      }
+      return pool.queryNamed
+        ? pool.queryNamed(name, text, values)
+        : pool.query(text, values);
+    },
     async connect() {
       const lockScope = scope.getStore();
       if (!lockScope?.active) {
@@ -120,6 +239,8 @@ export function scopedPostgreSQLPool(
       }
       return {
         query: (text, values) => lockScope.query(text, values),
+        queryNamed: (name, text, values) =>
+          lockScope.queryNamed(name, text, values),
         release: (destroy = false) => {
           if (destroy) {
             lockScope.markDestroy();
@@ -181,19 +302,27 @@ export function postgreSQLLocationLockSet(
     const acquired: typeof orderedLocks = [];
     let lockScope: PostgreSQLLockScope | undefined;
     try {
-      for (const lock of orderedLocks) {
+      for (
+        let offset = 0;
+        offset < orderedLocks.length;
+        offset += maximumLocationLocksPerQuery
+      ) {
         signal.throwIfAborted();
-        await acquireLocationLock(
+        const batch = orderedLocks.slice(
+          offset,
+          offset + maximumLocationLocksPerQuery,
+        );
+        await acquireLocationLocks(
           client,
           namespace,
           catalogName,
-          lock,
+          batch,
           signal,
           () => {
             destroy = true;
           },
         );
-        acquired.push(lock);
+        acquired.push(...batch);
       }
       signal.throwIfAborted();
       lockScope = createPostgreSQLLockScope(client, () => {
@@ -203,17 +332,26 @@ export function postgreSQLLocationLockSet(
     } finally {
       await lockScope?.stopAndDrain();
       if (!destroy) {
-        for (const lock of acquired.reverse()) {
-          const unlockFunction = lock.mode === 'shared'
-            ? 'pg_advisory_unlock_shared'
-            : 'pg_advisory_unlock';
+        const locksToRelease = [...acquired].reverse();
+        for (
+          let offset = 0;
+          offset < locksToRelease.length;
+          offset += maximumLocationLocksPerQuery
+        ) {
+          const batch = locksToRelease.slice(
+            offset,
+            offset + maximumLocationLocksPerQuery,
+          );
           try {
-            await client.query(
-              `SELECT ${unlockFunction}(hashtext($1), hashtext($2))`,
-              [namespace, JSON.stringify([catalogName, lock.key])],
+            await releaseLocationLocks(
+              client,
+              namespace,
+              catalogName,
+              batch,
             );
           } catch {
             destroy = true;
+            break;
           }
         }
       }

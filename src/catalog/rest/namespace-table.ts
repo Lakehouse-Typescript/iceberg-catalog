@@ -2,6 +2,7 @@ import type { TableMetadataCommitResult } from 'iceberg-typescript/sql';
 import { withCatalogLocationLockRequests } from '../security.js';
 import {
   assertSafeIdentifier,
+  loadNamespaceLocation,
   tableLocationLockRequests,
 } from '../locations.js';
 import {
@@ -27,6 +28,9 @@ import type {
 } from '../types.js';
 import { runIdempotentMutation } from './idempotency.js';
 import { tableResponseWithStorageCredentials } from './storage-vending.js';
+import { validateIndexedTableStorageLocation } from '../../metadata/guard.js';
+
+const indefiniteDeletionExpiry = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
 
 function metadataForSnapshotMode(
   url: URL,
@@ -81,8 +85,10 @@ export async function namespaceTableRoute(
   }
   switch (request.method) {
     case 'GET':
-    case 'HEAD':
       await getTable(context, id);
+      return;
+    case 'HEAD':
+      await headTable(context, id);
       return;
     case 'POST':
       await commitTable(context, id);
@@ -110,10 +116,16 @@ async function unregisterTable(
   await runIdempotentMutation(context, async (mutationContext) => {
     let result: TableMetadataCommitResult;
     try {
-      result = await unregister.call(options.catalog, id);
+      result = await unregister.call(options.catalog, id, {
+        signal: mutationContext.signal,
+      });
     } catch (error) {
       noSuchResource(error, 'NoSuchTableException', 'Table');
     }
+    await mutationContext.authorize.removeResourceGrants?.({
+      type: 'table',
+      identifier: id,
+    });
     mutationContext.signal.throwIfAborted();
     sendJson(mutationContext.response, 200, {
       metadata: result.metadata,
@@ -173,6 +185,32 @@ async function getTable(
   sendJson(response, 200, builtResponse.body, true);
 }
 
+async function headTable(
+  context: NamespaceRouteContext,
+  id: ReturnType<typeof identifier>,
+): Promise<void> {
+  const { response, options, signal, authorize } = context;
+  await authorize('read', { kind: 'table', identifier: id });
+  if (options.catalog.tableExists) {
+    let exists: boolean;
+    try {
+      exists = await options.catalog.tableExists(id, { signal });
+    } catch (error) {
+      noSuchResource(error, 'NoSuchTableException', 'Table');
+    }
+    if (!exists) {
+      throw new HttpError(
+        404,
+        'Table does not exist',
+        'NoSuchTableException',
+      );
+    }
+  } else {
+    await loadTableHandle(options.catalog, id, signal);
+  }
+  empty(response);
+}
+
 export { assertExpectedMetadataLocation } from './namespace-table-commit.js';
 
 async function deleteTable(
@@ -189,22 +227,27 @@ async function deleteTable(
       throw new HttpError(400, 'Invalid purgeRequested value');
     }
     const purge = purgeValue === 'true';
-    const retentionMs = options.softDelete === false
-      ? undefined
-      : options.softDelete?.retentionMs;
     const softDelete = catalog.softDeleteTabular;
-    if (
-      !purge && retentionMs !== undefined &&
-      (softDelete !== undefined || options.softDelete !== undefined)
-    ) {
-      if (!softDelete) {
+    if (!purge) {
+      await assertTableExistsBeforeDrop(catalog, id, signal);
+      if (options.softDelete === false) {
         throw new HttpError(
           406,
-          'This catalog backend does not support recoverable table deletion',
+          'Non-purge table deletion requires location reservation',
           'UnsupportedOperationException',
         );
       }
-      const expiresAt = Date.now() + retentionMs;
+      if (!softDelete) {
+        throw new HttpError(
+          406,
+          'This catalog backend cannot reserve dropped table locations',
+          'UnsupportedOperationException',
+        );
+      }
+      const retentionMs = options.softDelete?.retentionMs;
+      const expiresAt = retentionMs === undefined
+        ? indefiniteDeletionExpiry
+        : Date.now() + retentionMs;
       if (!Number.isSafeInteger(expiresAt)) {
         throw new HttpError(400, 'Invalid deletion expiry');
       }
@@ -218,6 +261,10 @@ async function deleteTable(
       if (!deleted) {
         throw new HttpError(404, 'Table not found', 'NoSuchTableException');
       }
+      await mutationContext.authorize.removeResourceGrants?.({
+        type: 'table',
+        identifier: id,
+      });
       signal.throwIfAborted();
       empty(response);
       return;
@@ -227,12 +274,35 @@ async function deleteTable(
       : undefined;
     const dropped = purgeDetails
       ? await purgeWithLocationLock(mutationContext, id, purgeDetails)
-      : await catalog.dropTable(id, false, { signal });
+      : await catalog.dropTable(id, { purge: false, signal });
     if (!dropped) {
       throw new HttpError(404, 'Table not found', 'NoSuchTableException');
     }
+    await mutationContext.authorize.removeResourceGrants?.({
+      type: 'table',
+      identifier: id,
+    });
     empty(response);
   });
+}
+
+async function assertTableExistsBeforeDrop(
+  catalog: NamespaceRouteContext['options']['catalog'],
+  id: ReturnType<typeof identifier>,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!catalog.tableExists) {
+    return;
+  }
+  let exists: boolean;
+  try {
+    exists = await catalog.tableExists(id, { signal });
+  } catch (error) {
+    noSuchResource(error, 'NoSuchTableException', 'Table');
+  }
+  if (!exists) {
+    throw new HttpError(404, 'Table not found', 'NoSuchTableException');
+  }
 }
 
 async function softDeleteTableWithLocationLock(
@@ -246,10 +316,14 @@ async function softDeleteTableWithLocationLock(
   const { options, signal } = context;
   const catalog = options.catalog;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const table = await loadTableHandle(catalog, id, signal);
+    const tableLocation = await loadTableStorageLocation(
+      catalog,
+      id,
+      signal,
+    );
     const lockRequests = await tableLocationLockRequests(
       catalog.warehouse,
-      table.metadata.location,
+      tableLocation,
     );
     const outcome = await withCatalogLocationLockRequests<
       SoftDeleteTableLocationOutcome
@@ -257,8 +331,12 @@ async function softDeleteTableWithLocationLock(
       catalog,
       signal,
       async () => {
-        const current = await loadTableHandle(catalog, id, signal);
-        if (current.metadata.location !== table.metadata.location) {
+        const currentLocation = await loadTableStorageLocation(
+          catalog,
+          id,
+          signal,
+        );
+        if (currentLocation !== tableLocation) {
           return { retry: true };
         }
         return {
@@ -269,7 +347,7 @@ async function softDeleteTableWithLocationLock(
             'table',
             expiresAt,
             undefined,
-            current.metadata.location,
+            currentLocation,
           )) !== undefined,
         };
       },
@@ -288,12 +366,38 @@ async function softDeleteTableWithLocationLock(
   );
 }
 
+async function loadTableStorageLocation(
+  catalog: NamespaceRouteContext['options']['catalog'],
+  id: ReturnType<typeof identifier>,
+  signal: AbortSignal,
+): Promise<string> {
+  if (catalog.listTableLocations) {
+    const [table] = await catalog.listTableLocations({
+      identifier: id,
+      signal,
+    });
+    if (
+      table?.identifier.name === id.name &&
+      table.identifier.namespace.length === id.namespace.length &&
+      table.identifier.namespace.every((part, index) =>
+        part === id.namespace[index]
+      ) &&
+      table.location !== undefined
+    ) {
+      return table.location;
+    }
+  }
+  const table = await loadTableHandle(catalog, id, signal);
+  return table.metadata.location;
+}
+
 type SoftDeleteTableLocationOutcome =
   | { retry: true }
   | { retry: false; deleted: boolean };
 
 interface PurgeDetails {
   location: string;
+  metadataLocation: string;
   purgeTable: NonNullable<
     NamespaceRouteContext['options']['catalog']['purgeTableScoped']
   >;
@@ -314,12 +418,50 @@ async function preparePurge(
       'UnsupportedOperationException',
     );
   }
+  if (catalog.listTableLocations) {
+    const [indexed] = await catalog.listTableLocations({
+      identifier: id,
+      signal,
+    });
+    if (
+      indexed?.identifier.name === id.name &&
+      indexed.identifier.namespace.length === id.namespace.length &&
+      indexed.identifier.namespace.every((part, index) =>
+        part === id.namespace[index]
+      ) &&
+      typeof indexed.location === 'string' &&
+      typeof indexed.metadataLocation === 'string'
+    ) {
+      const namespaceLocation = await loadNamespaceLocation(
+        catalog,
+        catalog.warehouse,
+        id.namespace,
+        signal,
+      );
+      await validateIndexedTableStorageLocation(
+        catalog.warehouse,
+        indexed,
+        namespaceLocation,
+      );
+      const lockRequests = await tableLocationLockRequests(
+        catalog.warehouse,
+        indexed.location,
+      );
+      return {
+        location: indexed.location,
+        metadataLocation: indexed.metadataLocation,
+        purgeTable,
+        lockRequests,
+      };
+    }
+  }
   const table = await loadValidatedTable(catalog, id, signal, validateTable);
   const location = table.metadata.location;
+  const metadataLocation = table.metadataLocation;
   const lockRequests = catalog.listTableLocations
     ? await tableLocationLockRequests(catalog.warehouse, location)
     : [];
-  return { location, purgeTable, lockRequests };
+  return { location, metadataLocation, purgeTable, lockRequests };
 }
 
 async function purgeWithLocationLock(
@@ -335,7 +477,10 @@ async function purgeWithLocationLock(
       options.catalog,
       id,
       details.location,
-      { signal },
+      {
+        signal,
+        expectedMetadataLocation: details.metadataLocation,
+      },
     ),
     options.catalogLocationLock,
     options.catalogLocationLockSet,

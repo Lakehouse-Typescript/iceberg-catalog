@@ -9,7 +9,6 @@ import {
   isFilesystemNotFound,
   type HttpResponseWriter,
   requiredString,
-  sendJson,
 } from '../../shared/http-utils.js';
 import { isRecord, isStringArray } from '../../shared/value-utils.js';
 import { catalogFunctions } from '../function-capability.js';
@@ -61,6 +60,33 @@ const baseRestEndpoints = [
   'POST /v1/{prefix}/namespaces/{namespace}/register',
   'POST /v1/{prefix}/tables/rename',
 ];
+
+interface CachedConfigResponse {
+  signature: ConfigResponseSignature;
+  body: Buffer;
+}
+
+interface ConfigResponseSignature {
+  prefix: string;
+  hasIdempotency: boolean;
+  idempotencyLifetime: string;
+  pageSize: number;
+  hasScanPlanning: boolean;
+  startSnapshotInclusive: boolean;
+  hasPlanStore: boolean;
+  remoteSigningEnabled: boolean;
+  reportsMetrics: boolean;
+  loadsStorageCredentials: boolean;
+  unregistersTables: boolean;
+  commitsMetadataTransactions: boolean;
+  hasFunctions: boolean;
+  hasViews: boolean;
+}
+
+const cachedConfigResponses = new WeakMap<
+  IcebergServerOptions,
+  CachedConfigResponse
+>();
 
 function restEndpoints(options: IcebergServerOptions): string[] {
   const scanPlanning = options.scanPlanning || undefined;
@@ -292,26 +318,123 @@ export function sendConfig(
   response: HttpResponseWriter,
   options: IcebergServerOptions,
 ): void {
-  sendJson(response, 200, {
-    overrides: options.prefix ? { prefix: options.prefix } : {},
-    ...(options.idempotency && {
-      'idempotency-key-lifetime': options.idempotency.keyLifetime ?? 'PT30M',
-    }),
-    defaults: {
-      'namespace-separator': encodeURIComponent(defaultNamespaceSeparator),
-      'rest-page-size': String(Math.min(
-        options.limits?.rest?.defaultPageSize ?? 100,
-        options.limits?.rest?.maxPageSize ?? 1000,
-      )),
-      ...(options.scanPlanning && {
-        'rest-scan-planning.start-snapshot-inclusive': String(
-          options.scanPlanning.startSnapshotInclusive ?? true,
-        ),
+  let cached = cachedConfigResponses.get(options);
+  if (!cached || !matchesConfigResponseSignature(cached.signature, options)) {
+    const payload = {
+      overrides: options.prefix ? { prefix: options.prefix } : {},
+      ...(options.idempotency && {
+        'idempotency-key-lifetime':
+          options.idempotency.keyLifetime ?? 'PT30M',
       }),
-      ...(options.signStorageRequest && {
-        's3.remote-signing-enabled': 'true',
-      }),
-    },
-    endpoints: restEndpoints(options),
+      defaults: {
+        'namespace-separator': encodeURIComponent(defaultNamespaceSeparator),
+        'rest-page-size': String(Math.min(
+          options.limits?.rest?.defaultPageSize ?? 100,
+          options.limits?.rest?.maxPageSize ?? 1000,
+        )),
+        ...(options.scanPlanning && {
+          'rest-scan-planning.start-snapshot-inclusive': String(
+            options.scanPlanning.startSnapshotInclusive ?? true,
+          ),
+        }),
+        ...(options.signStorageRequest && {
+          's3.remote-signing-enabled': 'true',
+        }),
+      },
+      endpoints: restEndpoints(options),
+    };
+    cached = {
+      signature: configResponseSignature(options),
+      body: Buffer.from(JSON.stringify(payload)),
+    };
+    cachedConfigResponses.set(options, cached);
+  }
+  response.writeHead(200, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': cached.body.byteLength,
   });
+  response.end(cached.body);
+}
+
+function configResponseSignature(
+  options: IcebergServerOptions,
+): ConfigResponseSignature {
+  const scanPlanning = options.scanPlanning || undefined;
+  return {
+    prefix: options.prefix ?? '',
+    hasIdempotency: options.idempotency !== undefined,
+    idempotencyLifetime: options.idempotency?.keyLifetime ?? 'PT30M',
+    pageSize: Math.min(
+      options.limits?.rest?.defaultPageSize ?? 100,
+      options.limits?.rest?.maxPageSize ?? 1000,
+    ),
+    hasScanPlanning: scanPlanning !== undefined,
+    startSnapshotInclusive: scanPlanning?.startSnapshotInclusive ?? true,
+    hasPlanStore: Boolean(scanPlanning?.store),
+    remoteSigningEnabled: Boolean(options.signStorageRequest),
+    reportsMetrics: Boolean(options.reportMetrics),
+    loadsStorageCredentials: Boolean(options.loadStorageCredentials),
+    unregistersTables: Boolean(options.catalog.unregisterTable),
+    commitsMetadataTransactions: Boolean(
+      options.catalog.commitTableMetadataTransaction,
+    ),
+    hasFunctions: Boolean(catalogFunctions(options.catalog)),
+    hasViews: Boolean(catalogViews(options.catalog)),
+  };
+}
+
+function matchesConfigResponseSignature(
+  signature: ConfigResponseSignature,
+  options: IcebergServerOptions,
+): boolean {
+  const scanPlanning = options.scanPlanning || undefined;
+  return matchesConfigRequestSettings(signature, options, scanPlanning) &&
+    matchesConfigServiceFeatures(signature, options) &&
+    matchesConfigCatalogCapabilities(signature, options);
+}
+
+function matchesConfigRequestSettings(
+  signature: ConfigResponseSignature,
+  options: IcebergServerOptions,
+  scanPlanning: Exclude<
+    IcebergServerOptions['scanPlanning'],
+    false | undefined
+  > | undefined,
+): boolean {
+  return signature.prefix === (options.prefix ?? '') &&
+    signature.hasIdempotency === (options.idempotency !== undefined) &&
+    signature.idempotencyLifetime ===
+      (options.idempotency?.keyLifetime ?? 'PT30M') &&
+    signature.pageSize === Math.min(
+      options.limits?.rest?.defaultPageSize ?? 100,
+      options.limits?.rest?.maxPageSize ?? 1000,
+    ) &&
+    signature.hasScanPlanning === (scanPlanning !== undefined) &&
+    signature.startSnapshotInclusive ===
+      (scanPlanning?.startSnapshotInclusive ?? true) &&
+    signature.hasPlanStore === Boolean(scanPlanning?.store);
+}
+
+function matchesConfigServiceFeatures(
+  signature: ConfigResponseSignature,
+  options: IcebergServerOptions,
+): boolean {
+  return signature.remoteSigningEnabled === Boolean(
+    options.signStorageRequest,
+  ) &&
+    signature.reportsMetrics === Boolean(options.reportMetrics) &&
+    signature.loadsStorageCredentials ===
+      Boolean(options.loadStorageCredentials);
+}
+
+function matchesConfigCatalogCapabilities(
+  signature: ConfigResponseSignature,
+  options: IcebergServerOptions,
+): boolean {
+  return signature.unregistersTables ===
+      Boolean(options.catalog.unregisterTable) &&
+    signature.commitsMetadataTransactions ===
+      Boolean(options.catalog.commitTableMetadataTransaction) &&
+    signature.hasFunctions === Boolean(catalogFunctions(options.catalog)) &&
+    signature.hasViews === Boolean(catalogViews(options.catalog));
 }

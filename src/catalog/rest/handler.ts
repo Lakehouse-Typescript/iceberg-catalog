@@ -1,4 +1,5 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import type { HttpStreamingResponse } from '../../shared/http-utils.js';
 import type {
   CatalogPrincipal,
   IcebergServerOptions,
@@ -15,6 +16,7 @@ import type {
   NamespaceRouteContext,
 } from './context.js';
 import { namespaceRoute } from './namespace-route.js';
+import { hasResourceAuthorization } from '../access-control.js';
 import { renameTableRoute } from './rename-table.js';
 import { renameViewRoute } from './namespace-views.js';
 import { transactionsRoute } from './transactions.js';
@@ -51,7 +53,7 @@ export interface RestRequestContext {
 
 export async function handleRestRequest(
   request: IncomingMessage,
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   context: RestRequestContext,
 ): Promise<boolean> {
   try {
@@ -77,6 +79,7 @@ export async function handleRestRequest(
         response,
         url: context.url,
         options: context.options,
+        principal: context.principal,
         authorize: context.authorize,
         signal: context.signal,
       };
@@ -104,14 +107,14 @@ export async function handleRestRequest(
 
 async function handleParsedRoute(
   request: IncomingMessage,
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   context: RestRequestContext,
   unprefixedPath: string[],
   url: URL,
 ): Promise<boolean> {
   const { options } = context;
   if (isConfigRoute(unprefixedPath, request)) {
-    if (options.authorize) {
+    if (hasResourceAuthorization(options)) {
       await context.authorize('read', { kind: 'catalog' });
     }
     sendConfig(response, options);

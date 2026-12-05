@@ -20,8 +20,16 @@ export async function assertNoDeletedTableLocationOverlap(
   location: string,
   metadataLocation: string | undefined,
   signal: AbortSignal,
+  requireDeletionHistory = false,
 ): Promise<void> {
   const listPage = catalog.listDeletedTabularsPage;
+  if (requireDeletionHistory && (!catalog.softDeleteTabular || !listPage)) {
+    throw new HttpError(
+      501,
+      'Safe table registration requires dropped table location history',
+      'UnsupportedOperationException',
+    );
+  }
   if (!listPage) {
     if (catalog.softDeleteTabular) {
       throw new HttpError(
@@ -34,6 +42,67 @@ export async function assertNoDeletedTableLocationOverlap(
   }
 
   const storage = fileIO ?? localFileIO;
+  const listOverlappingLocations =
+    catalog.listDeletedTabularsOverlappingLocations;
+  if (listOverlappingLocations) {
+    let candidates: readonly DeletedCatalogTabular[] | undefined;
+    try {
+      candidates = await listOverlappingLocations.call(catalog, {
+        locations: metadataLocation === undefined
+          ? [location]
+          : [location, metadataLocation],
+        signal,
+      });
+    } catch (error) {
+      if (signal.aborted) {
+        throw signal.reason ?? error;
+      }
+      throw new HttpError(
+        503,
+        'Unable to verify deleted table storage locations',
+        'ServiceUnavailableException',
+      );
+    }
+    if (candidates !== undefined) {
+      const deletedTables = candidates.filter(
+        (deleted) => deleted.type === 'table',
+      );
+      if (deletedTables.length > maximumDeletedTableLocationChecks) {
+        throw new HttpError(
+          503,
+          'Deleted table location verification limit exceeded',
+          'ServiceUnavailableException',
+        );
+      }
+      await assertNoDeletedTableLocationMatches(
+        storage,
+        catalog.warehouse,
+        location,
+        metadataLocation,
+        deletedTables,
+        signal,
+      );
+      return;
+    }
+  }
+  await assertNoDeletedTableLocationsInPages(
+    catalog,
+    listPage,
+    storage,
+    location,
+    metadataLocation,
+    signal,
+  );
+}
+
+async function assertNoDeletedTableLocationsInPages(
+  catalog: IcebergCatalogBackend,
+  listPage: NonNullable<IcebergCatalogBackend['listDeletedTabularsPage']>,
+  storage: FileIO,
+  location: string,
+  metadataLocation: string | undefined,
+  signal: AbortSignal,
+): Promise<void> {
   const seenTokens = new Set<string>();
   let pageToken = '';
   let checked = 0;
@@ -68,43 +137,14 @@ export async function assertNoDeletedTableLocationOverlap(
         'ServiceUnavailableException',
       );
     }
-    for (
-      let offset = 0;
-      offset < deletedTables.length;
-      offset += deletedTableCheckConcurrency
-    ) {
-      await Promise.all(deletedTables.slice(
-        offset,
-        offset + deletedTableCheckConcurrency,
-      ).map(async (deleted) => {
-        try {
-          if (await overlapsDeletedTableStorage(
-            storage,
-            catalog.warehouse,
-            location,
-            metadataLocation,
-            deleted,
-            signal,
-          )) {
-            throw new HttpError(
-              400,
-              'Table locations cannot overlap another catalog table',
-              'BadRequestException',
-              'INVALID_ARGUMENT',
-            );
-          }
-        } catch (error) {
-          if (error instanceof HttpError || signal.aborted) {
-            throw error;
-          }
-          throw new HttpError(
-            503,
-            'Unable to verify deleted table storage locations',
-            'ServiceUnavailableException',
-          );
-        }
-      }));
-    }
+    await assertNoDeletedTableLocationMatches(
+      storage,
+      catalog.warehouse,
+      location,
+      metadataLocation,
+      deletedTables,
+      signal,
+    );
     const nextPageToken = page.nextPageToken;
     if (nextPageToken === null) {
       return;
@@ -118,6 +158,53 @@ export async function assertNoDeletedTableLocationOverlap(
     }
     seenTokens.add(nextPageToken);
     pageToken = nextPageToken;
+  }
+}
+
+async function assertNoDeletedTableLocationMatches(
+  storage: FileIO,
+  warehouse: string,
+  location: string,
+  metadataLocation: string | undefined,
+  deletedTables: readonly DeletedCatalogTabular[],
+  signal: AbortSignal,
+): Promise<void> {
+  for (
+    let offset = 0;
+    offset < deletedTables.length;
+    offset += deletedTableCheckConcurrency
+  ) {
+    await Promise.all(deletedTables.slice(
+      offset,
+      offset + deletedTableCheckConcurrency,
+    ).map(async (deleted) => {
+      try {
+        if (await overlapsDeletedTableStorage(
+          storage,
+          warehouse,
+          location,
+          metadataLocation,
+          deleted,
+          signal,
+        )) {
+          throw new HttpError(
+            400,
+            'Table locations cannot overlap another catalog table',
+            'BadRequestException',
+            'INVALID_ARGUMENT',
+          );
+        }
+      } catch (error) {
+        if (error instanceof HttpError || signal.aborted) {
+          throw error;
+        }
+        throw new HttpError(
+          503,
+          'Unable to verify deleted table storage locations',
+          'ServiceUnavailableException',
+        );
+      }
+    }));
   }
 }
 

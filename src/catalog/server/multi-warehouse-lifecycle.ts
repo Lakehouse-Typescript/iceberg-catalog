@@ -1,6 +1,7 @@
 import { locationsOverlap } from '../locations.js';
 import type { IcebergServerOptions } from '../types.js';
 import type { createRequestHandler } from './request-handler.js';
+import type { createFetchRequestHandler } from './fetch-handler.js';
 import type { RequestContext } from './request-context.js';
 import type { ServerRuntimeState } from './state.js';
 
@@ -8,6 +9,7 @@ export interface PreparedCatalogRuntime {
   options: IcebergServerOptions;
   state: ServerRuntimeState;
   handler: ReturnType<typeof createRequestHandler>;
+  fetchHandler: ReturnType<typeof createFetchRequestHandler>;
   context: RequestContext;
   requestTimeoutMs: number;
   shutdownTimeoutMs: number;

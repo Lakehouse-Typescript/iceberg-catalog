@@ -1,4 +1,5 @@
 import type { DeletedCatalogTabular } from 'iceberg-typescript/sql';
+import type { CatalogPrincipal } from '../types.js';
 import type {
   CatalogManagementAction,
 } from '../management-types.js';
@@ -31,7 +32,7 @@ const maximumRestoreLookupPages = 100_000;
 type DeletedTabularManagementContext = Pick<
   NamespaceRouteContext,
   'request' | 'response' | 'url' | 'options' | 'authorize' | 'signal'
->;
+> & { principal: CatalogPrincipal };
 
 export async function deletedTabularManagementRoute(
   context: DeletedTabularManagementContext,
@@ -303,6 +304,7 @@ async function authorizeManagementAction(
   }
   const allowed = await authorize({
     request: createServerFetchRequest(context),
+    principal: context.principal,
     action,
     warehouseId: context.options.catalog.name,
     catalogId: context.options.catalog.name,

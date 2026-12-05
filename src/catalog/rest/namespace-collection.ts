@@ -1,4 +1,4 @@
-import { canAuthorize } from '../access-control.js';
+import { canAuthorize, hasResourceAuthorization } from '../access-control.js';
 import {
   assertLocationWithin,
   assertSafeNamespace,
@@ -51,7 +51,8 @@ export async function namespaceCollectionRoute(
 async function listNamespaces(context: NamespaceRouteContext): Promise<void> {
   const { options, pageSnapshots, url, signal, authorize, response } = context;
   const parent = namespaceQuery(url.searchParams.get('parent'));
-  if (parent.length && options.authorize) {
+  const authorizeResources = hasResourceAuthorization(options);
+  if (parent.length && authorizeResources) {
     await authorize('read', { kind: 'namespace', namespace: parent });
   }
   const listNamespacesPage = options.catalog.listNamespacesPage?.bind(
@@ -76,7 +77,7 @@ async function listNamespaces(context: NamespaceRouteContext): Promise<void> {
     ),
     isNamespace,
     (namespace) => namespace,
-    options.authorize
+    authorizeResources
       ? {
           isAllowed: (namespace) => canAuthorize(authorize, {
             kind: 'namespace',
@@ -160,15 +161,11 @@ async function createNamespace(context: NamespaceRouteContext): Promise<void> {
           createProperties,
           { signal: mutationSignal },
         );
-        const storedProperties = await mutationOptions.catalog.loadNamespace(
-          namespace,
-          { signal: mutationSignal },
-        );
         sendJson(mutationResponse, 200, {
           namespace,
           properties: {
-            ...storedProperties,
-            location: storedProperties.location ?? location,
+            ...createProperties,
+            location: createProperties.location ?? location,
           },
         });
       },

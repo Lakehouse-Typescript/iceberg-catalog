@@ -1,4 +1,4 @@
-import type { ServerResponse } from 'node:http';
+import type { HttpStreamingResponse } from '../../shared/http-utils.js';
 import type { SqlRow, SqlSession } from 'iceberg-sql';
 import { encodeSqlValue } from './codec.js';
 import { HttpError } from '../../shared/http-utils.js';
@@ -8,7 +8,7 @@ type SqlStreamResult = Awaited<ReturnType<SqlSession['stream']>>;
 const maximumSqlJsonChunkChars = 16 * 1024;
 
 export function writeSqlChunk(
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   chunk: string,
   signal: AbortSignal,
 ): Promise<boolean> {
@@ -54,7 +54,7 @@ export function writeSqlChunk(
 }
 
 export function writeSqlLine(
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   payload: unknown,
   signal: AbortSignal,
 ): Promise<boolean> {
@@ -62,7 +62,7 @@ export function writeSqlLine(
 }
 
 function destroyAbortedResponse(
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   signal: AbortSignal,
 ): void {
   if (signal.aborted && !response.destroyed && !response.writableEnded) {
@@ -76,7 +76,7 @@ function destroyAbortedResponse(
 }
 
 export async function writeSqlJsonResult(
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   columns: readonly unknown[],
   rows: readonly SqlRow[],
   signal: AbortSignal,
@@ -165,7 +165,7 @@ interface StreamRowsResult {
 }
 
 async function writeStreamRows(
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   iterator: AsyncIterator<SqlRow, unknown, unknown>,
   maximumRows: number,
   signal: AbortSignal,
@@ -203,7 +203,7 @@ function closeIterator(
 }
 
 export async function writeSqlStream(
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   streamResult: SqlStreamResult,
   maximumRows: number,
   signal: AbortSignal,
@@ -235,8 +235,10 @@ export async function writeSqlStream(
       const written = await writeSqlLine(response, {
         type: 'error',
         error: {
-          code: 'LIMIT_EXCEEDED',
+          code: 422,
+          sqlCode: 'LIMIT_EXCEEDED',
           message: `Query result exceeded its row limit of ${maximumRows}`,
+          type: 'UnprocessableEntityException',
         },
       }, signal);
       if (written && !response.destroyed) {
