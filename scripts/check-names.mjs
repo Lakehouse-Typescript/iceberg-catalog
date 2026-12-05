@@ -16,6 +16,12 @@ const pascalCase = /^[A-Z][a-zA-Z0-9]*$/u;
 const upperSnakeCase = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/u;
 const unusedBinding = /^_(?:[a-z][a-zA-Z0-9]*)?$/u;
 const acronymCase = /[a-z0-9](?:ID|UUID|URL)(?:[A-Z]|$)|Io(?:[A-Z]|$)/u;
+const nodeStreamLifecycleMethods = new Set([
+  '_destroy',
+  '_final',
+  '_read',
+  '_write',
+]);
 
 function report(message) {
   console.error(message);
@@ -88,6 +94,14 @@ function checkDeclaration(source, node) {
     (ts.isClassLike(node.parent) &&
       (ts.isMethodDeclaration(node) || ts.isAccessor(node)))
   ) {
+    if (
+      ts.isMethodDeclaration(node) &&
+      ts.hasSyntacticModifier(node, ts.ModifierFlags.Override) &&
+      ts.isIdentifier(node.name) &&
+      nodeStreamLifecycleMethods.has(node.name.text)
+    ) {
+      return;
+    }
     checkName(source, node.name, [camelCase], 'a nonstandard function name');
   } else if (ts.isPropertyDeclaration(node)) {
     const patterns = ts.hasSyntacticModifier(node, ts.ModifierFlags.Readonly)

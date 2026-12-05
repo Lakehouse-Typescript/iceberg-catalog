@@ -39,12 +39,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-typescript
-          ref: c06c64e9d008ee7c0c95a50d0db94b92ff3650de
+          ref: 06e001ea54011013d40a7f95bd91bfe421e6b772
           path: iceberg-typescript
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-sql
-          ref: b08abbd551efc2ed904e7e7f395ffa22515e9c86
+          ref: fe2c0095ea4c87dee800109222c9857c35267c27
           path: iceberg-sql
       - uses: actions/setup-node@v4
         with:
@@ -92,12 +92,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-typescript
-          ref: c06c64e9d008ee7c0c95a50d0db94b92ff3650de
+          ref: 06e001ea54011013d40a7f95bd91bfe421e6b772
           path: iceberg-typescript
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-sql
-          ref: b08abbd551efc2ed904e7e7f395ffa22515e9c86
+          ref: fe2c0095ea4c87dee800109222c9857c35267c27
           path: iceberg-sql
       - uses: actions/setup-node@v4
         with:
@@ -135,12 +135,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-typescript
-          ref: c06c64e9d008ee7c0c95a50d0db94b92ff3650de
+          ref: 06e001ea54011013d40a7f95bd91bfe421e6b772
           path: iceberg-typescript
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-sql
-          ref: b08abbd551efc2ed904e7e7f395ffa22515e9c86
+          ref: fe2c0095ea4c87dee800109222c9857c35267c27
           path: iceberg-sql
       - uses: actions/checkout@v4
         with:
@@ -188,12 +188,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-typescript
-          ref: c06c64e9d008ee7c0c95a50d0db94b92ff3650de
+          ref: 06e001ea54011013d40a7f95bd91bfe421e6b772
           path: iceberg-typescript
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-sql
-          ref: b08abbd551efc2ed904e7e7f395ffa22515e9c86
+          ref: fe2c0095ea4c87dee800109222c9857c35267c27
           path: iceberg-sql
       - run: docker build --file iceberg-catalog/Dockerfile --tag iceberg-catalog-ci .
 
@@ -213,12 +213,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-typescript
-          ref: c06c64e9d008ee7c0c95a50d0db94b92ff3650de
+          ref: 06e001ea54011013d40a7f95bd91bfe421e6b772
           path: iceberg-typescript
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/iceberg-sql
-          ref: b08abbd551efc2ed904e7e7f395ffa22515e9c86
+          ref: fe2c0095ea4c87dee800109222c9857c35267c27
           path: iceberg-sql
       - uses: actions/checkout@v4
         with:

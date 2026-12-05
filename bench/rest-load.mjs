@@ -562,10 +562,14 @@ async function runPhase(
 ) {
   const samples = emptySamples();
   const deferredCleanups = [];
+  const clientSetupIterations = positiveNumber(
+    String(workload.clientSetupIterations ?? 1),
+    'clientSetupIterations',
+  );
   const clientFixtures = await Promise.all(Array.from(
     { length: concurrency },
     async (_, clientId) => {
-      const variables = {
+      const fixtureVariables = {
         ...service.variables,
         ...service.activeVariables,
         ...workload.variables,
@@ -577,26 +581,40 @@ async function runPhase(
       const setup = workload.clientSetupByService?.[serviceName] ??
         workload.clientSetup ?? [];
       let setupSucceeded = true;
-      for (const step of asArray(setup)) {
-        try {
-          if (!await executeStep(
-            service,
-            agents,
-            step,
-            workload,
-            variables,
-            timeoutMs,
-            emptySamples(),
-          )) {
+      for (
+        let iteration = 0;
+        iteration < clientSetupIterations && setupSucceeded;
+        iteration += 1
+      ) {
+        const variables = {
+          ...fixtureVariables,
+          iteration,
+          unique: workload.clientScopedUnique === true
+            ? fixtureVariables.unique
+            : `bench-${runId}-${clientId}-${iteration}`,
+        };
+        for (const step of asArray(setup)) {
+          try {
+            if (!await executeStep(
+              service,
+              agents,
+              step,
+              workload,
+              variables,
+              timeoutMs,
+              emptySamples(),
+            )) {
+              setupSucceeded = false;
+              break;
+            }
+          } catch {
             setupSucceeded = false;
             break;
           }
-        } catch {
-          setupSucceeded = false;
-          break;
         }
+        Object.assign(fixtureVariables, variables);
       }
-      return { variables, setupSucceeded };
+      return { variables: fixtureVariables, setupSucceeded, clientId };
     },
   ));
   if (collect) {
@@ -660,24 +678,41 @@ async function runPhase(
   }
   const clientCleanup = workload.clientCleanupByService?.[serviceName] ??
     workload.clientCleanup ?? [];
+  const clientCleanupIterations = positiveNumber(
+    String(workload.clientCleanupIterations ?? clientSetupIterations),
+    'clientCleanupIterations',
+  );
   const clientCleanupResults = await Promise.all(clientFixtures.map(
     async (fixture) => {
       let succeeded = true;
-      for (const step of asArray(clientCleanup)) {
-        try {
-          if (!await executeStep(
-            service,
-            agents,
-            step,
-            workload,
-            fixture.variables,
-            timeoutMs,
-            emptySamples(),
-          )) {
+      for (
+        let iteration = 0;
+        iteration < clientCleanupIterations;
+        iteration += 1
+      ) {
+        const variables = {
+          ...fixture.variables,
+          iteration,
+          unique: workload.clientScopedUnique === true
+            ? fixture.variables.unique
+            : `bench-${runId}-${fixture.clientId}-${iteration}`,
+        };
+        for (const step of asArray(clientCleanup)) {
+          try {
+            if (!await executeStep(
+              service,
+              agents,
+              step,
+              workload,
+              variables,
+              timeoutMs,
+              emptySamples(),
+            )) {
+              succeeded = false;
+            }
+          } catch {
             succeeded = false;
           }
-        } catch {
-          succeeded = false;
         }
       }
       return succeeded;

@@ -101,6 +101,10 @@ a sequence before purging the fixture after the phase. Workload 29 prepares
 one table per client and runs one rename/drop sequence. Fixture creation and
 cleanup stay outside each timed request window.
 
+Workload 7 cleans up created namespaces after each phase. Workload 10 prepares
+a batch of empty namespaces before timing and removes any unused fixtures after
+the phase.
+
 Run a short pilot with:
 
 ```sh

@@ -37,6 +37,7 @@ const createNamespace = {
 const deleteUniqueNamespace = {
   method: 'DELETE',
   route: 'namespaceUnique',
+  successStatuses: [200, 204, 404],
 };
 
 const setTableProperties = {
@@ -216,6 +217,7 @@ export function createWorkloads() {
     ], { fixture: '10000 descendants below a four-level namespace' }),
     createWorkload('07-namespace-create', [createNamespace], {
       cleanup: [deleteUniqueNamespace],
+      cleanupAfterPhase: true,
     }),
     createWorkload('08-namespace-lookup', [
       { method: 'GET', route: 'namespaceDetail' },
@@ -231,7 +233,13 @@ export function createWorkloads() {
     createWorkload('10-empty-namespace-delete', [{
       method: 'DELETE',
       route: 'namespaceUnique',
-    }], { setup: [createNamespace] }),
+    }], {
+      clientSetup: [createNamespace],
+      clientSetupIterations: 128,
+      clientCleanup: [deleteUniqueNamespace],
+      clientCleanupIterations: 128,
+      maximumIterations: 128,
+    }),
     createWorkload('11-empty-table-listing', [
       { method: 'GET', route: 'tableList' },
     ], { variables: { namespace: 'bench-empty-tables' } }),
@@ -358,6 +366,54 @@ export function createWorkloads() {
       },
     ], {
       clientScopedUnique: true,
+      stepsByService: {
+        'iceberg-catalog': [
+          {
+            method: 'POST',
+            route: 'tableRegister',
+            body: {
+              name: '{{unique}}',
+              'metadata-location': '{{registerMetadataLocation}}',
+            },
+          },
+          { method: 'POST', route: 'tableUnregister' },
+        ],
+      },
+      clientSetupByService: {
+        'iceberg-catalog': [
+          {
+            method: 'POST',
+            route: 'tableCreate',
+            body: { name: '{{unique}}-source', schema: primitiveSchema },
+            capture: {
+              registerMetadataLocation: '$body:$.metadata-location',
+            },
+          },
+          { method: 'POST', route: 'tableSourceUnregister' },
+        ],
+      },
+      clientCleanupByService: {
+        'iceberg-catalog': [
+          {
+            method: 'POST',
+            route: 'tableUnregister',
+            successStatuses: [200, 204, 404],
+          },
+          {
+            method: 'POST',
+            route: 'tableRegister',
+            body: {
+              name: '{{unique}}-source',
+              'metadata-location': '{{registerMetadataLocation}}',
+            },
+          },
+          {
+            method: 'DELETE',
+            route: 'tableSourceUnique',
+            query: { purgeRequested: 'true' },
+          },
+        ],
+      },
       clientSetup: [
         {
           method: 'POST',

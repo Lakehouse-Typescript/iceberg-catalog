@@ -38,6 +38,8 @@
         "tableUniqueRenamed": "/v1/namespaces/analytics/tables/{{unique}}-renamed",
         "tableRegister": "/v1/namespaces/analytics/register",
         "tableSourceUnique": "/v1/namespaces/analytics/tables/{{unique}}-source",
+        "tableUnregister": "/v1/namespaces/analytics/tables/{{unique}}/unregister",
+        "tableSourceUnregister": "/v1/namespaces/analytics/tables/{{unique}}-source/unregister",
         "tableRename": "/v1/tables/rename"
       },
       "variables": {
