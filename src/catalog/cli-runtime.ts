@@ -23,6 +23,7 @@ import type {
   CatalogMetricsReporter,
   CatalogStorageCredentialVendor,
   CatalogStorageRequestSigner,
+  ServerLogger,
 } from './types.js';
 import { isRecord } from '../shared/value-utils.js';
 import {
@@ -44,6 +45,7 @@ export interface IcebergCatalogCliExtension {
   ) => WritableFileIO & CatalogFileIO | Promise<WritableFileIO & CatalogFileIO>;
   authenticate?: Authenticate;
   authorize?: Authorize;
+  logger?: ServerLogger;
   loadStorageCredentials?: CatalogStorageCredentialVendor;
   signStorageRequest?: CatalogStorageRequestSigner;
   reportMetrics?: CatalogMetricsReporter;
@@ -99,6 +101,7 @@ function isCliExtension(
     'fileIOForWarehouse',
     'authenticate',
     'authorize',
+    'logger',
     'loadStorageCredentials',
     'signStorageRequest',
     'reportMetrics',
@@ -145,8 +148,38 @@ export function createPostgreSQLPool(
       : '';
     process.stderr.write(`PostgreSQL pool client error${code}\n`);
   });
+  const catalogPool: PostgreSQLPool = {
+    query(text, values) {
+      return pool.query(text, values);
+    },
+    queryNamed(name, text, values) {
+      return pool.query<Record<string, unknown>, unknown[]>({
+        name,
+        text,
+        ...(values === undefined ? {} : { values }),
+      });
+    },
+    async connect() {
+      const client = await pool.connect();
+      return {
+        query(text, values) {
+          return client.query(text, values);
+        },
+        queryNamed(name, text, values) {
+          return client.query<Record<string, unknown>, unknown[]>({
+            name,
+            text,
+            ...(values === undefined ? {} : { values }),
+          });
+        },
+        release(destroy) {
+          client.release(destroy);
+        },
+      };
+    },
+  };
   return {
-    pool,
+    pool: catalogPool,
     close: () => pool.end(),
   };
 }

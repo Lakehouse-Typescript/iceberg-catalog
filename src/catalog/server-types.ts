@@ -1,6 +1,7 @@
 import type { WritableFileIO } from 'iceberg-typescript';
 import type { IcebergRestServerCatalog } from 'iceberg-typescript/server';
 import type { SqlLimits } from 'iceberg-sql';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type {
   Authenticate,
   Authorize,
@@ -57,6 +58,12 @@ export interface CatalogMetadataLimits {
   maxValidatedSnapshots?: number;
 }
 
+/** Storage location coordination hooks for custom backends. */
+export interface CatalogLockingOptions {
+  catalogLocation?: CatalogLocationLock;
+  catalogLocationSet?: CatalogLocationLockSet;
+}
+
 /** Resource limits for the HTTP, Iceberg REST, SQL, and metadata layers. */
 export interface CatalogServerLimits {
   http?: CatalogHttpLimits;
@@ -90,7 +97,10 @@ export interface IcebergServerOptions {
   allowedHosts?: readonly string[];
   fileIO?: CatalogFileIO;
   logger?: ServerLogger;
+  locking?: CatalogLockingOptions;
+  /** @deprecated Use `locking.catalogLocation`. */
   catalogLocationLock?: CatalogLocationLock;
+  /** @deprecated Use `locking.catalogLocationSet`. */
   catalogLocationLockSet?: CatalogLocationLockSet;
   /** Enables REST retries with an atomic idempotency store. */
   idempotency?: CatalogIdempotencyOptions;
@@ -110,8 +120,9 @@ export interface IcebergServerOptions {
   /** Enables REST scan planning for scan-capable table handles. */
   scanPlanning?: CatalogScanPlanningOptions | false;
   /**
-   * Opts into retaining dropped tables and views for recovery. The configured
-   * retention period applies to both tables and views.
+   * Sets recovery retention for dropped tables and views. Omit it to keep
+   * dropped tables recoverable until they are restored or purged; set false
+   * for purge-only table drops.
    */
   softDelete?: { retentionMs: number } | false;
   closeCatalog?: boolean;
@@ -137,7 +148,27 @@ export interface PostgreSQLCatalogServerOptions
   initialize?: boolean;
 }
 
+export type CatalogNodeRequestHandler = (
+  request: IncomingMessage,
+  response: ServerResponse,
+) => Promise<void>;
+
+/** Optional host metadata accepted by the Fetch request handler. */
+export interface CatalogFetchRequestOptions {
+  /** Trusted peer address used to scope failed-authentication limits. */
+  clientAddress?: string;
+}
+
+export type CatalogFetchRequestHandler = (
+  request: Request,
+  options?: CatalogFetchRequestOptions,
+) => Promise<Response>;
+
 export interface IcebergCatalogServer {
+  /** Node HTTP handler for mounting the catalog in an existing server. */
+  handler: CatalogNodeRequestHandler;
+  /** Fetch handler for Hono and other Fetch-based server frameworks. */
+  fetch: CatalogFetchRequestHandler;
   listen(port?: number, host?: string): Promise<{
     address: string;
     family: string;

@@ -133,6 +133,7 @@ async function openPostgreSQLWarehouseRoute(
   warehouseOptions: PostgreSQLWarehouseRouteOptions,
   options: {
     pool: PostgreSQLPool;
+    lockScope: AsyncLocalStorage<PostgreSQLLockScope>;
     defaultFileIO: WarehouseFileIO;
     serverOptions: SharedMultiWarehouseOptions;
     authorizationManagement: CatalogAuthorizationManagementOptions | false;
@@ -147,10 +148,9 @@ async function openPostgreSQLWarehouseRoute(
   }
   const storage = warehouseOptions.fileIO ?? options.defaultFileIO;
   const name = warehouseOptions.name ?? id;
-  const lockScope = new AsyncLocalStorage<PostgreSQLLockScope>();
   const catalogPool: PostgreSQLPool = scopedPostgreSQLPool(
     options.pool,
-    lockScope,
+    options.lockScope,
   );
   const catalog = await PostgreSQLCatalog.open(catalogPool, {
     warehouse: warehouseOptions.warehouse,
@@ -181,16 +181,18 @@ async function openPostgreSQLWarehouseRoute(
   }
   const postgresLock = postgreSQLLocationLock(
     options.pool,
-    lockScope,
+    options.lockScope,
     name,
   );
   const postgresLockSet = postgreSQLLocationLockSet(
     options.pool,
-    lockScope,
+    options.lockScope,
     name,
   );
-  const suppliedLock = options.serverOptions.catalogLocationLock;
-  const suppliedLockSet = options.serverOptions.catalogLocationLockSet;
+  const suppliedLock = options.serverOptions.locking?.catalogLocation ??
+    options.serverOptions.catalogLocationLock;
+  const suppliedLockSet = options.serverOptions.locking?.catalogLocationSet ??
+    options.serverOptions.catalogLocationLockSet;
   const catalogLocationLock: CatalogLocationLock =
     wrapPostgreSQLLocationLock(postgresLock, suppliedLock);
   const catalogLocationLockSet = wrapPostgreSQLLocationLockSet(
@@ -208,6 +210,11 @@ async function openPostgreSQLWarehouseRoute(
       delegatedRestCatalog: catalog,
       fileIO: storage,
       ...(snapshotValidationCache && { snapshotValidationCache }),
+      locking: {
+        ...options.serverOptions.locking,
+        catalogLocation: catalogLocationLock,
+        catalogLocationSet: catalogLocationLockSet,
+      },
       catalogLocationLock,
       catalogLocationLockSet,
       sqlCatalog: sqlCatalogAdapter(catalog, storage),
@@ -326,6 +333,8 @@ export async function createPostgreSQLMultiWarehouseServer(
     ...serverOptions
   } = options;
   const defaultFileIO = fileIO ?? localFileIO;
+  const lockScope = new AsyncLocalStorage<PostgreSQLLockScope>();
+  const catalogPool = scopedPostgreSQLPool(pool, lockScope);
   const openedWarehouses: OpenedPostgreSQLWarehouse[] = [];
   const routeOptions: Record<string, Omit<IcebergServerOptions, 'prefix'>> = {};
   let authorizationManagement:
@@ -335,7 +344,7 @@ export async function createPostgreSQLMultiWarehouseServer(
     await assertWarehouseRootsDoNotOverlap(warehouses);
     authorizationManagement =
       await openPostgreSQLCatalogAuthorizationManagement(
-        pool,
+        catalogPool,
         serverOptions.authorizationManagement,
       );
     const staticWarehouseIds = new Set(Object.keys(warehouses));
@@ -343,6 +352,7 @@ export async function createPostgreSQLMultiWarehouseServer(
     for (const [id, warehouseOptions] of Object.entries(warehouses)) {
       const opened = await openPostgreSQLWarehouseRoute(id, warehouseOptions, {
         pool,
+        lockScope,
         defaultFileIO,
         serverOptions,
         authorizationManagement: authorizationManagement?.options ?? false,
@@ -368,6 +378,7 @@ export async function createPostgreSQLMultiWarehouseServer(
       ? createPostgreSQLWarehouseResolver({
           registry: guardedRegistry,
           pool,
+          lockScope,
           fileIO: defaultFileIO,
           serverOptions,
           authorizationManagement: authorizationManagement?.options ?? false,

@@ -22,7 +22,10 @@ import type {
 import type {
   CatalogSqlCatalogWithViews,
 } from './sql/catalog-types.js';
-import { markBackendTableMetadataValidation } from './backend-validation.js';
+import {
+  markBackendTableLocationOverlapValidation,
+  markBackendTableMetadataValidation,
+} from './backend-validation.js';
 import {
   assertTableFilesWithin,
   scopedTableReadFileIO,
@@ -42,13 +45,16 @@ export function scopedPurgeBackend(
   catalog: LocalCatalog,
   fileIO: WritableFileIO,
 ): IcebergCatalogBackend {
-  return markBackendTableMetadataValidation(new Proxy(catalog, {
+  const backend = markBackendTableMetadataValidation(new Proxy(catalog, {
     get(target, property): unknown {
       if (property === 'purgeTableScoped') {
         return async (
           identifier: TableIdentifier,
           tableLocation: string,
-          options?: { signal?: AbortSignal },
+          options?: {
+            signal?: AbortSignal;
+            expectedMetadataLocation?: string;
+          },
         ) => {
           const signal = options?.signal;
           signal?.throwIfAborted();
@@ -57,6 +63,9 @@ export function scopedPurgeBackend(
             purge: true,
             fileIO: scopedPurgeFileIO(fileIO, tableLocation, withinRoot),
             ...(signal && { signal }),
+            ...(options?.expectedMetadataLocation !== undefined && {
+              expectedMetadataLocation: options.expectedMetadataLocation,
+            }),
             validateFiles: async (files) => {
               signal?.throwIfAborted();
               await assertTableFilesWithin(
@@ -76,6 +85,7 @@ export function scopedPurgeBackend(
         : propertyValue;
     },
   }));
+  return markBackendTableLocationOverlapValidation(backend);
 }
 
 function writeOptions(
@@ -180,8 +190,6 @@ function sqlTableReaders(
     schema: table.schema,
     metadata: sqlMetadata(table.metadata),
     metadataLocation: String(table.metadataLocation),
-    exactColumnPredicates: table.exactColumnPredicates,
-    supportsUnmatchedNullMergeKeys: table.supportsUnmatchedNullMergeKeys,
     async *scanColumns(options: IcebergScanOptions) {
       yield* readTable.scanColumns(tableScanOptions(options));
     },
@@ -425,44 +433,49 @@ export function sqlCatalogAdapter(
   const dropTable = catalog.dropTable.bind(catalog);
   const adapter: CatalogSqlCatalogWithViews = {
     listNamespaces: (parent, options) =>
-      catalog.listNamespaces(parent, writeOptions(options)),
+      catalog.iterateNamespaces(parent, writeOptions(options)),
+    iterateNamespaces: (parent, options) =>
+      catalog.iterateNamespaces(parent, writeOptions(options)),
     listTables: (namespace, options) =>
-      catalog.listTables(namespace, writeOptions(options)),
+      catalog.iterateTables(namespace, writeOptions(options)),
+    iterateTables: (namespace, options) =>
+      catalog.iterateTables(namespace, writeOptions(options)),
     loadTable: async (id, options) =>
       sqlTable(
         await catalog.loadTable(id, writeOptions(options)),
         fileIO,
       ),
     async dropTable(id, options) {
-      const signal = typeof options === 'object' && options !== null
-        ? options.signal
-        : undefined;
-      const purge = typeof options === 'boolean'
-        ? options
-        : options?.purge ?? false;
+      const signal = options?.signal;
+      const purge = options?.purge ?? false;
       signal?.throwIfAborted();
-      const dropped = await dropTable(
-        id,
-        purge
-          ? {
-              purge: true,
-              fileIO,
-              ...(signal !== undefined && { signal }),
-            }
-          : false,
-      );
+      const dropOptions: NonNullable<Parameters<typeof dropTable>[1]> = purge
+        ? {
+            purge: true,
+            fileIO,
+            ...(signal !== undefined && { signal }),
+          }
+        : {
+            purge: false,
+            ...(signal !== undefined && { signal }),
+          };
+      const dropped = await dropTable(id, dropOptions);
       signal?.throwIfAborted();
       return dropped;
     },
     async loadView(id, options) {
       options?.signal?.throwIfAborted();
-      const view = await catalog.loadView(id);
+      const view = await catalog.loadView(id, writeOptions(options));
       options?.signal?.throwIfAborted();
       return view;
     },
     async createView(id, definition, options) {
       options?.signal?.throwIfAborted();
-      const view = await catalog.createView(id, definition);
+      const view = await catalog.createView(
+        id,
+        definition,
+        writeOptions(options),
+      );
       options?.signal?.throwIfAborted();
       return view;
     },
@@ -492,5 +505,7 @@ export function sqlCatalogAdapter(
       ));
     },
   };
-  return markBackendTableMetadataValidation(adapter);
+  return markBackendTableLocationOverlapValidation(
+    markBackendTableMetadataValidation(adapter),
+  );
 }

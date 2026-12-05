@@ -151,7 +151,7 @@ export async function createPostgreSQLCatalogServer(
     }
     authorizationManagement =
       await openPostgreSQLCatalogAuthorizationManagement(
-        pool,
+        catalogPool,
         serverOptions.authorizationManagement,
       );
     const postgresLock = postgreSQLLocationLock(
@@ -164,8 +164,10 @@ export async function createPostgreSQLCatalogServer(
       lockScope,
       name ?? 'iceberg',
     );
-    const suppliedLock = serverOptions.catalogLocationLock;
-    const suppliedLockSet = serverOptions.catalogLocationLockSet;
+    const suppliedLock = serverOptions.locking?.catalogLocation ??
+      serverOptions.catalogLocationLock;
+    const suppliedLockSet = serverOptions.locking?.catalogLocationSet ??
+      serverOptions.catalogLocationLockSet;
     const catalogLocationLock = wrapPostgreSQLLocationLock(
       postgresLock,
       suppliedLock,
@@ -183,6 +185,11 @@ export async function createPostgreSQLCatalogServer(
       delegatedRestCatalog: catalog,
       fileIO: storage,
       ...(snapshotValidationCache && { snapshotValidationCache }),
+      locking: {
+        ...serverOptions.locking,
+        catalogLocation: catalogLocationLock,
+        catalogLocationSet: catalogLocationLockSet,
+      },
       catalogLocationLock,
       catalogLocationLockSet,
       sqlCatalog: sqlCatalogAdapter(catalog, storage),

@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
+import type { AsyncLocalStorage } from 'node:async_hooks';
 import { IcebergError } from 'iceberg-typescript';
 import type { WritableFileIO } from 'iceberg-typescript';
 import {
@@ -242,6 +242,7 @@ export function createSQLiteWarehouseResolver(options: {
 export function createPostgreSQLWarehouseResolver(options: {
   registry: CatalogRegistry;
   pool: PostgreSQLPool;
+  lockScope: AsyncLocalStorage<PostgreSQLLockScope>;
   fileIO: WarehouseFileIO;
   serverOptions: SharedMultiWarehouseOptions;
   authorizationManagement: CatalogAuthorizationManagementOptions | false;
@@ -261,8 +262,10 @@ export function createPostgreSQLWarehouseResolver(options: {
       id: warehouse.id,
       load: async () => {
         await options.assertStorageLocation(warehouse.storageLocation);
-        const lockScope = new AsyncLocalStorage<PostgreSQLLockScope>();
-        const catalogPool = scopedPostgreSQLPool(options.pool, lockScope);
+        const catalogPool = scopedPostgreSQLPool(
+          options.pool,
+          options.lockScope,
+        );
         const catalog = await PostgreSQLCatalog.open(catalogPool, {
           warehouse: warehouse.storageLocation,
           fileIO: options.fileIO,
@@ -282,16 +285,28 @@ export function createPostgreSQLWarehouseResolver(options: {
         }
         const postgresLock = postgreSQLLocationLock(
           options.pool,
-          lockScope,
+          options.lockScope,
           warehouse.catalogName,
         );
         const postgresLockSet = postgreSQLLocationLockSet(
           options.pool,
-          lockScope,
+          options.lockScope,
           warehouse.catalogName,
         );
-        const suppliedLock = options.serverOptions.catalogLocationLock;
-        const suppliedLockSet = options.serverOptions.catalogLocationLockSet;
+        const suppliedLock = options.serverOptions.locking?.catalogLocation ??
+          options.serverOptions.catalogLocationLock;
+        const suppliedLockSet =
+          options.serverOptions.locking?.catalogLocationSet ??
+            options.serverOptions.catalogLocationLockSet;
+        const catalogLocationLock = wrapPostgreSQLLocationLock(
+          postgresLock,
+          suppliedLock,
+        );
+        const catalogLocationLockSet = wrapPostgreSQLLocationLockSet(
+          postgresLockSet,
+          suppliedLock,
+          suppliedLockSet,
+        );
         return {
           ...options.serverOptions,
           authorizationManagement: options.authorizationManagement,
@@ -300,15 +315,13 @@ export function createPostgreSQLWarehouseResolver(options: {
           delegatedRestCatalog: catalog,
           fileIO: options.fileIO,
           ...(snapshotValidationCache && { snapshotValidationCache }),
-          catalogLocationLock: wrapPostgreSQLLocationLock(
-            postgresLock,
-            suppliedLock,
-          ),
-          catalogLocationLockSet: wrapPostgreSQLLocationLockSet(
-            postgresLockSet,
-            suppliedLock,
-            suppliedLockSet,
-          ),
+          locking: {
+            ...options.serverOptions.locking,
+            catalogLocation: catalogLocationLock,
+            catalogLocationSet: catalogLocationLockSet,
+          },
+          catalogLocationLock,
+          catalogLocationLockSet,
           sqlCatalog: sqlCatalogAdapter(catalog, options.fileIO),
           closeCatalog: false,
         };

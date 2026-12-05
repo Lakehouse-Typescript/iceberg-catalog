@@ -103,6 +103,7 @@ export async function createAuthorizedTable(
       const published = await catalog.createTable(identifier, schema, {
         ...definition,
         location: selectedLocation,
+        signal,
       });
       try {
         await validatePublishedTable(

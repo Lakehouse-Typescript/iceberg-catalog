@@ -165,6 +165,7 @@ function createSharedServerOptions(
   return {
     authenticate,
     ...(extension.authorize && { authorize: extension.authorize }),
+    ...(extension.logger && { logger: extension.logger }),
     ...(loadStorageCredentials && {
       loadStorageCredentials,
     }),

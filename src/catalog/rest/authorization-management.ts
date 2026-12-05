@@ -14,6 +14,7 @@ import type {
 } from '../types.js';
 import type { HttpResponseWriter } from '../../shared/http-utils.js';
 import { HttpError, readBody } from '../../shared/http-utils.js';
+import { hasSharedBearerAuthorization } from '../auth-policy.js';
 import {
   createServerFetchRequest,
   sendServerRestResponse,
@@ -112,13 +113,16 @@ export async function authorizationManagementRoute(
         return false;
       }
       return management.authorize
-        ? await management.authorize(authorization)
+        ? await management.authorize({
+          ...authorization,
+          principal: context.principal,
+        })
         : false;
     },
     resolveAuditPrincipal: management.resolveAuditPrincipal ??
       (() => ({ id: context.principal.subject })),
   });
-  const result = await handler(request);
+  const result = await handler(toUpstreamManagementRequest(request));
   const changedWarehouse = warehouseManagementActionReference(
     context.request,
   );
@@ -192,6 +196,9 @@ function isCatalogAuthorizationRoute(
   if (!parts[3]) {
     return false;
   }
+  if (parts[4] === 'audit-events') {
+    return parts.length === 5 && method === 'GET';
+  }
   if (parts[4] === 'grants') {
     return parts.length === 5 && methodIs(method, 'GET', 'POST');
   }
@@ -210,6 +217,28 @@ function isCatalogAuthorizationRoute(
   }
   return parts.length === 8 && parts[6] === 'bindings' &&
     method === 'DELETE';
+}
+
+function toUpstreamManagementRequest(request: Request): Request {
+  const url = new URL(request.url);
+  const parts = url.pathname.split('/').filter(Boolean);
+  if (
+    parts[0] !== 'management' || parts[1] !== 'v1' ||
+    parts[2] !== 'catalog' || parts[4] !== 'audit-events'
+  ) {
+    return request;
+  }
+  const catalogId = parts[3];
+  if (catalogId === undefined) {
+    return request;
+  }
+  url.pathname = '/management/v1/audit-events';
+  url.searchParams.set('catalogId', catalogId);
+  return new Request(url, {
+    method: request.method,
+    headers: request.headers,
+    signal: request.signal,
+  });
 }
 
 function methodIs(method: string, ...allowed: string[]): boolean {
@@ -240,6 +269,12 @@ async function authorizeManagementByCatalogAccess(
     authorization.catalogId !== context.options.catalog.name
   ) {
     return false;
+  }
+  if (
+    !context.options.authorize &&
+    !hasSharedBearerAuthorization(context.options.authenticate)
+  ) {
+    return true;
   }
   const action = readManagementActions.has(authorization.action)
     ? 'read'

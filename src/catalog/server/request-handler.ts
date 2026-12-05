@@ -3,24 +3,27 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type {
   CatalogPrincipal,
   IcebergServerOptions,
-  ResourceAuthorizer,
 } from '../types.js';
 import {
   HttpError,
+  icebergStatus,
   sendIcebergError,
   sendJson,
 } from '../../shared/http-utils.js';
+import type { HttpStreamingResponse } from '../../shared/http-utils.js';
 import {
-  handleRestRequest,
-} from '../rest/handler.js';
+  createResourceAuthorizer,
+  isPromiseLike,
+} from './request-authorization.js';
+import { createServerFetchRequest } from '../rest/server-rest-bridge.js';
+import {
+  dispatchRestRoute,
+  isSqlRequestPath,
+} from './request-dispatch.js';
 import { startCatalogRequestMetrics } from './metrics.js';
 import { assertAllowedHost } from './host.js';
-import { trackServerWork } from './state.js';
 import type { ServerRuntimeState } from './state.js';
 import { awaitWithSignal } from '../../shared/async-utils.js';
-import {
-  prepareIdempotencyRequest,
-} from '../rest/idempotency.js';
 import { assertNoEmptyPathSegments } from '../rest/route-utils.js';
 import {
   validateWarehouseConfigSelection,
@@ -28,6 +31,10 @@ import {
 import { logError, logRequest } from './request-logging.js';
 import { runWithCatalogChangeEventContext } from './change-event-context.js';
 import { waitForResponseCompletion } from './response-lifecycle.js';
+import {
+  AuthenticationFailureLimiter,
+  hasAuthenticationCredential,
+} from './authentication-failure-limiter.js';
 
 import type { RequestContext } from './request-context.js';
 import { handleSqlRoute } from './sql-route.js';
@@ -45,7 +52,7 @@ interface RequestLogContext {
 async function healthCheck(
   catalogs: readonly IcebergServerOptions['catalog'][],
   state: ServerRuntimeState,
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   signal: AbortSignal,
 ): Promise<boolean> {
   let probe = state.healthProbe;
@@ -115,122 +122,75 @@ async function healthCheck(
 
 async function principal(
   request: IncomingMessage,
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   options: IcebergServerOptions,
   signal: AbortSignal,
-): Promise<CatalogPrincipal | undefined> {
-  const identity = await awaitWithSignal(
-    Promise.resolve(options.authenticate(request)),
-    signal,
-  );
+  authenticationFailures: AuthenticationFailureLimiter,
+): Promise<CatalogPrincipal> {
+  const now = Date.now();
+  const trackedAttempt = hasAuthenticationCredential(request);
+  if (trackedAttempt) {
+    const retryAfter = authenticationFailures.beginAttempt(request, now);
+    if (retryAfter !== undefined) {
+      request.pause();
+      response.setHeader('retry-after', retryAfter);
+      throw new HttpError(
+        429,
+        'Too many failed authentication attempts',
+        'TooManyRequestsException',
+        undefined,
+        true,
+      );
+    }
+  }
+  let identity: CatalogPrincipal | undefined;
+  try {
+    signal.throwIfAborted();
+    const authentication = options.authenticate(
+      createServerFetchRequest({ request, signal }),
+    );
+    identity = isPromiseLike(authentication)
+      ? await awaitWithSignal(Promise.resolve(authentication), signal)
+      : authentication;
+    signal.throwIfAborted();
+  } catch (error) {
+    if (trackedAttempt) {
+      authenticationFailures.finishAttempt(
+        request,
+        Date.now(),
+        icebergStatus(error) === 401,
+      );
+    }
+    throw error;
+  }
   if (identity) {
+    if (trackedAttempt) {
+      authenticationFailures.finishAttempt(request, Date.now(), false);
+    }
     return identity;
   }
+  if (trackedAttempt) {
+    authenticationFailures.finishAttempt(request, Date.now(), true);
+  }
   request.pause();
-  sendIcebergError(response, new HttpError(
+  throw new HttpError(
     401,
     'Authentication is required',
     'NotAuthorizedException',
     undefined,
     true,
-  ));
-}
-
-function authorizer(
-  options: IcebergServerOptions,
-  identity: CatalogPrincipal,
-  request: IncomingMessage,
-  signal: AbortSignal,
-  warehouseId: string,
-): ResourceAuthorizer {
-  const authorize: ResourceAuthorizer = async (action, resource) => {
-    const allowed = options.authorize
-      ? await awaitWithSignal(
-        Promise.resolve(options.authorize(
-          identity,
-          action,
-          request,
-          resource,
-          warehouseId,
-        )),
-        signal,
-      )
-      : true;
-    if (!allowed) {
-      throw new HttpError(
-        403,
-        'This request is not allowed',
-        'ForbiddenException',
-      );
-    }
-  };
-  return Object.assign(authorize, { principal: identity });
-}
-
-function sqlPath(url: URL, prefix: string | undefined): boolean {
-  const parts = url.pathname.split('/').filter(Boolean);
-  if (parts.shift() !== 'v1') {
-    return false;
-  }
-  if (prefix && parts.shift() !== prefix) {
-    return false;
-  }
-  return parts.length === 1 && parts[0] === 'sql';
-}
-
-async function dispatchRestRoute(
-  request: IncomingMessage,
-  response: ServerResponse,
-  activeContext: RequestContext,
-  requestId: string,
-  identity: CatalogPrincipal,
-  authorize: ResourceAuthorizer,
-  url: URL,
-  signal: AbortSignal,
-  logContext: RequestLogContext,
-): Promise<void> {
-  const activeOptions = activeContext.options;
-  const handled = await handleRestRequest(request, response, {
-    options: activeOptions,
-    url,
-    pageSnapshots: activeContext.pageSnapshots,
-    signal,
-    principal: identity,
-    authorize,
-    validateTable: activeContext.validateTable,
-    idempotency: activeContext.idempotency,
-    serverRestHandler: activeContext.serverRestHandler,
-    idempotencyRequest: await prepareIdempotencyRequest(
-      request,
-      activeContext.idempotency,
-      activeOptions.limits?.http?.maxRequestBodyBytes ?? 4 * 1024 * 1024,
-      signal,
-      identity.subject,
-    ),
-    onError: (error) => {
-      if (!logContext.clientDisconnected) {
-        logError(activeOptions, requestId, request, url, error);
-      }
-    },
-    trackWork: (work) => trackServerWork(activeContext.state, work),
-    ...(activeContext.onWarehouseManagementAction && {
-      onWarehouseManagementAction:
-        activeContext.onWarehouseManagementAction,
-    }),
-  });
-  if (!handled) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
+  );
 }
 
 async function dispatchRequest(
   request: IncomingMessage,
-  response: ServerResponse,
+  response: HttpStreamingResponse,
   controller: AbortController,
   requestId: string,
   context: RequestContext,
   shuttingDown: boolean,
   logContext: RequestLogContext,
+  authenticationFailures: AuthenticationFailureLimiter,
 ): Promise<void> {
   const { options } = context;
   if (shuttingDown) {
@@ -249,6 +209,7 @@ async function dispatchRequest(
   }
   logContext.url = url;
   assertNoEmptyPathSegments(url.pathname);
+  assertAllowedHost(request, options);
   if (url.pathname === '/health' && request.method === 'GET') {
     logContext.updateTimeoutMs(context.requestTimeoutMs);
     await healthCheck(
@@ -259,29 +220,13 @@ async function dispatchRequest(
     );
     return;
   }
-  assertAllowedHost(request, options);
   const identity = await principal(
     request,
     response,
     options,
     controller.signal,
+    authenticationFailures,
   );
-  if (!identity) {
-    if (!logContext.clientDisconnected) {
-      logError(
-        options,
-        requestId,
-        request,
-        logContext.url,
-        new HttpError(
-          401,
-          'Authentication is required',
-          'NotAuthorizedException',
-        ),
-      );
-    }
-    return;
-  }
   const activeContext = context.resolveRuntime
     ? await context.resolveRuntime(request, controller.signal)
     : context;
@@ -294,10 +239,10 @@ async function dispatchRequest(
       request,
       url,
     );
-    const authorize = authorizer(
+    const authorize = createResourceAuthorizer(
       activeOptions,
       identity,
-      request,
+      createServerFetchRequest({ request, signal: controller.signal }),
       controller.signal,
       activeContext.warehouseRoute?.id ?? activeOptions.catalog.name,
     );
@@ -309,7 +254,10 @@ async function dispatchRequest(
         path: url.pathname,
       },
     }, async () => {
-      if (sqlPath(url, activeOptions.prefix) && request.method === 'POST') {
+      if (
+        isSqlRequestPath(url, activeOptions.prefix) &&
+        request.method === 'POST'
+      ) {
         await handleSqlRoute(
           request,
           response,
@@ -326,12 +274,15 @@ async function dispatchRequest(
         request,
         response,
         activeContext,
-        requestId,
         identity,
         authorize,
         url,
         controller.signal,
-        logContext,
+        (error) => {
+          if (!logContext.clientDisconnected) {
+            logError(activeOptions, requestId, request, url, error);
+          }
+        },
       );
     });
   } finally {
@@ -340,15 +291,33 @@ async function dispatchRequest(
   }
 }
 
-async function handleCatalogRequest(
+function reportRequestFailure(
+  options: IcebergServerOptions,
+  requestId: string,
   request: IncomingMessage,
-  response: ServerResponse,
-  context: RequestContext,
-): Promise<void> {
-  const { options, state, requestTimeoutMs } = context;
-  const shuttingDown = state.closingOrClosed;
-  const controller = new AbortController();
-  const startedAt = performance.now();
+  response: HttpStreamingResponse,
+  logContext: RequestLogContext,
+  error: unknown,
+): void {
+  if (logContext.clientDisconnected) {
+    return;
+  }
+  logError(options, requestId, request, logContext.url, error);
+  if (!response.headersSent) {
+    sendIcebergError(response, error);
+  } else {
+    response.destroy(error instanceof Error ? error : undefined);
+  }
+}
+
+function createRequestTimeoutManager(
+  controller: AbortController,
+  response: HttpStreamingResponse,
+  startedAt: number,
+): {
+  updateTimeoutMs(timeoutMs: number): void;
+  clear(): void;
+} {
   let responseTimeout: NodeJS.Timeout | undefined;
   let requestTimeout: NodeJS.Timeout | undefined;
   const abortForTimeout = () => {
@@ -365,18 +334,49 @@ async function handleCatalogRequest(
     }, 1_000);
     responseTimeout.unref();
   };
-  const updateTimeoutMs = (timeoutMs: number) => {
-    if (requestTimeout) {
-      clearTimeout(requestTimeout);
-    }
-    const remainingMs = Math.max(
-      1,
-      timeoutMs - (performance.now() - startedAt),
-    );
-    requestTimeout = setTimeout(abortForTimeout, remainingMs);
-    requestTimeout.unref();
+  return {
+    updateTimeoutMs(timeoutMs) {
+      if (requestTimeout) {
+        clearTimeout(requestTimeout);
+      }
+      const remainingMs = Math.max(
+        1,
+        timeoutMs - (performance.now() - startedAt),
+      );
+      requestTimeout = setTimeout(abortForTimeout, remainingMs);
+      requestTimeout.unref();
+    },
+    clear() {
+      if (requestTimeout) {
+        clearTimeout(requestTimeout);
+      }
+      if (responseTimeout) {
+        clearTimeout(responseTimeout);
+      }
+    },
   };
-  updateTimeoutMs(context.initialRequestTimeoutMs ?? requestTimeoutMs);
+}
+
+async function handleCatalogRequest(
+  request: IncomingMessage,
+  response: HttpStreamingResponse,
+  context: RequestContext,
+  authenticationFailures: AuthenticationFailureLimiter,
+  onController?: (controller: AbortController) => void,
+): Promise<void> {
+  const { options, state, requestTimeoutMs } = context;
+  const shuttingDown = state.closingOrClosed;
+  const controller = new AbortController();
+  onController?.(controller);
+  const startedAt = performance.now();
+  const timeouts = createRequestTimeoutManager(
+    controller,
+    response,
+    startedAt,
+  );
+  timeouts.updateTimeoutMs(
+    context.initialRequestTimeoutMs ?? requestTimeoutMs,
+  );
   state.activeRequests.add(controller);
   state.requestCount += 1;
   const requestId = randomUUID();
@@ -424,7 +424,7 @@ async function handleCatalogRequest(
   const logContext: RequestLogContext = {
     url: undefined,
     clientDisconnected: false,
-    updateTimeoutMs,
+    updateTimeoutMs: (timeoutMs) => timeouts.updateTimeoutMs(timeoutMs),
   };
   try {
     await dispatchRequest(
@@ -435,24 +435,20 @@ async function handleCatalogRequest(
       context,
       shuttingDown,
       logContext,
+      authenticationFailures,
     );
   } catch (error) {
-    if (!logContext.clientDisconnected) {
-      logError(options, requestId, request, logContext.url, error);
-      if (!response.headersSent) {
-        sendIcebergError(response, error);
-      } else {
-        response.destroy(error instanceof Error ? error : undefined);
-      }
-    }
+    reportRequestFailure(
+      options,
+      requestId,
+      request,
+      response,
+      logContext,
+      error,
+    );
   } finally {
     await waitForResponseCompletion(response);
-    if (requestTimeout) {
-      clearTimeout(requestTimeout);
-    }
-    if (responseTimeout) {
-      clearTimeout(responseTimeout);
-    }
+    timeouts.clear();
     state.activeRequests.delete(controller);
     request.off('close', onRequestClose);
     response.off('close', onResponseClose);
@@ -461,7 +457,15 @@ async function handleCatalogRequest(
 
 export function createRequestHandler(
   context: RequestContext,
+  authenticationFailures = new AuthenticationFailureLimiter(),
 ): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
   return (request, response) =>
-    handleCatalogRequest(request, response, context);
+    handleCatalogRequest(
+      request,
+      response,
+      context,
+      authenticationFailures,
+    );
 }
+
+export { handleCatalogRequest };

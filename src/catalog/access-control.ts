@@ -2,19 +2,40 @@ import { HttpError } from '../shared/http-utils.js';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import type {
   CatalogAction,
+  IcebergServerOptions,
   ResourceAuthorizer,
   CatalogResource,
 } from './types.js';
 
 const authorizationConcurrency = 16;
 
+export function hasResourceAuthorization(
+  options: Pick<IcebergServerOptions, 'authorize' | 'authorizationManagement'>,
+): boolean {
+  return Boolean(options.authorize) ||
+    isResourceGrantAuthorizationEnabled(options.authorizationManagement);
+}
+
+export function isResourceGrantAuthorizationEnabled(
+  management: IcebergServerOptions['authorizationManagement'],
+): boolean {
+  if (management === undefined || management === false) {
+    return false;
+  }
+  if (management.enforceResourceGrants !== undefined) {
+    return management.enforceResourceGrants;
+  }
+  return typeof management.grantStore?.isAllowed === 'function';
+}
+
 export async function canAuthorize(
   authorize: ResourceAuthorizer,
   resource: CatalogResource,
   action: CatalogAction = 'read',
+  grantAction?: string,
 ): Promise<boolean> {
   try {
-    await authorize(action, resource);
+    await authorize(action, resource, grantAction);
     return true;
   } catch (error) {
     if (error instanceof HttpError && error.status === 403) {
@@ -27,12 +48,13 @@ export async function canAuthorize(
 export async function authorizeReadOrWrite(
   authorize: ResourceAuthorizer,
   identifier: TableIdentifier,
+  grantAction?: string,
 ): Promise<boolean> {
   const resource: CatalogResource = { kind: 'table', identifier };
-  if (await canAuthorize(authorize, resource, 'read')) {
+  if (await canAuthorize(authorize, resource, 'read', grantAction)) {
     return true;
   }
-  return await canAuthorize(authorize, resource, 'write');
+  return await canAuthorize(authorize, resource, 'write', grantAction);
 }
 
 export async function filterAuthorized<T>(

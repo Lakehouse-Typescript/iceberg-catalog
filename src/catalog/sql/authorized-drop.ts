@@ -17,6 +17,8 @@ import type { IcebergServerOptions } from '../server-types.js';
 import type { CatalogSqlCatalog } from './catalog-types.js';
 import { isSqlCatalogTable, tableResource } from './table-access.js';
 
+const indefiniteDeletionExpiry = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
 type DropTableOptions = Parameters<
   NonNullable<CatalogSqlCatalog['dropTable']>
 >[1];
@@ -24,6 +26,7 @@ type SqlDropMethod = NonNullable<CatalogSqlCatalog['dropTable']>;
 
 interface AuthorizedSqlDropContext {
   catalog: IcebergLocalCatalog;
+  authorize: ResourceAuthorizer;
   dropTable: SqlDropMethod;
   backend: IcebergCatalogBackend;
   validateTable: TableMetadataValidator;
@@ -123,7 +126,10 @@ async function purgeSqlTable(
             backend,
             identifier,
             location,
-            { signal },
+            {
+              signal,
+              expectedMetadataLocation: current.metadataLocation,
+            },
           ),
         };
       },
@@ -133,6 +139,12 @@ async function purgeSqlTable(
     );
     if (outcome.retry) {
       continue;
+    }
+    if (outcome.dropped) {
+      await context.authorize.removeResourceGrants?.({
+        type: 'table',
+        identifier,
+      });
     }
     signal.throwIfAborted();
     return outcome.dropped;
@@ -148,22 +160,25 @@ async function softDeleteSqlTable(
   context: AuthorizedSqlDropContext,
   softDelete: IcebergServerOptions['softDelete'],
 ): Promise<boolean | undefined> {
-  const retentionMs = softDelete === false
-    ? undefined
-    : softDelete?.retentionMs;
-  const softDeleteTabular = context.backend.softDeleteTabular;
-  if (retentionMs === undefined ||
-    (softDeleteTabular === undefined && softDelete === undefined)) {
-    return undefined;
-  }
-  if (!softDeleteTabular) {
+  if (softDelete === false) {
     throw new HttpError(
       406,
-      'This catalog backend does not support recoverable table deletion',
+      'Non-purge table deletion requires location reservation',
       'UnsupportedOperationException',
     );
   }
-  const expiresAt = Date.now() + retentionMs;
+  const retentionMs = softDelete?.retentionMs;
+  const softDeleteTabular = context.backend.softDeleteTabular;
+  if (!softDeleteTabular) {
+    throw new HttpError(
+      406,
+      'This catalog backend cannot reserve dropped table locations',
+      'UnsupportedOperationException',
+    );
+  }
+  const expiresAt = retentionMs === undefined
+    ? indefiniteDeletionExpiry
+    : Date.now() + retentionMs;
   if (!Number.isSafeInteger(expiresAt)) {
     throw new HttpError(400, 'Invalid deletion expiry');
   }
@@ -222,6 +237,12 @@ async function softDeleteSqlTable(
     if (outcome.retry) {
       continue;
     }
+    if (outcome.deleted) {
+      await context.authorize.removeResourceGrants?.({
+        type: 'table',
+        identifier,
+      });
+    }
     signal.throwIfAborted();
     return outcome.deleted;
   }
@@ -249,6 +270,7 @@ export async function dropAuthorizedSqlTable(
   await authorize('write', tableResource(identifier));
   const context: AuthorizedSqlDropContext = {
     catalog,
+    authorize,
     dropTable,
     backend,
     validateTable,
@@ -267,6 +289,12 @@ export async function dropAuthorizedSqlTable(
   }
   context.signal.throwIfAborted();
   const dropped = await dropTable.call(catalog, identifier, options);
+  if (dropped) {
+    await authorize.removeResourceGrants?.({
+      type: 'table',
+      identifier,
+    });
+  }
   context.signal.throwIfAborted();
   return dropped;
 }

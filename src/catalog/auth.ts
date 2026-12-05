@@ -8,6 +8,7 @@ import {
 } from './oidc-jwt-crypto.js';
 import { HttpError } from '../shared/http-utils.js';
 import { isRecord } from '../shared/value-utils.js';
+import { markSharedBearerAuthenticator } from './auth-policy.js';
 
 const defaultOidcJwtAlgorithms = [
   'RS256',
@@ -34,6 +35,7 @@ interface ValidatedOidcJwtOptions {
   jwksTimeoutMs: number;
   acceptedTokenTypes: ReadonlySet<string>;
   claimMapping: Readonly<Record<string, string>>;
+  roleClaim: string | undefined;
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -144,6 +146,11 @@ function validateOidcJwtOptions(
       'acceptedTokenTypes must contain at least one non-empty value',
     );
   }
+  const roleClaim = options.roleClaim;
+  if (roleClaim !== undefined &&
+    (typeof roleClaim !== 'string' || !roleClaim.trim())) {
+    throw new TypeError('roleClaim must be a non-empty claim name');
+  }
   return {
     issuer: options.issuer,
     issuerUrl,
@@ -154,6 +161,7 @@ function validateOidcJwtOptions(
     acceptedTokenTypes: new Set(acceptedTypes.map((type) =>
       type.toLowerCase())),
     claimMapping: validateOidcJwtClaimMapping(options.claimMapping),
+    roleClaim,
   };
 }
 
@@ -230,9 +238,22 @@ async function discoverJwksUri(
   }
 }
 
+function authorizationHeader(
+  request: Parameters<Authenticate>[0],
+): string | undefined {
+  const headers: unknown = request.headers;
+  if (headers instanceof Headers) {
+    return headers.get('authorization') ?? undefined;
+  }
+  const value: unknown = headers && typeof headers === 'object'
+    ? Reflect.get(headers, 'authorization')
+    : undefined;
+  return typeof value === 'string' ? value : undefined;
+}
+
 function bearerValue(request: Parameters<Authenticate>[0]): string | undefined {
-  const authorization = request.headers.authorization;
-  if (typeof authorization !== 'string') {
+  const authorization = authorizationHeader(request);
+  if (authorization === undefined) {
     return;
   }
   const match = /^Bearer[\t ]+([^\s]+)$/iu.exec(authorization);
@@ -243,10 +264,13 @@ export function bearerToken(token: string): Authenticate {
   if (!token) {
     throw new TypeError('Bearer token cannot be empty');
   }
+  if (Buffer.byteLength(token, 'utf8') < 32) {
+    throw new TypeError('Bearer token must be at least 32 bytes');
+  }
   const expected = createHash('sha256').update(token).digest();
-  return (request) => {
-    const authorization = request.headers.authorization;
-    if (typeof authorization !== 'string') {
+  const authenticate: Authenticate = (request) => {
+    const authorization = authorizationHeader(request);
+    if (authorization === undefined) {
       return;
     }
     const match = /^Bearer\s+(.+)$/iu.exec(authorization);
@@ -259,6 +283,7 @@ export function bearerToken(token: string): Authenticate {
     }
     return { subject: 'bearer-token' };
   };
+  return markSharedBearerAuthenticator(authenticate);
 }
 
 export async function createOidcJwtAuthenticator(
@@ -300,12 +325,39 @@ export async function createOidcJwtAuthenticator(
         mappedAttributes.push([attribute, value]);
       }
     }
+    const roleValue: unknown = settings.roleClaim === undefined
+      ? undefined
+      : jwt.payload[settings.roleClaim];
+    const roles = roleValue === undefined
+      ? undefined
+      : validatedRoleClaim(roleValue);
+    if (roleValue !== undefined && roles === undefined) {
+      return;
+    }
     return {
-      subject,
+      subject: settings.issuer + '#' + subject,
+      ...(roles !== undefined && { roles }),
       ...(mappedAttributes.length > 0 && {
         attributes: Object.freeze(Object.fromEntries(mappedAttributes)),
       }),
       claims: Object.freeze({ ...jwt.payload }),
     };
   };
+}
+
+function validatedRoleClaim(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value) || value.length > 256) {
+    return;
+  }
+  const roles: string[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const role: unknown = value[index];
+    if (
+      typeof role !== 'string' || role.trim().length === 0 || role.length > 256
+    ) {
+      return;
+    }
+    roles.push(role);
+  }
+  return Object.freeze(roles);
 }

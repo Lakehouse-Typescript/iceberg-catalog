@@ -7,6 +7,8 @@ import type {
   CatalogRegistry,
   CatalogRoleStore,
 } from './management-types.js';
+import { validateAuthorizationManagementStores } from
+  './authorization-store-validation.js';
 import type {
   IcebergCatalogServer,
 } from './types.js';
@@ -94,6 +96,9 @@ function validateSuppliedStores(
     throw new TypeError(
       'A custom catalogRoleStore requires a matching grantStore',
     );
+  }
+  if (supplied) {
+    validateAuthorizationManagementStores(supplied);
   }
 }
 
@@ -285,8 +290,16 @@ function withResolvedStores(
   if (!registry || !grantStore || !catalogRoleStore || !auditStore) {
     throw new TypeError('Catalog authorization stores are not configured');
   }
+  validateAuthorizationManagementStores({
+    registry,
+    grantStore,
+    catalogRoleStore,
+    auditStore,
+  }, true);
   return {
     ...supplied,
+    enforceResourceGrants: supplied?.enforceResourceGrants ??
+      typeof supplied?.grantStore?.isAllowed === 'function',
     registry,
     grantStore,
     catalogRoleStore,

@@ -28,18 +28,61 @@ import type {
   ViewMetadata,
 } from 'iceberg-typescript/catalog-metadata';
 import type { FileIO } from 'iceberg-typescript/storage';
-import type { IncomingMessage } from 'node:http';
+import type { CatalogGrantResource } from './management-types.js';
+import type {
+  CatalogAction,
+  CatalogPrincipal,
+  CatalogResource,
+} from './auth-types.js';
 export type {
+  Authenticate,
+  Authorize,
+  CatalogAction,
+  CatalogAuthorizationContext,
+  CatalogPrincipal,
+  CatalogResource,
+  OidcJwtAuthenticatorOptions,
+} from './auth-types.js';
+export type {
+  CatalogLocationLock,
+  CatalogLocationLockRequest,
+  CatalogLocationLockSet,
+  ServerLogEntry,
+  ServerLogger,
+} from './runtime-types.js';
+export type {
+  CatalogAuthorizationAuditEvent,
+  CatalogAuthorizationAuditStore,
+  CatalogAuthorizationPrincipal,
   CatalogAuditPrincipalResolver,
   CatalogAuthorizationManagementOptions,
+  CatalogGrant,
+  CatalogGrantManagementStore,
+  CatalogGrantResource,
+  CatalogGrantStore,
+  CatalogGrantSubject,
+  CatalogManagementAction,
+  CatalogManagementAuthorizationContext,
   CatalogManagementAuthorizer,
+  CatalogRegistry,
+  CatalogRegistryProject,
+  CatalogRegistryWarehouse,
+  CatalogRole,
+  CatalogRoleStore,
+  CatalogTableEnrichment,
+  CatalogTableResponseContext,
   CatalogTableEnrichmentLoader,
 } from './management-types.js';
 
-export interface CatalogPageRequest {
+export type CatalogAwaitable<Value> = Value | Promise<Value>;
+
+export interface CatalogRequestOptions {
+  readonly signal?: AbortSignal;
+}
+
+export interface CatalogPageRequest extends CatalogRequestOptions {
   pageToken: string;
   pageSize: number;
-  signal?: AbortSignal;
 }
 
 export interface CatalogPage<Value> {
@@ -120,28 +163,32 @@ export interface CatalogMaintenancePolicyStore {
     type: CatalogMaintenancePolicyType,
     scope: CatalogMaintenancePolicyScope,
     content: CatalogMaintenancePolicyContent,
-  ): Promise<CatalogMaintenancePolicy>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<CatalogMaintenancePolicy>;
   getMaintenancePolicy(
     type: CatalogMaintenancePolicyType,
     scope: CatalogMaintenancePolicyScope,
-  ): Promise<CatalogMaintenancePolicy | undefined> |
-    CatalogMaintenancePolicy | undefined;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<CatalogMaintenancePolicy | undefined>;
   deleteMaintenancePolicy(
     type: CatalogMaintenancePolicyType,
     scope: CatalogMaintenancePolicyScope,
-  ): Promise<boolean> | boolean;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<boolean>;
   listMaintenancePoliciesPage(options: {
     pageToken: string;
     pageSize: number;
-  }): Promise<CatalogMaintenancePolicyPage> | CatalogMaintenancePolicyPage;
+  } & CatalogRequestOptions): CatalogAwaitable<CatalogMaintenancePolicyPage>;
   getApplicableMaintenancePolicies(
     scope: CatalogMaintenancePolicyScope,
-  ): Promise<readonly CatalogApplicableMaintenancePolicy[]> |
-    readonly CatalogApplicableMaintenancePolicy[];
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<readonly CatalogApplicableMaintenancePolicy[]>;
 }
 
 export interface CatalogTaskQueue {
-  getTaskQueueStats?(): Promise<CatalogTaskQueueStats> | CatalogTaskQueueStats;
+  getTaskQueueStats?(
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<CatalogTaskQueueStats>;
 }
 
 export interface CatalogScanPlanStore {
@@ -183,49 +230,60 @@ export interface CatalogViewHandle {
 export interface CatalogViewBackend {
   listViews(
     namespace: Namespace,
-  ): readonly TableIdentifier[] | Promise<readonly TableIdentifier[]>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<readonly TableIdentifier[]>;
   /** Return every view identifier when the backend can index the catalog. */
   listViewsAcrossCatalog?(
-    options?: { signal?: AbortSignal },
-  ): readonly TableIdentifier[] | Promise<readonly TableIdentifier[]>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<readonly TableIdentifier[]>;
   /** Return an ordered view page and listing-scoped continuation token. */
   listViewsPage?(
     namespace: Namespace,
     options: CatalogPageRequest,
-  ): CatalogPage<TableIdentifier> | Promise<CatalogPage<TableIdentifier>>;
+  ): CatalogAwaitable<CatalogPage<TableIdentifier>>;
   loadView(
     identifier: TableIdentifier,
-  ): CatalogViewHandle | Promise<CatalogViewHandle>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<CatalogViewHandle>;
   createView(
     identifier: TableIdentifier,
     definition: ViewDefinition,
-  ): CatalogViewHandle | Promise<CatalogViewHandle>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<CatalogViewHandle>;
   registerView(
     identifier: TableIdentifier,
     metadataLocation: string | URL,
-  ): CatalogViewHandle | Promise<CatalogViewHandle>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<CatalogViewHandle>;
   commitViewMetadata(
     change: MetastoreViewMetadataChange,
-  ): CatalogViewHandle | Promise<CatalogViewHandle>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<CatalogViewHandle>;
   renameView(
     from: TableIdentifier,
     to: TableIdentifier,
-  ): void | Promise<void>;
-  dropView(identifier: TableIdentifier): boolean | Promise<boolean>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<void>;
+  dropView(
+    identifier: TableIdentifier,
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<boolean>;
 }
 
 export interface CatalogFunctionBackend {
   listFunctions(
     namespace: Namespace,
-  ): readonly TableIdentifier[] | Promise<readonly TableIdentifier[]>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<readonly TableIdentifier[]>;
   /** Return an ordered function page and listing-scoped continuation token. */
   listFunctionsPage?(
     namespace: Namespace,
     options: CatalogPageRequest,
-  ): CatalogPage<TableIdentifier> | Promise<CatalogPage<TableIdentifier>>;
+  ): CatalogAwaitable<CatalogPage<TableIdentifier>>;
   loadFunction(
     identifier: TableIdentifier,
-  ): LocalFunctionResponse | Promise<LocalFunctionResponse>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<LocalFunctionResponse>;
 }
 
 export interface SnapshotValidationDependency {
@@ -295,7 +353,7 @@ export interface CatalogIdempotencyOptions {
 }
 
 export interface CatalogMetricsReportContext {
-  readonly request: IncomingMessage;
+  readonly request: Request;
   readonly identifier: TableIdentifier;
   readonly report: RestMetricsReport;
   readonly signal: AbortSignal;
@@ -336,6 +394,7 @@ export interface IcebergCatalogBackend
       IcebergRestServerCatalog,
       | 'softDeleteTabular'
       | 'listDeletedTabularsPage'
+      | 'listDeletedTabularsOverlappingLocations'
       | 'restoreDeletedTabular'
       | 'purgeExpiredDeletedTabulars'
     >> {
@@ -343,73 +402,73 @@ export interface IcebergCatalogBackend
   readonly warehouse: string;
   listNamespaces(
     parent: Namespace,
-    options?: { signal?: AbortSignal },
-  ): readonly Namespace[] | Promise<readonly Namespace[]>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<readonly Namespace[]>;
   /** Return an ordered namespace page and listing-scoped continuation token. */
   listNamespacesPage?(
     parent: Namespace,
     options: CatalogPageRequest,
-  ): CatalogPage<Namespace> | Promise<CatalogPage<Namespace>>;
+  ): CatalogAwaitable<CatalogPage<Namespace>>;
   listNamespaceLocations?(
-    options?: { signal?: AbortSignal; limit?: number },
-  ): readonly CatalogNamespaceLocation[] |
-    Promise<readonly CatalogNamespaceLocation[]>;
+    options?: CatalogRequestOptions & { limit?: number },
+  ): CatalogAwaitable<readonly CatalogNamespaceLocation[]>;
   listNamespaceLocationProperties?(
-    options?: { signal?: AbortSignal; limit?: number },
-  ): readonly CatalogNamespaceLocation[] |
-    Promise<readonly CatalogNamespaceLocation[]>;
+    options?: CatalogRequestOptions & { limit?: number },
+  ): CatalogAwaitable<readonly CatalogNamespaceLocation[]>;
   createNamespace(
     namespace: Namespace,
     properties?: Readonly<Record<string, string>>,
-    options?: { signal?: AbortSignal },
-  ): void | Promise<void>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<void>;
   loadNamespace(
     namespace: Namespace,
-    options?: { signal?: AbortSignal },
-  ): Record<string, string> | Promise<Record<string, string>>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<Record<string, string>>;
   updateNamespaceProperties(
     namespace: Namespace,
     change: NamespacePropertyUpdate,
-    options?: { signal?: AbortSignal },
-  ): NamespacePropertyResult | Promise<NamespacePropertyResult>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<NamespacePropertyResult>;
   dropNamespace(
     namespace: Namespace,
-    options?: { signal?: AbortSignal },
-  ): boolean | Promise<boolean>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<boolean>;
   listTables(
     namespace: Namespace,
-    options?: { signal?: AbortSignal },
-  ): readonly TableIdentifier[] | Promise<readonly TableIdentifier[]>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<readonly TableIdentifier[]>;
   /** Return an ordered table page and listing-scoped continuation token. */
   listTablesPage?(
     namespace: Namespace,
     options: CatalogPageRequest,
-  ): CatalogPage<TableIdentifier> | Promise<CatalogPage<TableIdentifier>>;
+  ): CatalogAwaitable<CatalogPage<TableIdentifier>>;
+  /** Check table existence without loading its metadata when supported. */
+  tableExists?(
+    identifier: TableIdentifier,
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<boolean>;
   /** Required to publish tables with indexed location-overlap checks. */
   listTableLocations?(
-    options?: {
-      signal?: AbortSignal;
+    options?: CatalogRequestOptions & {
       overlappingLocation?: string;
       identifier?: TableIdentifier;
     },
-  ): readonly CatalogTableLocation[] | Promise<readonly CatalogTableLocation[]>;
+  ): CatalogAwaitable<readonly CatalogTableLocation[]>;
   loadTable(
     identifier: TableIdentifier,
-    options?: { signal?: AbortSignal },
-  ): Promise<CatalogTableHandle>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<CatalogTableHandle>;
   createTable(
     identifier: TableIdentifier,
     schema: Schema,
-    options?: CreateMetadataOptions & {
+    options?: CreateMetadataOptions & CatalogRequestOptions & {
       location?: string | URL;
-      signal?: AbortSignal;
     },
-  ): Promise<CatalogTableHandle>;
+  ): CatalogAwaitable<CatalogTableHandle>;
   registerTable(
     identifier: TableIdentifier,
     metadataLocation: string | URL,
-    options?: {
-      signal?: AbortSignal;
+    options?: CatalogRequestOptions & {
       /** Replace the registered metadata pointer when the table exists. */
       overwrite?: boolean;
       /** Run against the exact metadata read, before it is published. */
@@ -418,134 +477,76 @@ export interface IcebergCatalogBackend
         metadataLocation: string,
       ) => Promise<void>;
     },
-  ): Promise<CatalogTableHandle>;
+  ): CatalogAwaitable<CatalogTableHandle>;
   renameTable(
     from: TableIdentifier,
     to: TableIdentifier,
-    options?: { signal?: AbortSignal },
-  ): void | Promise<void>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<void>;
   dropTable(
     identifier: TableIdentifier,
     options?: TableDropOptions,
-    requestOptions?: { signal?: AbortSignal },
-  ): boolean | Promise<boolean>;
+  ): CatalogAwaitable<boolean>;
   /** Detach a table from the catalog while preserving its metadata and data. */
   unregisterTable?(
     identifier: TableIdentifier,
-  ): TableMetadataCommitResult | Promise<TableMetadataCommitResult>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<TableMetadataCommitResult>;
   /** Purge files with reads and deletes restricted to this table location. */
   purgeTableScoped?(
     identifier: TableIdentifier,
     tableLocation: string,
-    options?: { signal?: AbortSignal },
-  ): boolean | Promise<boolean>;
+    options?: CatalogRequestOptions & {
+      /** Ensure purge uses the metadata pointer read before acquiring locks. */
+      expectedMetadataLocation?: string;
+    },
+  ): CatalogAwaitable<boolean>;
   commitTableMetadata(
     identifier: TableIdentifier,
     expectedMetadataLocation: string,
     metadata: TableMetadata,
     options?: TableMetadataCommitOptions,
-  ): Promise<TableMetadataCommitResult>;
+  ): CatalogAwaitable<TableMetadataCommitResult>;
   commitTableMetadataTransaction?(
     changes: readonly MetastoreTableMetadataChange[],
-    options?: { signal?: AbortSignal | undefined },
-  ): Promise<void>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<void>;
   reserveTableLocation?(
     identifier: TableIdentifier,
     metadata: TableMetadata,
-  ): void | Promise<void>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<void>;
   releaseTableLocationReservation?(
     identifier: TableIdentifier,
     location: string,
-  ): void | Promise<void>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<void>;
   /** Loads reserved metadata for staged-table credential refresh. */
   loadStagedTableMetadata?(
     identifier: TableIdentifier,
-  ): TableMetadata | undefined | Promise<TableMetadata | undefined>;
-  close?(): void | Promise<void>;
+    options?: CatalogRequestOptions,
+  ): CatalogAwaitable<TableMetadata | undefined>;
+  close?(options?: CatalogRequestOptions): CatalogAwaitable<void>;
 }
-
-export interface CatalogPrincipal {
-  readonly subject: string;
-  readonly attributes?: Readonly<Record<string, string>>;
-  readonly claims?: Readonly<Record<string, unknown>>;
-}
-
-export interface OidcJwtAuthenticatorOptions {
-  readonly issuer: string;
-  readonly audience: string | readonly string[];
-  readonly algorithms?: readonly string[];
-  readonly clockToleranceSeconds?: number;
-  readonly jwksTimeoutMs?: number;
-  /** Accepted JWT `typ` values, compared without case. Defaults to RFC 9068. */
-  readonly acceptedTokenTypes?: readonly string[];
-  /** Maps principal attribute names to verified token claim names. */
-  readonly claimMapping?: Readonly<Record<string, string>>;
-}
-
-export type CatalogAction = 'read' | 'write';
-
-export type Authenticate = (
-  request: IncomingMessage,
-) => CatalogPrincipal | undefined | Promise<CatalogPrincipal | undefined>;
-
-export type Authorize = (
-  principal: CatalogPrincipal,
-  action: CatalogAction,
-  request: IncomingMessage,
-  resource: CatalogResource,
-  warehouseId?: string,
-) => boolean | Promise<boolean>;
-
-export type CatalogResource =
-  | { readonly kind: 'catalog' }
-  | { readonly kind: 'namespace'; readonly namespace: Namespace }
-  | { readonly kind: 'table'; readonly identifier: TableIdentifier }
-  | { readonly kind: 'view'; readonly identifier: TableIdentifier }
-  | { readonly kind: 'function'; readonly identifier: TableIdentifier }
-  | {
-      readonly kind: 'sql';
-      readonly namespace: Namespace;
-      readonly query: string;
-      readonly mode: 'query' | 'execute';
-    };
 
 export interface ResourceAuthorizer {
-  (action: CatalogAction, resource: CatalogResource): Promise<void>;
+  (
+    action: CatalogAction,
+    resource: CatalogResource,
+    grantAction?: string,
+  ): Promise<void>;
   /** Authenticated identity bound to this request's authorizer. */
   readonly principal?: CatalogPrincipal;
+  /** Remove grants after a resource is dropped or detached. */
+  removeResourceGrants?(
+    resource: CatalogGrantResource,
+  ): Promise<void>;
+  /** Move grants after a resource is renamed. */
+  renameResourceGrants?(
+    from: CatalogGrantResource,
+    to: CatalogGrantResource,
+  ): Promise<void>;
 }
-
-export interface ServerLogEntry {
-  readonly level: 'info' | 'warn' | 'error';
-  readonly requestId: string;
-  readonly method: string;
-  readonly path: string;
-  readonly status?: number;
-  readonly durationMs?: number;
-  readonly errorName?: string;
-  readonly message?: string;
-  readonly stack?: string;
-}
-
-export type ServerLogger = (entry: ServerLogEntry) => void;
-
-export type CatalogLocationLock = <T>(
-  signal: AbortSignal,
-  action: () => Promise<T>,
-  lockKey?: string | undefined,
-  mode?: 'shared' | 'exclusive',
-) => Promise<T>;
-
-export interface CatalogLocationLockRequest {
-  readonly key: string;
-  readonly mode: 'shared' | 'exclusive';
-}
-
-export type CatalogLocationLockSet = <T>(
-  signal: AbortSignal,
-  action: () => Promise<T>,
-  locks: readonly CatalogLocationLockRequest[],
-) => Promise<T>;
 
 export interface SqlServiceOptions {
   enabled?: boolean;
@@ -555,11 +556,15 @@ export interface SqlServiceOptions {
 
 export type {
   CatalogDelegatedRestCatalog,
+  CatalogFetchRequestHandler,
+  CatalogFetchRequestOptions,
   CatalogHttpLimits,
+  CatalogLockingOptions,
   CatalogMetadataLimits,
   CatalogRestLimits,
   CatalogServerLimits,
   CatalogSqlLimits,
+  CatalogNodeRequestHandler,
   IcebergCatalogServer,
   IcebergServerOptions,
   PostgreSQLCatalogServerOptions,

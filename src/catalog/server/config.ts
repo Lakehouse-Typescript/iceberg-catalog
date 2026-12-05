@@ -1,6 +1,10 @@
 import type { IcebergServerOptions } from '../types.js';
 import { normalizeHost } from './host.js';
 import { createIdempotencyContext } from '../rest/idempotency.js';
+import { hasSharedBearerAuthorization } from '../auth-policy.js';
+import { isResourceGrantAuthorizationEnabled } from '../access-control.js';
+import { validateAuthorizationManagementStores } from
+  '../authorization-store-validation.js';
 
 const serverOptionNames: readonly string[] = [
   'catalog',
@@ -16,6 +20,7 @@ const serverOptionNames: readonly string[] = [
   'allowedHosts',
   'fileIO',
   'logger',
+  'locking',
   'catalogLocationLock',
   'catalogLocationLockSet',
   'idempotency',
@@ -90,6 +95,23 @@ export function validateServerOptions(options: IcebergServerOptions): void {
       maxValidatedSnapshots: 'limits.metadata.maxValidatedSnapshots',
     },
   );
+  if (typeof options.authenticate !== 'function') {
+    throw new TypeError('authenticate must be a function');
+  }
+  if (options.authorize !== undefined &&
+    typeof options.authorize !== 'function') {
+    throw new TypeError('authorize must be a function');
+  }
+  if (
+    !options.authorize &&
+    !hasSharedBearerAuthorization(options.authenticate) &&
+    !hasEnforcedResourceGrants(options.authorizationManagement)
+  ) {
+    throw new TypeError(
+      'authorize or enforced resource grants are required when authenticate ' +
+        'is not bearerToken()',
+    );
+  }
   if (options.sql !== undefined) {
     assertAllowedOptions(
       options.sql,
@@ -110,6 +132,21 @@ export function validateServerOptions(options: IcebergServerOptions): void {
       'idempotency',
       ['store', 'keyLifetime', 'scope'],
     );
+  }
+  if (options.locking !== undefined) {
+    assertAllowedOptions(
+      options.locking,
+      'locking',
+      ['catalogLocation', 'catalogLocationSet'],
+    );
+    if (options.locking.catalogLocation !== undefined &&
+      typeof options.locking.catalogLocation !== 'function') {
+      throw new TypeError('locking.catalogLocation must be a function');
+    }
+    if (options.locking.catalogLocationSet !== undefined &&
+      typeof options.locking.catalogLocationSet !== 'function') {
+      throw new TypeError('locking.catalogLocationSet must be a function');
+    }
   }
   if (
     options.scanPlanning !== undefined &&
@@ -140,6 +177,7 @@ export function validateServerOptions(options: IcebergServerOptions): void {
         'grantStore',
         'catalogRoleStore',
         'auditStore',
+        'enforceResourceGrants',
         'authorize',
         'resolveAuditPrincipal',
       ],
@@ -163,6 +201,12 @@ export function validateServerOptions(options: IcebergServerOptions): void {
   validateScanPlanningOptions(options.scanPlanning);
   validateServerLimits(options.limits);
   validateAllowedHosts(options.allowedHosts);
+}
+
+function hasEnforcedResourceGrants(
+  management: IcebergServerOptions['authorizationManagement'],
+): boolean {
+  return isResourceGrantAuthorizationEnabled(management);
 }
 
 function validateServerLimitOptions(
@@ -339,9 +383,23 @@ function validateAuthorizationManagementOptions(
       'authorizationManagement requires registry and authorization stores',
     );
   }
+  validateAuthorizationManagementStores(management, true);
   if (management.authorize !== undefined &&
     typeof management.authorize !== 'function') {
     throw new TypeError('authorizationManagement.authorize must be a function');
+  }
+  if (management.enforceResourceGrants !== undefined &&
+    typeof management.enforceResourceGrants !== 'boolean') {
+    throw new TypeError(
+      'authorizationManagement.enforceResourceGrants must be a boolean',
+    );
+  }
+  if (management.enforceResourceGrants === true &&
+    typeof management.grantStore?.isAllowed !== 'function') {
+    throw new TypeError(
+      'authorizationManagement.enforceResourceGrants requires a grantStore ' +
+        'with isAllowed()',
+    );
   }
   if (management.resolveAuditPrincipal !== undefined &&
     typeof management.resolveAuditPrincipal !== 'function') {
@@ -350,6 +408,7 @@ function validateAuthorizationManagementOptions(
     );
   }
 }
+
 
 function validateScanPlanningOptions(
   scanPlanning: IcebergServerOptions['scanPlanning'],

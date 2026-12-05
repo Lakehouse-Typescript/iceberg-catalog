@@ -6,6 +6,7 @@ import type {
   Namespace,
   TableIdentifier,
 } from 'iceberg-typescript/sql';
+import type { CatalogPrincipal } from './types.js';
 
 export interface CatalogRegistryProject {
   id: string;
@@ -81,6 +82,17 @@ export interface CatalogGrantStore {
   grant(grant: CatalogGrant): Promise<void>;
   revoke(grant: CatalogGrant): Promise<boolean>;
   list(catalogId: string): Promise<CatalogGrant[]>;
+  /** Remove all grants bound to a resource after it is dropped or detached. */
+  removeResourceGrants?(
+    catalogId: string,
+    resource: CatalogGrantResource,
+  ): Promise<void>;
+  /** Move grants after a resource is renamed. */
+  renameResourceGrants?(
+    catalogId: string,
+    from: CatalogGrantResource,
+    to: CatalogGrantResource,
+  ): Promise<void>;
   isAllowed(check: {
     catalogId: string;
     principal: CatalogAuthorizationPrincipal;
@@ -224,6 +236,7 @@ export type CatalogManagementAction =
 
 export interface CatalogManagementAuthorizationContext {
   request: Request;
+  principal: CatalogPrincipal;
   action: CatalogManagementAction;
   projectId?: string;
   warehouseId?: string;
@@ -253,6 +266,8 @@ export interface CatalogAuthorizationManagementOptions {
   catalogRoleStore?: CatalogRoleStore;
   /** Persists and lists authorization decision events. */
   auditStore?: CatalogAuthorizationAuditStore;
+  /** Apply stored grants to REST and SQL resource authorization. */
+  enforceResourceGrants?: boolean;
   /** Adds action-level checks after catalog read/write authorization. */
   authorize?: CatalogManagementAuthorizer;
   /** Resolves the principal recorded in management audit events. */

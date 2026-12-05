@@ -4,6 +4,7 @@ import { localFileIO } from 'iceberg-typescript/storage';
 import {
   createIcebergRestHandler,
   type IcebergRestAuthorizationContext,
+  type IcebergRestServerCatalog,
   type IcebergRestServerOptions,
 } from 'iceberg-typescript/server';
 import { createTableMetadataValidator } from '../../metadata/guard.js';
@@ -11,7 +12,6 @@ import { isUnknownArray } from '../../shared/value-utils.js';
 import type {
   IcebergCatalogServer,
   IcebergServerOptions,
-  ResourceAuthorizer,
 } from '../types.js';
 import type { IcebergMultiWarehouseServerOptions } from
   '../multi-warehouse-types.js';
@@ -29,8 +29,12 @@ import {
   validateWarehouseRoots,
 } from './multi-warehouse-lifecycle.js';
 import type { PreparedCatalogRuntime } from './multi-warehouse-lifecycle.js';
+import type { CatalogGrantResource } from '../management-types.js';
 import { createRequestContext } from './request-context.js';
 import { createRequestHandler } from './request-handler.js';
+import { createFetchRequestHandler } from './fetch-handler.js';
+import { AuthenticationFailureLimiter } from
+  './authentication-failure-limiter.js';
 import { isValidWarehouseRouteId } from './warehouse-routing.js';
 import { createDynamicWarehouseResolver } from
   './dynamic-warehouse-runtime.js';
@@ -40,8 +44,90 @@ import {
   trackHandler,
 } from './state.js';
 import type { ServerRuntimeState } from './state.js';
+import type { CatalogServerRestHandler } from '../rest/context.js';
 
 export type { ResourceAuthorizer } from '../types.js';
+
+function createCatalogRestHandler(
+  options: IcebergServerOptions,
+  restCatalog: IcebergRestServerCatalog | undefined,
+  scanPlanning: IcebergServerOptions['scanPlanning'],
+): CatalogServerRestHandler | undefined {
+  if (!restCatalog) {
+    return undefined;
+  }
+  const planning = scanPlanning === false ? undefined : scanPlanning;
+  const { signStorageRequest, loadStorageCredentials } = options;
+  return async (request, authorize, onError) => {
+    const removeResourceGrants = authorize.removeResourceGrants;
+    const renameResourceGrants = authorize.renameResourceGrants;
+    const restAuthorizer = Object.assign(
+      (context: IcebergRestAuthorizationContext) =>
+        delegatedAuthorization(authorize, context),
+      {
+        ...(removeResourceGrants && {
+          removeResourceGrants: (resource: CatalogGrantResource) =>
+            removeResourceGrants(resource),
+        }),
+        ...(renameResourceGrants && {
+          renameResourceGrants: (
+            from: CatalogGrantResource,
+            to: CatalogGrantResource,
+          ) => renameResourceGrants(from, to),
+        }),
+      },
+    );
+    const restOptions: IcebergRestServerOptions = {
+      ...(options.prefix && { prefix: options.prefix }),
+      maxRequestBytes: options.limits?.http?.maxRequestBodyBytes ??
+        4 * 1024 * 1024,
+      authorize: restAuthorizer,
+      resolvePrincipal: () => ({
+        id: authorize.principal?.subject ?? 'anonymous',
+      }),
+      ...(loadStorageCredentials && {
+        loadStorageCredentials: async (context) => {
+          try {
+            return await loadStorageCredentials(context);
+          } catch {
+            context.request.signal.throwIfAborted();
+            const failure = new IcebergError(
+              'SERVICE_UNAVAILABLE', 'Storage credential vendor failed',
+            );
+            onError(failure);
+            throw failure;
+          }
+        },
+      }),
+      ...(options.loadTableEnrichment && {
+        loadTableEnrichment: options.loadTableEnrichment,
+      }),
+      ...(signStorageRequest && {
+        signStorageRequest: (context) =>
+          signStorageRequest({
+            ...context,
+            tableLocation: context.metadata.location,
+          }),
+      }),
+      ...(planning?.store && { scanPlanStore: planning.store }),
+      ...(planning?.batchSize !== undefined && {
+        scanPlanBatchSize: planning.batchSize,
+      }),
+      ...(planning?.lifetimeMs !== undefined && {
+        scanPlanLifetimeMs: planning.lifetimeMs,
+      }),
+      ...(planning && {
+        properties: {
+          'rest-scan-planning.start-snapshot-inclusive': String(
+            planning.startSnapshotInclusive ?? true,
+          ),
+        },
+      }),
+    };
+    const handler = createIcebergRestHandler(restCatalog, restOptions);
+    return await enrichTableLocation(request, await handler(request));
+  };
+}
 
 function prepareCatalogRuntime(
   suppliedOptions: IcebergServerOptions,
@@ -56,7 +142,15 @@ function prepareCatalogRuntime(
   ],
 ): PreparedCatalogRuntime {
   validateServerOptions(suppliedOptions);
-  const options = suppliedOptions;
+  const catalogLocationLock = suppliedOptions.locking?.catalogLocation ??
+    suppliedOptions.catalogLocationLock;
+  const catalogLocationLockSet = suppliedOptions.locking?.catalogLocationSet ??
+    suppliedOptions.catalogLocationLockSet;
+  const options: IcebergServerOptions = {
+    ...suppliedOptions,
+    ...(catalogLocationLock && { catalogLocationLock }),
+    ...(catalogLocationLockSet && { catalogLocationLockSet }),
+  };
   const requestTimeoutMs = options.limits?.http?.requestTimeoutMs ??
     120_000;
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 30_000;
@@ -67,7 +161,9 @@ function prepareCatalogRuntime(
     options.snapshotValidationCache,
     options.catalog,
   );
-  const scanPlanning = options.scanPlanning || undefined;
+  const scanPlanning = options.scanPlanning === false
+    ? undefined
+    : options.scanPlanning ?? (options.delegatedRestCatalog ? {} : undefined);
   const { signStorageRequest, loadStorageCredentials } = options;
   const restFeaturesEnabled = scanPlanning !== undefined ||
     loadStorageCredentials !== undefined ||
@@ -75,67 +171,11 @@ function prepareCatalogRuntime(
   const restCatalog = restFeaturesEnabled
     ? validatedRestCatalog(options.delegatedRestCatalog, validateTable)
     : undefined;
-  const serverRestHandler = restCatalog
-    ? async (
-        request: Request,
-        authorize: ResourceAuthorizer,
-        onError: (error: unknown) => void,
-      ) => {
-        const restAuthorizer = (context: IcebergRestAuthorizationContext) =>
-          delegatedAuthorization(authorize, context);
-        const restOptions: IcebergRestServerOptions = {
-          ...(options.prefix && { prefix: options.prefix }),
-          maxRequestBytes: options.limits?.http?.maxRequestBodyBytes ??
-            4 * 1024 * 1024,
-          authorize: restAuthorizer,
-          resolvePrincipal: () => ({
-            id: authorize.principal?.subject ?? 'anonymous',
-          }),
-          ...(loadStorageCredentials && {
-            loadStorageCredentials: async (context) => {
-              try {
-                return await loadStorageCredentials(context);
-              } catch {
-                context.request.signal.throwIfAborted();
-                const failure = new IcebergError(
-                  'SERVICE_UNAVAILABLE', 'Storage credential vendor failed',
-                );
-                onError(failure);
-                throw failure;
-              }
-            },
-          }),
-          ...(options.loadTableEnrichment && {
-            loadTableEnrichment: options.loadTableEnrichment,
-          }),
-          ...(signStorageRequest && {
-            signStorageRequest: (context) =>
-              signStorageRequest({
-                ...context,
-                tableLocation: context.metadata.location,
-              }),
-          }),
-          ...(scanPlanning?.store && {
-            scanPlanStore: scanPlanning.store,
-          }),
-          ...(scanPlanning?.batchSize !== undefined && {
-            scanPlanBatchSize: scanPlanning.batchSize,
-          }),
-          ...(scanPlanning?.lifetimeMs !== undefined && {
-            scanPlanLifetimeMs: scanPlanning.lifetimeMs,
-          }),
-          ...(scanPlanning && {
-            properties: {
-              'rest-scan-planning.start-snapshot-inclusive': String(
-                scanPlanning.startSnapshotInclusive ?? true,
-              ),
-            },
-          }),
-        };
-        const handler = createIcebergRestHandler(restCatalog, restOptions);
-        return await enrichTableLocation(request, await handler(request));
-      }
-    : undefined;
+  const serverRestHandler = createCatalogRestHandler(
+    options,
+    restCatalog,
+    scanPlanning,
+  );
   const requestContext = createRequestContext(
     options,
     state,
@@ -145,10 +185,15 @@ function prepareCatalogRuntime(
     warehouseRoute,
     healthCatalogs,
   );
+  const authenticationFailures = new AuthenticationFailureLimiter();
   return {
     options,
     state,
-    handler: createRequestHandler(requestContext),
+    handler: createRequestHandler(requestContext, authenticationFailures),
+    fetchHandler: createFetchRequestHandler(
+      requestContext,
+      authenticationFailures,
+    ),
     context: requestContext,
     requestTimeoutMs,
     shutdownTimeoutMs,
@@ -160,9 +205,13 @@ export function createIcebergServer(
 ): IcebergCatalogServer {
   const state = createServerRuntimeState();
   const runtime = prepareCatalogRuntime(options, state);
-  const httpServer = createServer((request, response) => {
-    trackHandler(state, runtime.handler(request, response));
-  });
+  const handler = (request: Parameters<typeof runtime.handler>[0],
+    response: Parameters<typeof runtime.handler>[1]) => {
+    const pending = runtime.handler(request, response);
+    trackHandler(state, pending);
+    return pending;
+  };
+  const httpServer = createServer(handler);
   const lifecycle = createServerLifecycle(
     httpServer,
     state,
@@ -173,6 +222,8 @@ export function createIcebergServer(
   );
   return {
     ...lifecycle,
+    handler,
+    fetch: runtime.fetchHandler,
     getMetrics() {
       return {
         requests: state.requestCount,
@@ -362,12 +413,13 @@ export function createIcebergMultiWarehouseServer(
   defaultRuntime.context.resolveRuntime = dynamicWarehouseResolver;
   defaultRuntime.context.onWarehouseManagementAction =
     dynamicWarehouseResolver.onWarehouseManagementAction;
-  const server = createServer((request, response) => {
-    trackHandler(
-      defaultRuntime.state,
-      defaultRuntime.handler(request, response),
-    );
-  });
+  const handler = (request: Parameters<typeof defaultRuntime.handler>[0],
+    response: Parameters<typeof defaultRuntime.handler>[1]) => {
+    const pending = defaultRuntime.handler(request, response);
+    trackHandler(defaultRuntime.state, pending);
+    return pending;
+  };
+  const server = createServer(handler);
   const lifecycleOptions: IcebergServerOptions = {
     ...defaultRuntime.options,
     closeCatalog: false,
@@ -412,6 +464,8 @@ export function createIcebergMultiWarehouseServer(
   );
   return {
     ...lifecycle,
+    handler,
+    fetch: defaultRuntime.fetchHandler,
     getMetrics() {
       return {
         requests: states.reduce(
