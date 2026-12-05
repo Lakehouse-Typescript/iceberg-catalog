@@ -6,7 +6,13 @@ can use a custom authenticator, an OIDC JSON Web Token, or a fixed bearer
 token. Authentication identifies the caller; the `authorize` callback decides
 whether that principal can read or change a catalog resource. CLI OIDC and
 custom authentication use an `authorize` callback from the config module.
-Bearer-token mode uses one configured access policy for token holders.
+Library servers require `authorize` with OIDC or custom authentication.
+`bearerToken()` represents one shared identity and can use a single access
+policy for its token holders.
+
+Configure bearer secrets with at least 32 bytes. The server limits failed
+authorization-header attempts to 10 per direct client IP in a rolling
+60-second window and returns `429` with `Retry-After` when the limit is reached.
 
 ## OIDC bearer tokens
 
@@ -35,7 +41,7 @@ const server = await createSQLiteCatalogServer({
   database: './catalog.sqlite',
   warehouse: './warehouse',
   authenticate,
-  authorize: (principal, action) => {
+  authorize: ({ principal, action }) => {
     const permissions = principal.claims?.['catalog_permissions'];
     return Array.isArray(permissions) && permissions.includes(action);
   },
@@ -48,6 +54,11 @@ development. `claimMapping` copies selected string claims to
 `principal.claims`. Use `authorize` to check verified groups, roles, tenants,
 or permissions. In this example, `catalog_permissions` contains `read` or
 `write`.
+
+`authenticate` receives a Fetch `Request` with the request URL, method,
+headers, and abort signal. The server streams the body to the catalog route.
+`authorize` receives one context object containing `principal`, `action`,
+`request`, `resource`, and the selected `warehouseId`.
 
 For a shared token, use `bearerToken()`:
 
@@ -62,6 +73,11 @@ const server = await createSQLiteCatalogServer({
 });
 ```
 
+The shared token should be generated from a cryptographically secure random
+source, such as `openssl rand -hex 32`. This helper treats all token holders as
+the same principal. Use it as an administrator credential, or add `authorize`
+to scope access by resource.
+
 See [CLI configuration](configuration.md) for the default listener and host
 settings, and the [security guide](../SECURITY.md) for deployment guidance.
 
@@ -69,9 +85,11 @@ settings, and the [security guide](../SECURITY.md) for deployment guidance.
 
 SQLite and PostgreSQL server factories enable persistent role, grant, and
 authorization audit endpoints by default. They use the catalog database or
-connection pool. Set `authorizationManagement: false` to disable these
-routes. They use `/management/v1/catalog/{catalog-name}`; the default catalog
-name is `iceberg`.
+connection pool. Catalog roles, grants, and audit events use
+`/management/v1/catalog/{catalog-name}`; the default catalog name is
+`iceberg`. Deleted tabulars and maintenance policies use
+`/management/v1/warehouse/{warehouse-id}` because their state belongs to a
+warehouse.
 
 The existing `authorize` callback controls catalog access. Set
 `authorizationManagement.authorize` to approve management actions such as
@@ -83,10 +101,32 @@ Project and warehouse reads use catalog read access, while project and warehouse
 changes use catalog write access before this callback makes its action-level
 decision.
 
+The management callback receives the authenticated `principal` and specific
+`action`, so it can restrict changes to an administrator role:
+
+```ts
+authorizationManagement: {
+  authorize: ({ principal }) =>
+    principal.roles?.includes('catalog-admin') === true,
+}
+```
+
 These routes store catalog roles, identity-provider role bindings, and
-grants. Your `authorize` callback continues to decide access to REST and SQL
-resources. To use stored grants in those decisions, provide the same
-`grantStore` to the management routes and the callback.
+grants. Pass a compatible `grantStore` to enable automatic grant checks. The
+SQLite and PostgreSQL factories can also use their built-in store by setting
+`authorizationManagement.enforceResourceGrants: true`. When grant checks are
+active, they can serve as the resource policy on their own. If you also
+configure `authorize`, it remains an additional access gate. Factory stores
+used only for the management API leave the existing access policy in place by
+default.
+
+Grant checks use `principal.subject` and the identity role IDs in
+`principal.roles`. Custom authenticators can return `roles` directly. For OIDC,
+set `roleClaim` to the verified string-array claim that contains those IDs.
+Built-in OIDC authentication identifies principals as `issuer#sub`, matching
+the REST server. Use that value for principal grants.
+Set `authorizationManagement.enforceResourceGrants: false` to keep the stores
+available for management while using a separate resource policy.
 
 Create a catalog role and bind an identity-provider role ID:
 
@@ -117,6 +157,8 @@ curl http://127.0.0.1:8181/management/v1/catalog/iceberg/grants \
 A batch can include up to 100 grant writes and deletes and is applied as one
 change. `GET` requests on the collection routes list roles, bindings, and
 grants. List audit events with
-`GET /management/v1/audit-events?catalogId=iceberg&pageSize=100`. Filter by
+`GET /management/v1/catalog/iceberg/audit-events?pageSize=100`. Filter by
 `principalId`, `action`, or `outcome`, then continue with `next-page-token`.
-These events describe management authorization decisions.
+These events include resource grant and management authorization decisions.
+The query-based `/management/v1/audit-events?catalogId=iceberg` path remains
+available for existing clients.

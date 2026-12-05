@@ -91,10 +91,12 @@ the metadata and data files remain in storage.
 
 ## Recover deleted tables and views
 
-Catalogs can retain dropped tables and views for recovery when the server is
-configured with `softDelete: { retentionMs }`. The default REST `DELETE`
-behavior frees the catalog name immediately and leaves table files in storage;
-set `purgeRequested=true` to purge table files as well.
+Non-purge table drops retain a deleted-table record and reserve the table's
+storage location. By default, the reservation remains available until the
+table is restored or purged. Set `softDelete: { retentionMs }` to configure
+recovery retention for dropped tables and views. Set `softDelete: false` for
+purge-only table drops with `purgeRequested=true`; that option purges table
+files as well.
 
 List recoverable tables and views with the warehouse management API:
 
@@ -110,6 +112,11 @@ curl -X POST \
   'http://127.0.0.1:8181/management/v1/warehouse/iceberg/deleted-tabulars/{deleted-id}/undrop' \
   -H "authorization: Bearer $ICEBERG_BEARER_TOKEN"
 ```
+
+Namespace cleanup follows the same recovery lifecycle. Restore and purge
+recoverable tables, or let configured retention expire and run the purge
+operation, before removing the namespace. The catalog releases a namespace
+after its tables, views, child namespaces, and recovery entries are cleared.
 
 The listing supports `pageSize` from 1 to 1,000 and `pageToken` pagination.
 Listing requires catalog `read` authorization; restoring requires catalog

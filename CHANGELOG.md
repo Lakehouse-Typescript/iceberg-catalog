@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 — 2026-12-05
+
+- Add an [upgrade guide](docs/upgrade-0.3.md) for callback, OIDC subject, and
+  table-deletion changes.
+- Add a Fetch request handler for applications that embed the catalog server.
+- Strengthen bearer authentication and throttle repeated failed attempts.
+- Validate custom authorization store contracts when the server starts.
+- Bound metadata reads during REST table registration.
+- Map verified OIDC role claims to catalog roles and namespace subjects by issuer.
+- Check deleted table locations before registration and restoration.
+- Improve request cancellation, streaming, authorization, and metadata commit handling.
+- Expand server, authorization, SQL, and operations documentation and scenarios.
+
 ## 0.2.0 — 2026-12-04
 
 - Run an Iceberg REST catalog and HTTP SQL service with SQLite or PostgreSQL,

@@ -70,8 +70,9 @@ availability without requiring a token.
 | `ICEBERG_METRICS_HOST` | `127.0.0.1` | Prometheus endpoint bind address |
 
 Set SQL switches to `true` or `false`. The CLI validates numeric settings at
-startup. Configure one authentication source: either `ICEBERG_BEARER_TOKEN`,
-or both OIDC variables. For a public service, use HTTPS and configure
+startup. Set `ICEBERG_BEARER_TOKEN` to at least 32 random bytes. Configure one
+authentication source: either `ICEBERG_BEARER_TOKEN`, or both OIDC variables.
+For a public service, use HTTPS and configure
 `ICEBERG_ALLOWED_HOSTS` with client-facing host names. See
 [authentication and authorization](authorization.md) for access checks and
 the [TypeScript server guide](server-api.md) for custom authentication.
@@ -130,12 +131,12 @@ sibling directories, start the PostgreSQL, MinIO, catalog, and maintenance
 worker services with:
 
 ```sh
+export ICEBERG_BEARER_TOKEN="$(openssl rand -hex 32)"
 docker compose -f iceberg-catalog/compose.yaml up --build
 ```
 
 The example serves the catalog on port `8181`, MinIO's S3 API on `9000`, and
-Prometheus metrics on `9090`. It uses a development bearer token that can be
-replaced by setting `ICEBERG_BEARER_TOKEN` in the shell.
+Prometheus metrics on `9090`.
 
 ## Multiple warehouses
 
@@ -147,7 +148,7 @@ Each name becomes a catalog prefix:
 ICEBERG_DATABASE=./catalog.sqlite \
 ICEBERG_WAREHOUSES='{"analytics":"./warehouse/analytics","finance":"./warehouse/finance"}' \
 ICEBERG_DEFAULT_WAREHOUSE=analytics \
-ICEBERG_BEARER_TOKEN=local-token \
+ICEBERG_BEARER_TOKEN="$(openssl rand -hex 32)" \
 npm start
 ```
 

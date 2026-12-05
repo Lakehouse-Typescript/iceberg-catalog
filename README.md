@@ -42,6 +42,7 @@ curl http://127.0.0.1:8181/v1/config \
 - [Advanced REST features](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/advanced-rest.md)
 - [SQL and TypeScript clients](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/sql.md)
 - [Build a TypeScript server](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/server-api.md)
+- [Upgrade to 0.3.0](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/upgrade-0.3.md)
 - [Development and Java compatibility](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/development.md)
 - [Performance workload matrix](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/bench/WORKLOADS.md)
 - [Architecture](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/ARCHITECTURE.md) · [Security](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/SECURITY.md) · [Changelog](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/CHANGELOG.md)

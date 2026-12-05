@@ -1,6 +1,6 @@
 {
   "name": "iceberg-catalog",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Self-hosted Apache Iceberg REST catalog and HTTP SQL server in TypeScript, with SQLite and PostgreSQL backends.",
   "repository": {
     "type": "git",
@@ -71,8 +71,8 @@
   },
   "peerDependencies": {
     "@opentelemetry/api": ">=1.10.0 <1.11.0",
-    "iceberg-sql": ">=0.2.0 <0.3.0",
-    "iceberg-typescript": ">=0.2.0 <0.3.0"
+    "iceberg-sql": ">=0.3.0 <0.4.0",
+    "iceberg-typescript": ">=0.3.0 <0.4.0"
   },
   "dependencies": {
     "@opentelemetry/exporter-prometheus": "^0.301.2",

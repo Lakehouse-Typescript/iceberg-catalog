@@ -58,15 +58,72 @@ the configured retention period. `DROP TABLE ... PURGE` uses the catalog's
 scoped purge path. `CREATE TABLE` and `CREATE TABLE AS SELECT` check their
 storage locations against retained deleted tables before publishing.
 
-Use typed values when standard JSON cannot represent a SQL value. `bigint`
-uses a decimal string, `date` uses an ISO date, and `binary` uses base64.
-Timestamps include a `withTimeZone` value. The `double` type preserves `NaN`
-and infinities. Maps use typed key and value pairs in `entries`.
+### SQL value encodings
+
+SQL `parameters` use JSON values. `null`, booleans, finite numbers, and strings
+keep their JSON types. Arrays represent lists, and plain objects represent
+structs. Values can be nested. Use `$type` tags for values that need an
+explicit representation; variants use the `kind` form shown.
+
+| Value | Fields and constraints |
+| --- | --- |
+| `bigint` | `$type: "bigint"`; `value` is decimal text in the signed 64-bit range. |
+| `binary` | `$type: "binary"`; `base64` contains the bytes. |
+| `date` | `$type: "date"`; `value` is an ISO date string. |
+| `decimal` | `$type: "decimal"`; `value` is decimal text with precision and scale up to 38. |
+| Special `double` | `$type: "double"`; `value` is `NaN`, `Infinity`, `-Infinity`, or `-0`. Finite values use JSON numbers. |
+| `map` | `$type: "map"`; `entries` is an array of two-element key/value arrays. Each nested key and value uses these forms. |
+| `record` | `$type: "record"`; `entries` is an array of string/value pairs. Use this form when a record has a `$type` field; other records use ordinary JSON objects. |
+| `time` | `$type: "time"`; `microseconds` is a decimal string from `0` through `86399999999`, measured since midnight. |
+| `timestamp` | `$type: "timestamp"`; `value` is an ISO timestamp string and `withTimeZone` is a boolean. |
+| `variant` | `kind: "variant"`; `metadata` and `value` are binary values encoded with the `binary` form. |
+
+For example, these values can appear together in a `parameters` array:
+
+```json
+[
+  { "$type": "decimal", "value": "123.45" },
+  { "$type": "time", "microseconds": "34200000000" },
+  { "$type": "map", "entries": [["north", 1], ["south", 2]] },
+  {
+    "$type": "record",
+    "entries": [["$type", "domain-value"], ["value", 1]]
+  },
+  {
+    "kind": "variant",
+    "metadata": { "$type": "binary", "base64": "AA==" },
+    "value": { "$type": "binary", "base64": "AQ==" }
+  }
+]
+```
+
+Nested parameter values support up to 64 levels. Records and map entries can
+contain any of the encodings above.
 
 JSON responses contain `columns` and `rows`. Set
 `accept: application/x-ndjson` to stream a `columns` frame, one `row` frame
 per result, and a final `complete` frame. Errors are sent as an `error`
-frame. Both response types preserve SQL values.
+frame. Both response types preserve SQL values with recursive encodings.
+Scalar tags above are used for `bigint`, `binary`, `date`, `decimal`, `time`,
+`timestamp`, and special `double` values. Structured results use `kind`
+objects:
+
+| Result value | JSON form |
+| --- | --- |
+| `struct` | `kind: "struct"` with a `fields` object. |
+| `list` | `kind: "list"` with an `elements` array. |
+| `map` | `kind: "map"` with an `entries` array of key/value pairs. |
+| `variant` | `kind: "variant"` with `metadata` and `value` binary values. |
+
+Record results with a `$type` field use the `record` encoding above. Interval
+results include `kind`, `type`, and `value`; calendar intervals use `months`,
+`days`, and `microseconds`. File results include `kind`, `uri`, `offset`,
+`size`, `content_type`, `checksum`, and `inline`. Nullable file fields use
+JSON `null`; nested bigint and binary values use their scalar tags above.
+
+SQL errors use the same fields as REST errors: `error.code` is the HTTP status,
+`error.type` is the exception name, and `error.sqlCode` carries the SQL error
+classification such as `LIMIT_EXCEEDED`.
 
 By default, SQL requests can run for 30 seconds. The server runs up to eight
 requests at once. A multi-warehouse server shares this limit across its

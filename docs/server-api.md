@@ -28,6 +28,47 @@ const server = await createSQLiteCatalogServer({
 await server.listen(8181, '127.0.0.1');
 ```
 
+## Mount in an existing Node server
+
+The server exposes its Node request handler for applications that own the
+HTTP listener:
+
+```ts
+const catalog = await createSQLiteCatalogServer({
+  database: './catalog.sqlite',
+  warehouse: './warehouse',
+  authenticate,
+  authorize,
+});
+
+app.use((request, response, next) => {
+  void catalog.handler(request, response).catch(next);
+});
+```
+
+In this setup, start and close the host application's listener. Call
+`catalog.close()` during shutdown to drain requests and release catalog
+resources.
+
+## Mount in a Fetch-based server
+
+`catalog.fetch()` accepts and returns standard Fetch API objects in a
+Node-compatible runtime. It uses Node streams to preserve SQL response
+streaming. For example, Hono's Node adapter can forward its raw request and
+return the catalog response:
+
+```ts
+app.all('*', (context) => catalog.fetch(context.req.raw));
+```
+
+SQL response bodies remain streamed. Hosts that have a trusted peer address
+can pass it as the second argument to keep failed-authentication limits scoped
+per client:
+
+```ts
+catalog.fetch(request, { clientAddress: connection.remoteAddress });
+```
+
 See [authentication and authorization](authorization.md) for authenticator
 and access callback examples.
 
@@ -70,7 +111,12 @@ used by the statement.
 The SQLite and PostgreSQL factories supply their REST adapter automatically.
 For `createIcebergServer()`, provide an `IcebergRestServerCatalog` as
 `delegatedRestCatalog` to enable scan planning, storage credential vending, or
-request signing alongside a custom catalog backend.
+request signing alongside a custom catalog backend. Scan planning is enabled
+when that REST catalog is present; set `scanPlanning: false` to disable it.
+
+Custom location coordination hooks belong under `locking`:
+`locking.catalogLocation` coordinates one storage location, and
+`locking.catalogLocationSet` coordinates a set of locations.
 
 When a deleted catalog entry has a metadata location but no table location,
 the server reads the metadata to recover the table location. Its `FileIO`
@@ -98,7 +144,10 @@ const server = await createSQLiteMultiWarehouseServer({
 
 To publish tables, a custom REST backend implements
 `listTableLocations({ overlappingLocation })`. The server uses this lookup
-to check for locations that may overlap.
+to check for locations that may overlap. Safe `register-table` support also
+requires `softDeleteTabular` and `listDeletedTabularsPage`, so retained table
+locations remain reserved after a non-purge drop. Set `softDelete: false` when
+the backend should accept purge-only table drops.
 
 To support `purgeRequested=true`, implement
 `purgeTableScoped(identifier, tableLocation, { signal })` and limit file reads

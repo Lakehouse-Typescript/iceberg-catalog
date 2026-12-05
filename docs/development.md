@@ -20,7 +20,8 @@ uses the same bearer token as the CLI.
 Start the CLI from the catalog source checkout:
 
 ```sh
-ICEBERG_BEARER_TOKEN=rck-token \
+RCK_TOKEN="$(openssl rand -hex 32)"
+ICEBERG_BEARER_TOKEN="$RCK_TOKEN" \
 ICEBERG_DATABASE=/tmp/iceberg-rck-catalog.sqlite \
 ICEBERG_WAREHOUSE=/tmp/iceberg-rck-warehouse \
 npm start
@@ -32,7 +33,7 @@ From an Apache Iceberg 1.11.0 or 1.12.0 checkout with JDK 17, run:
 CATALOG_URI=http://127.0.0.1:8181 \
 CATALOG_WAREHOUSE=file:///tmp/iceberg-rck-warehouse \
 CATALOG_REST_AUTH_TYPE=oauth2 \
-CATALOG_TOKEN=rck-token \
+CATALOG_TOKEN="$RCK_TOKEN" \
 ./gradlew :iceberg-open-api:test --tests RESTCompatibilityKitSuite \
   -Drck.local=false \
   -Drck.requires-namespace-create=true \
