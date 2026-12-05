@@ -270,6 +270,7 @@ test('rejects duplicate and post-close server listen attempts', async (t) => {
       warehouse: '/tmp/iceberg-listen-test',
     },
     authenticate: () => ({ subject: 'listen-test' }),
+    authorize: async () => true,
     logger: () => {},
   });
   t.after(() => server.close());
@@ -475,7 +476,7 @@ test('checks catalog readiness and times out REST requests', async (t) => {
     body: JSON.stringify({ query: 'SHOW NAMESPACES' }),
   });
   assert.equal(timedOutSql.status, 504);
-  assert.equal((await timedOutSql.json()).error.code, 'LIMIT_EXCEEDED');
+  assert.equal((await timedOutSql.json()).error.sqlCode, 'LIMIT_EXCEEDED');
 });
 
 test('checks readiness for every warehouse in a multi-warehouse server', async (t) => {
@@ -637,7 +638,7 @@ test('returns a bad request for malformed multi-warehouse URLs', async (t) => {
   );
   assert.match(rawResponse, /^HTTP\/1\.1 400 /u);
   const health = await fetch(`http://127.0.0.1:${address.port}/health`);
-  assert.equal(health.status, 200);
+  assert.equal(health.status, 421);
   const deniedHost = await fetch(
     `http://127.0.0.1:${address.port}/v1/config`,
   );
@@ -674,8 +675,7 @@ test('resolves dynamic warehouses only after Host and authentication checks', as
           return {
             catalog: catalog('dynamic'),
             logger: () => {},
-            authorize: async (_principal, _action, _request, _resource,
-              warehouseId) => {
+            authorize: async ({ warehouseId }) => {
               authorizedWarehouses.push(warehouseId);
               return true;
             },

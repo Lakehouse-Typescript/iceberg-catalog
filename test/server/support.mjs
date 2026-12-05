@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createAuthorizationManagementStoreFixtures } from
+  '../authorization-fixtures.mjs';
 
 
 
@@ -357,7 +359,8 @@ import { handleSqlRequest } from '../../dist/catalog/sql/handler.js';
 
 
 
-export const token = 'catalog-test-token';
+export const token = 'catalog-test-token-0123456789abcdef0123456789';
+export { createAuthorizationManagementStoreFixtures };
 
 
 

@@ -172,7 +172,7 @@ test('11 merge cardinality, NULL keys, and clause order across four layouts', as
     const failure = await lake.sqlFailure(statement,
       { ...sql, mode: 'execute' });
     assert.equal(failure.status, status, JSON.stringify(failure));
-    assert.equal(failure.error.code, code);
+    assert.equal(failure.error.sqlCode, code);
     assert.deepEqual(await snapshotIds(name), before);
     assert.deepEqual(
       await lake.rows(`SELECT file_path FROM ${name}.files`, sql), files);

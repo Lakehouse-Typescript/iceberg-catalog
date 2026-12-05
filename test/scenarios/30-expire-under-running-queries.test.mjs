@@ -497,7 +497,7 @@ test('30 expire under running queries: paused exports, retention, orphan cleanup
 
   await t.test('report files deleted under a running export as a clean not-found error', async () => {
     if (raceB.last.type === 'error') {
-      assert.notEqual(raceB.last.error.code, 'INTERNAL_ERROR',
+      assert.notEqual(raceB.last.error.sqlCode, 'INTERNAL_ERROR',
         JSON.stringify(raceB.last));
       assert.match(raceB.last.error.type, /^NoSuch/u);
     }
@@ -604,7 +604,7 @@ test('30 expire under running queries: paused exports, retention, orphan cleanup
       assert.match(response.headers.get('content-type'),
         /^application\/json/u);
       const { error } = await response.json();
-      assert.equal(error.code, 'SNAPSHOT_NOT_FOUND', query);
+      assert.equal(error.sqlCode, 'SNAPSHOT_NOT_FOUND', query);
       assert.equal(error.type, 'NoSuchSnapshotException');
     }
     const [[count]] = await lake.rows(

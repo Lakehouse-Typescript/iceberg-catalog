@@ -1033,7 +1033,7 @@ test('342 log-shipper columns named like metadata columns', async (t) => {
         `TABLE_CHANGES(orders_cdc, ${snapshots[0].id}, ${snapshots[1].id})`,
       sql);
       assert.ok(status >= 400 && status < 500, `${status}`);
-      assert.equal(body.error.code, 'INVALID_ARGUMENT');
+      assert.equal(body.error.sqlCode, 'INVALID_ARGUMENT');
     });
   lake.assertNoServerErrors();
 });

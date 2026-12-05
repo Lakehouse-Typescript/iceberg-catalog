@@ -69,7 +69,7 @@ test('confines and separates table locations', async (t) => {
   assert.equal((await overlapping.json()).error.type, 'BadRequestException');
 });
 
-test('allows table and namespace recreation after a default drop', async (t) => {
+test('reserves dropped table and namespace locations until recovery', async (t) => {
   const app = await startServer({ sql: { writeEnabled: true } });
   t.after(async () => {
     await app.server.close();
@@ -82,47 +82,36 @@ test('allows table and namespace recreation after a default drop', async (t) => 
     fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
   };
   const tableUrl = `${app.base}/v1/namespaces/analytics/tables`;
-  const createTable = () => fetch(tableUrl, {
+  const createTable = (name = 'events', location) => fetch(tableUrl, {
     method: 'POST',
     headers: app.headers,
-    body: JSON.stringify({ name: 'events', schema }),
+    body: JSON.stringify({
+      name,
+      schema,
+      ...(location !== undefined && { location }),
+    }),
   });
   const dropTable = () => fetch(`${tableUrl}/events`, {
     method: 'DELETE',
     headers: app.headers,
   });
-  const sql = (query) => fetch(`${app.base}/v1/sql`, {
-    method: 'POST',
-    headers: app.headers,
-    body: JSON.stringify({
-      query,
-      mode: 'execute',
-      namespace: ['analytics'],
-    }),
-  });
-
   const created = await createTable();
   assert.equal(created.status, 200);
   const originalLocation = (await created.json()).config['table-location'];
   assert.equal((await dropTable()).status, 204);
-  const recreated = await createTable();
+  const reservedName = await createTable();
   assert.equal(
-    recreated.status,
-    200,
-    JSON.stringify(await recreated.clone().json()),
+    reservedName.status,
+    409,
+    JSON.stringify(await reservedName.clone().json()),
   );
-  const recreatedLocation =
-    (await recreated.json()).config['table-location'];
-  assert.notEqual(recreatedLocation, originalLocation);
-  assert.equal((await dropTable()).status, 204);
-  assert.equal((await sql('CREATE TABLE events (id BIGINT)')).status, 200);
-  assert.equal((await dropTable()).status, 204);
-
+  const reservedLocation = await createTable('events-copy', originalLocation);
+  assert.equal(reservedLocation.status, 400);
   const dropNamespace = await fetch(`${app.base}/v1/namespaces/analytics`, {
     method: 'DELETE',
     headers: app.headers,
   });
-  assert.equal(dropNamespace.status, 204);
+  assert.equal(dropNamespace.status, 409);
 });
 
 test('keeps namespace locations consistent with table roots', async (t) => {
@@ -874,7 +863,7 @@ test('publishes a staged table with an assert-create commit', async (t) => {
     },
   };
   const app = await startBackendServer({
-    authorize: (_principal, action, _request, resource) =>
+    authorize: ({ action, resource }) =>
       action !== 'write' || resource.kind !== 'namespace' ||
       allowNamespaceWrites,
     idempotency: { store },
@@ -1132,6 +1121,56 @@ test('publishes a staged table with an assert-create commit', async (t) => {
   assert.equal(loaded.status, 200);
 });
 
+test('assert-create cannot reuse a soft-deleted table location', async (t) => {
+  const app = await startBackendServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const schema = {
+    type: 'struct',
+    'schema-id': 0,
+    fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+  };
+  const tablesUrl = `${app.base}/v1/namespaces/analytics/tables`;
+  const created = await fetch(tablesUrl, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({ name: 'retired', schema }),
+  });
+  assert.equal(created.status, 200);
+  const location = (await created.json()).config['table-location'];
+  const dropped = await fetch(`${tablesUrl}/retired`, {
+    method: 'DELETE',
+    headers: app.headers,
+  });
+  assert.equal(dropped.status, 204);
+
+  const metadata = createMetadata(location, schema);
+  const updates = [
+    { action: 'assign-uuid', uuid: metadata['table-uuid'] },
+    { action: 'add-schema', schema: metadata.schemas[0] },
+    { action: 'set-current-schema', 'schema-id': -1 },
+    { action: 'add-spec', spec: metadata['partition-specs'][0] },
+    { action: 'set-default-spec', 'spec-id': -1 },
+    { action: 'add-sort-order', 'sort-order': metadata['sort-orders'][0] },
+    { action: 'set-default-sort-order', 'sort-order-id': -1 },
+    { action: 'set-location', location: metadata.location },
+    { action: 'set-properties', updates: metadata.properties },
+  ];
+  const commit = await fetch(`${tablesUrl}/replacement`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({
+      requirements: [{ type: 'assert-create' }],
+      updates,
+    }),
+  });
+  assert.equal(commit.status, 400);
+  assert.equal((await commit.json()).error.type, 'BadRequestException');
+});
+
 test('renames a table and keeps its storage root', async (t) => {
   const app = await startBackendServer();
   t.after(async () => {
@@ -1178,6 +1217,19 @@ test('renames a table and keeps its storage root', async (t) => {
     },
   );
   const originalLoadTable = app.catalog.loadTable.bind(app.catalog);
+  const originalListTableLocations = app.catalog.listTableLocations.bind(
+    app.catalog,
+  );
+  let reportChangedTableLocation = false;
+  app.catalog.listTableLocations = async (...args) => {
+    const locations = await originalListTableLocations(...args);
+    if (!reportChangedTableLocation) {
+      return locations;
+    }
+    return locations.map((entry) => entry.identifier.name === 'events'
+      ? { ...entry, metadataLocation: `${entry.metadataLocation}-changed` }
+      : entry);
+  };
   let tableLoads = 0;
   app.catalog.loadTable = async (...args) => {
     const table = await originalLoadTable(...args);
@@ -1192,7 +1244,9 @@ test('renames a table and keeps its storage root', async (t) => {
         }
       : table;
   };
+  reportChangedTableLocation = true;
   const changedUuid = await renameEvents('changed-uuid');
+  reportChangedTableLocation = false;
   app.catalog.loadTable = originalLoadTable;
   assert.equal(changedUuid.status, 409);
   assert.equal((await changedUuid.json()).error.type, 'CommitFailedException');
@@ -1211,7 +1265,9 @@ test('renames a table and keeps its storage root', async (t) => {
         }
       : table;
   };
+  reportChangedTableLocation = true;
   const changedLocation = await renameEvents('changed-location');
+  reportChangedTableLocation = false;
   app.catalog.loadTable = originalLoadTable;
   assert.equal(changedLocation.status, 409);
 
@@ -1696,6 +1752,15 @@ test('validates table registration requests and metadata boundaries', async (t) 
     async read(location, signal) {
       return await localFileIO.read(location, signal);
     },
+    async readRange(location, offset, length, expectedSize, signal) {
+      return await localFileIO.readRange(
+        location,
+        offset,
+        length,
+        expectedSize,
+        signal,
+      );
+    },
   };
   const app = await startServer({ fileIO });
   t.after(async () => {
@@ -1797,6 +1862,7 @@ test('validates table registration requests and metadata boundaries', async (t) 
 test('registers validated metadata stored under the target namespace', async (t) => {
   const app = await startServer({
     fileIO: {
+      ...localFileIO,
       async read(location, signal) {
         return await localFileIO.read(location, signal);
       },
@@ -1871,6 +1937,42 @@ test('registers validated metadata stored under the target namespace', async (t)
   assert.equal(loaded.status, 200);
 });
 
+test('rejects registration when FileIO cannot bound metadata reads', async (t) => {
+  let readCount = 0;
+  const app = await startServer({
+    fileIO: {
+      async read(location, signal) {
+        readCount += 1;
+        return await localFileIO.read(location, signal);
+      },
+    },
+  });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const response = await fetch(
+    `${app.base}/v1/namespaces/analytics/register`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        name: 'unbounded',
+        'metadata-location': pathToFileURL(join(
+          app.warehouse,
+          'analytics',
+          'unbounded',
+          'metadata',
+          'v1.metadata.json',
+        )).href,
+      }),
+    },
+  );
+  assert.equal(response.status, 503);
+  assert.equal(readCount, 0);
+});
+
 test('maps table registration failures from namespace and response handling', async () => {
   const metadataLocation =
     'file:///warehouse/analytics/events/metadata/v00001.metadata.json';
@@ -1888,6 +1990,10 @@ test('maps table registration failures from namespace and response handling', as
       },
       async listNamespaces() {
         return [];
+      },
+      async softDeleteTabular() {},
+      async listDeletedTabularsPage() {
+        return { values: [], nextPageToken: null };
       },
       async loadNamespace() {
         return {};
@@ -1911,6 +2017,9 @@ test('maps table registration failures from namespace and response handling', as
     request.url = '/v1/namespaces/analytics/register';
     route.context.request = request;
     route.context.options.fileIO = {
+      async readBounded() {
+        return Buffer.from(metadataText);
+      },
       async read() {
         return metadataText;
       },
@@ -1929,7 +2038,7 @@ test('maps table registration failures from namespace and response handling', as
   const movedNamespace = makeContext({
     async loadNamespace() {
       namespaceLoads += 1;
-      if (namespaceLoads === 3) {
+      if (namespaceLoads === 2) {
         throw new IcebergError('CATALOG_NOT_FOUND', 'namespace disappeared');
       }
       return {};
@@ -2140,6 +2249,57 @@ test('validates table-create commit requirements before applying updates', () =>
   } finally {
     Reflect.get = originalGet;
   }
+});
+
+test('preserves backend failures while loading a table for commit', async (t) => {
+  const app = await startBackendServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const created = await fetch(
+    `${app.base}/v1/namespaces/analytics/tables`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        name: 'events',
+        schema: {
+          type: 'struct',
+          'schema-id': 0,
+          fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+        },
+      }),
+    },
+  );
+  assert.equal(created.status, 200);
+
+  const originalLoadTable = app.catalog.loadTable;
+  app.catalog.loadTable = async () => {
+    throw new IcebergError(
+      'SERVICE_UNAVAILABLE',
+      'Catalog storage is temporarily unavailable',
+    );
+  };
+  let response;
+  try {
+    response = await fetch(
+      `${app.base}/v1/namespaces/analytics/tables/events`,
+      {
+        method: 'POST',
+        headers: app.headers,
+        body: JSON.stringify({ requirements: [], updates: [] }),
+      },
+    );
+  } finally {
+    app.catalog.loadTable = originalLoadTable;
+  }
+  assert.equal(response.status, 503);
+  assert.equal(
+    (await response.json()).error.type,
+    'ServiceUnavailableException',
+  );
 });
 
 test('covers maintenance policy and task management routes', async () => {

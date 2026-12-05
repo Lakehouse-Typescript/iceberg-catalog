@@ -213,7 +213,7 @@ test('24 NDJSON streaming exports for a downstream consumer', async (t) => {
     const { frames } = await consume(response);
     const last = frames.at(-1);
     assert.equal(last.type, 'error');
-    assert.equal(last.error.code, 'DIVISION_BY_ZERO');
+    assert.equal(last.error.sqlCode, 'DIVISION_BY_ZERO');
     assert.equal(frames.filter(({ type }) => type === 'complete').length, 0);
     const delivered = frames.filter(({ type }) => type === 'row').length;
     assert.ok(delivered > 0, 'expected rows before the failing row');
@@ -222,7 +222,7 @@ test('24 NDJSON streaming exports for a downstream consumer', async (t) => {
     // The buffered JSON format fails atomically instead.
     const buffered = await lake.sqlFailure(failing, finance);
     assert.equal(buffered.status, 400);
-    assert.equal(buffered.error.code, 'DIVISION_BY_ZERO');
+    assert.equal(buffered.error.sqlCode, 'DIVISION_BY_ZERO');
   });
 
   await t.test('cap a stream at the server row limit', async () => {
@@ -239,7 +239,7 @@ test('24 NDJSON streaming exports for a downstream consumer', async (t) => {
     ));
     assert.equal(frames.filter(({ type }) => type === 'row').length, 1_000);
     assert.equal(frames.at(-1).type, 'error');
-    assert.equal(frames.at(-1).error.code, 'LIMIT_EXCEEDED');
+    assert.equal(frames.at(-1).error.sqlCode, 'LIMIT_EXCEEDED');
     const buffered = await capped.sqlFailure(
       'SELECT entry_id FROM ledger',
       finance,

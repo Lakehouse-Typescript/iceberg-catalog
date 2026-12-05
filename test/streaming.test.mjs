@@ -285,7 +285,7 @@ test('reports row limits and closes a partially consumed iterator', async () => 
 
   const frames = response.chunks.map((chunk) => JSON.parse(chunk));
   assert.equal(frames.at(-1).type, 'error');
-  assert.equal(frames.at(-1).error.code, 'LIMIT_EXCEEDED');
+  assert.equal(frames.at(-1).error.sqlCode, 'LIMIT_EXCEEDED');
   assert.equal(nextValue, 3);
   assert.equal(returnCount, 1);
   assert.equal(response.writableEnded, true);

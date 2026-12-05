@@ -87,7 +87,7 @@ test('20 empty, all-deleted, zero-column, wide, and many-commit tables', async (
       sql,
     );
     assert.equal(travel.status, 404);
-    assert.equal(travel.error.code, 'SNAPSHOT_NOT_FOUND');
+    assert.equal(travel.error.sqlCode, 'SNAPSHOT_NOT_FOUND');
   });
 
   await t.test('treat every empty write as a no-op without new snapshots', async () => {

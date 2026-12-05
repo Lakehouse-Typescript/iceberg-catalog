@@ -150,8 +150,8 @@ test('15 idempotent REST retries through a flaky load balancer', async (t) => {
     authenticate: (request) => ({
       [`Bearer ${engineerToken}`]: { subject: 'etl-loader' },
       [`Bearer ${analystToken}`]: { subject: 'analyst' },
-    })[request.headers.authorization],
-    authorize: (principal, action) => action === 'read' ||
+    })[request.headers.get('authorization')],
+    authorize: ({ principal, action }) => action === 'read' ||
       (principal.subject === 'etl-loader' && !revoked.has('etl-loader')),
   });
   const catalog = await lake.connect();

@@ -806,7 +806,7 @@ test('authorizes only the visible listing window with bounded concurrency', asyn
   let activeReads = 0;
   let maximumActiveReads = 0;
   const app = await startServer({
-    authorize: async (_principal, action, _request, resource) => {
+    authorize: async ({ action, resource }) => {
       if (action === 'read' && resource.kind === 'namespace') {
         reads += 1;
         activeReads += 1;
@@ -843,7 +843,7 @@ test('authorizes only the visible listing window with bounded concurrency', asyn
 test('does not reveal namespace existence in unpaginated table listings', async (t) => {
   let hideNamespace = false;
   const app = await startServer({
-    authorize: async (_principal, action, _request, resource) =>
+    authorize: async ({ action, resource }) =>
       !(hideNamespace && action === 'read' &&
         (resource.kind === 'namespace' || resource.kind === 'table')),
   });
@@ -1110,7 +1110,7 @@ test('rejects malformed SQL request shapes before query execution', async (t) =>
 test('authorizes SQL catalog enumeration and streams the row cap', async (t) => {
   const app = await startServer({
     limits: { sql: { query: { maxResultRows: 1 } } },
-    authorize: (_principal, _action, _request, resource) =>
+    authorize: ({ resource }) =>
       resource.kind !== 'catalog',
   });
   t.after(async () => {
@@ -1128,7 +1128,7 @@ test('authorizes SQL catalog enumeration and streams the row cap', async (t) => 
   );
   const names = await query({ query: 'SHOW NAMESPACES' });
   assert.equal(names.status, 403);
-  assert.equal((await names.json()).error.code, 'ACCESS_DENIED');
+  assert.equal((await names.json()).error.sqlCode, 'ACCESS_DENIED');
 
   const date = await query({
     query: "SELECT DATE '2025-01-01' = $1 AS same",
@@ -1148,7 +1148,7 @@ test('authorizes SQL catalog enumeration and streams the row cap', async (t) => 
   const syntaxError = await query({ query: 'SELECT (' });
   assert.equal(syntaxError.status, 400);
   const syntaxErrorBody = await syntaxError.json();
-  assert.notEqual(syntaxErrorBody.error.code, 'INTERNAL_ERROR');
+  assert.notEqual(syntaxErrorBody.error.sqlCode, 'INTERNAL_ERROR');
   assert.match(
     syntaxErrorBody.error.message,
     /^SQL syntax error(?: at line \d+, column \d+)?$/u,
@@ -1162,5 +1162,5 @@ test('authorizes SQL catalog enumeration and streams the row cap', async (t) => 
   const frames = (await streamed.text()).trim().split('\n').map(JSON.parse);
   assert.equal(frames.filter((frame) => frame.type === 'row').length, 1);
   assert.equal(frames.at(-1).type, 'error');
-  assert.equal(frames.at(-1).error.code, 'LIMIT_EXCEEDED');
+  assert.equal(frames.at(-1).error.sqlCode, 'LIMIT_EXCEEDED');
 });

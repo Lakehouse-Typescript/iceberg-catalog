@@ -95,7 +95,7 @@ function createPolicy() {
   return {
     state,
     decisions,
-    authorize(principal, action, _request, resource) {
+    authorize({ principal, action, resource }) {
       const allowed = allows(principal, action, resource);
       decisions.push({
         subject: principal.subject,
@@ -115,7 +115,8 @@ function createPolicy() {
 test('08 governed multi-tenant access driven by catalog roles and grants', async (t) => {
   const policy = createPolicy();
   const lake = await startLakehouse(t, {
-    authenticate: (request) => principalFrom(request.headers.authorization),
+    authenticate: (request) =>
+      principalFrom(request.headers.get('authorization')),
     authorize: policy.authorize,
     authorizationManagement: {
       authorize: ({ request }) =>
@@ -301,7 +302,7 @@ test('08 governed multi-tenant access driven by catalog roles and grants', async
     ]) {
       const denied = await lake.sqlFailure(query, sql);
       assert.equal(denied.status, 403, query);
-      assert.equal(denied.error.code, 'ACCESS_DENIED', query);
+      assert.equal(denied.error.sqlCode, 'ACCESS_DENIED', query);
     }
     const write = await lake.sqlFailure(
       'INSERT INTO campaigns VALUES (99, $1, 1.00)',

@@ -283,7 +283,7 @@ test('05 mega commit backfill and manifest scale', async (t) => {
     ]) {
       const failure = await lake.sqlFailure(query, sql);
       assert.equal(failure.status, 422, `${query}: ${show(failure)}`);
-      assert.equal(failure.error.code, 'LIMIT_EXCEEDED');
+      assert.equal(failure.error.sqlCode, 'LIMIT_EXCEEDED');
       assert.match(failure.error.message, /maxScannedRows/u);
     }
     const response = await lake.sqlRequest(

@@ -923,10 +923,11 @@ test('338 a curious analyst against read restrictions', async (t) => {
   const lake = await startLakehouse(t, {
     authenticate: (request) => {
       const match = /^Bearer\s+(.+)$/iu.exec(
-        request.headers.authorization ?? '');
+        request.headers.get('authorization') ?? '');
       const subject = match && principals[match[1]];
       return subject ? { subject } : undefined;
     },
+    authorize: async () => true,
     scanPlanning: {},
     loadTableEnrichment: async ({ request, identifier }) => {
       const analyst = (request.headers.get('authorization') ?? '')

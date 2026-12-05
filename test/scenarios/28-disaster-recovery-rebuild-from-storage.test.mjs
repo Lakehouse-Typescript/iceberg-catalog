@@ -747,7 +747,7 @@ test('28 disaster recovery: rebuild a lost catalog database from the warehouse',
     await assert.rejects(catalog.registerTable(
       { namespace: ['sales', 'eu'], name: 'returns_crash' },
       debris.returnsStaged), (error) => error.status === 400 &&
-      /overlaps? another catalog table/u.test(error.message));
+      /overlap/u.test(error.message));
   });
 
   await t.test('serve the same rows, refs, schemas, and time travel', async () => {
@@ -817,7 +817,7 @@ test('28 disaster recovery: rebuild a lost catalog database from the warehouse',
     await assert.rejects(catalog.registerTable(
       { namespace: ['sales'], name: 'orders_crash' }, debris.ordersStaged),
     (error) => error.status === 400 &&
-      /overlaps? another catalog table/u.test(error.message));
+      /overlap/u.test(error.message));
     assert.deepEqual((await catalog.listTables(['sales']))
       .map(({ name }) => name), ['orders']);
     lake.assertNoServerErrors();

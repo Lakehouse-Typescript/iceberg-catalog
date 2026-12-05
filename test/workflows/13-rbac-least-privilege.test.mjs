@@ -49,7 +49,7 @@ function namespaceOf(resource) {
   return resource.namespace ?? resource.identifier?.namespace;
 }
 
-function authorize(principal, action, _request, resource) {
+function authorize({ principal, action, resource }) {
   if (principal.subject === 'platform-admin') {
     return true;
   }
@@ -76,7 +76,7 @@ function authorize(principal, action, _request, resource) {
 }
 
 function authenticate(request) {
-  const header = request.headers.authorization ?? '';
+  const header = request.headers.get('authorization') ?? '';
   return header.startsWith('Bearer ')
     ? principals[header.slice('Bearer '.length)]
     : undefined;

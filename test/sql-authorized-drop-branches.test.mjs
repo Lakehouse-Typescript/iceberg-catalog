@@ -57,7 +57,7 @@ function dropOptions({
   );
 }
 
-test('falls back to SQL catalog drops when purge and retention are off', async () => {
+test('rejects SQL drops without location reservation support', async () => {
   await withWarehouse(async ({ warehouse, location }) => {
     const table = sqlTable(location);
     const calls = [];
@@ -72,19 +72,20 @@ test('falls back to SQL catalog drops when purge and retention are off', async (
     };
     const backend = { warehouse };
 
-    assert.equal(await dropOptions({
-      catalog,
-      backend,
-      softDelete: false,
-      options: false,
-    }), true);
-    assert.equal(await dropOptions({
-      catalog,
-      backend,
-      options: {},
-    }), false);
-    assert.equal(calls[0][1], false);
-    assert.deepEqual(calls[1][1], {});
+    await assert.rejects(
+      dropOptions({
+        catalog,
+        backend,
+        softDelete: false,
+        options: false,
+      }),
+      { status: 406 },
+    );
+    await assert.rejects(
+      dropOptions({ catalog, backend, options: {} }),
+      { status: 406 },
+    );
+    assert.deepEqual(calls, []);
   });
 });
 

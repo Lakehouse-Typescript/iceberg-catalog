@@ -54,9 +54,10 @@ const runaway =
 async function expectError(response, status, code) {
   const body = await response.json();
   assert.equal(response.status, status, JSON.stringify(body));
+  assert.equal(typeof body.error?.code, 'number');
   assert.equal(typeof body.error?.type, 'string');
   if (code) {
-    assert.equal(body.error.code, code, JSON.stringify(body));
+    assert.equal(body.error.sqlCode, code, JSON.stringify(body));
   }
   assert.equal(body.rows, undefined);
   return body.error;

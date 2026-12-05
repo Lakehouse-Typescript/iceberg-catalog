@@ -295,7 +295,7 @@ test('10 multi-warehouse data platform: isolation, promotion, scale, views, and 
         'SELECT 2 AS copy) copies',
       prodSql,
     );
-    assert.equal(tooMany.error.code, 'LIMIT_EXCEEDED');
+    assert.equal(tooMany.error.sqlCode, 'LIMIT_EXCEEDED');
     const frames = await lake.stream(
       'SELECT * FROM orders CROSS JOIN (SELECT 1 AS copy UNION ALL ' +
         'SELECT 2 AS copy) copies',
@@ -303,7 +303,7 @@ test('10 multi-warehouse data platform: isolation, promotion, scale, views, and 
     );
     assert.equal(frames.filter(({ type }) => type === 'row').length, 2_000);
     assert.equal(frames.at(-1).type, 'error');
-    assert.equal(frames.at(-1).error.code, 'LIMIT_EXCEEDED');
+    assert.equal(frames.at(-1).error.sqlCode, 'LIMIT_EXCEEDED');
     const metrics = lake.server.getMetrics();
     assert.ok(metrics.requests > 0);
     assert.equal(metrics.activeSqlRequests, 0);

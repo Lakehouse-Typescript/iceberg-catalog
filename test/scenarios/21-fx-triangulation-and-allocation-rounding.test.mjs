@@ -570,7 +570,7 @@ test('21 FX triangulation, minor-unit rounding, and largest-remainder allocation
         : `SELECT ${expression}`;
       const failure = await lake.sqlFailure(query, treasury);
       assert.equal(failure.status, 422, query);
-      assert.equal(failure.error.code, 'NUMERIC_OUT_OF_RANGE', query);
+      assert.equal(failure.error.sqlCode, 'NUMERIC_OUT_OF_RANGE', query);
     }
     await lake.execute("DELETE FROM fx_rates WHERE base = 'XXX'", treasury);
     // TRY_CAST and try_divide are the only paths that may yield NULL.
@@ -588,7 +588,7 @@ test('21 FX triangulation, minor-unit rounding, and largest-remainder allocation
       treasury,
     );
     assert.equal(zero.status, 400);
-    assert.equal(zero.error.code, 'DIVISION_BY_ZERO');
+    assert.equal(zero.error.sqlCode, 'DIVISION_BY_ZERO');
     const malformed = await lake.sqlFailure(
       "SELECT CAST('12,50' AS DECIMAL(10,2))", treasury);
     assert.equal(malformed.status, 400);

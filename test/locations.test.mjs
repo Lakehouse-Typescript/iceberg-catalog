@@ -889,6 +889,34 @@ test('covers namespace isolation, table collisions, locks, and rollback paths', 
   );
   assert.notEqual(selectedLocation, location);
   assert.ok(selectedLocation.startsWith(`${location}-`));
+
+  let attempts = 0;
+  const backendRetryLocation = await withUniqueTableLocation(
+    {
+      warehouse,
+      async listTableLocations() {
+        return [];
+      },
+    },
+    identifier,
+    location,
+    signal,
+    async (selected) => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new IcebergError(
+          'INVALID_ARGUMENT',
+          'Table locations must not overlap',
+        );
+      }
+      return selected;
+    },
+    undefined,
+    true,
+  );
+  assert.equal(attempts, 2);
+  assert.notEqual(backendRetryLocation, location);
+  assert.ok(backendRetryLocation.startsWith(`${location}-`));
 });
 
 test('keeps local shared location locks concurrent and queues writers fairly', async () => {

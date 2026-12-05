@@ -151,7 +151,7 @@ test('supports fully specified EdDSA JOSE algorithm names', async () => {
       const identity = await authenticate({
         headers: { authorization: 'Bearer ' + token },
       });
-      assert.equal(identity?.subject, 'reader');
+      assert.equal(identity?.subject, issuer + '#reader');
     }
 
     const encodedHeader = encodedJwtSegment({ alg: 'Ed448', kid: 'ed448' });
@@ -174,7 +174,10 @@ async function withMockedFetch(handler, action) {
 
 test('matches only the configured bearer token', () => {
   assert.throws(() => bearerToken(''), /cannot be empty/u);
-  const authenticate = bearerToken('catalog-secret');
+  assert.throws(() => bearerToken('too-short'), /32 bytes/u);
+  const authenticate = bearerToken(
+    'catalog-secret-0123456789abcdef0123456789abcdef',
+  );
 
   for (const authorization of [
     undefined,
@@ -188,7 +191,12 @@ test('matches only the configured bearer token', () => {
     );
   }
   assert.deepEqual(
-    authenticate({ headers: { authorization: 'Bearer catalog-secret' } }),
+    authenticate({
+      headers: {
+        authorization:
+          'Bearer catalog-secret-0123456789abcdef0123456789abcdef',
+      },
+    }),
     { subject: 'bearer-token' },
   );
 });
@@ -501,7 +509,7 @@ test('authenticates mapped OIDC identities and rejects invalid bearer forms', as
     const validIdentity = await authenticate({
       headers: { authorization: `Bearer ${tokenForType('AT+JWT')}` },
     });
-    assert.equal(validIdentity.subject, 'reader');
+    assert.equal(validIdentity.subject, issuer + '#reader');
     assert.deepEqual(validIdentity.attributes, { email: 'reader@example.com' });
     assert.equal(Object.isFrozen(validIdentity.attributes), true);
     assert.equal(Object.isFrozen(validIdentity.claims), true);
@@ -1040,7 +1048,7 @@ test('rejects JWTs with unsupported critical headers as unauthenticated', async 
     const identity = await authenticate({
       headers: { authorization: 'Bearer ' + tokenForType(typ) },
     });
-    assert.equal(identity?.subject, 'reader');
+    assert.equal(identity?.subject, issuerUrl + '#reader');
   }
   const tokenWithoutKeyId = signedJwt({
     iss: issuerUrl,

@@ -264,7 +264,22 @@ function evaluate(expression, row) {
       if (value === null) {
         return null;
       }
-      return expression.values.some((item) => literalValue(item) === value);
+      const values = expression.values.map(literalValue);
+      if (values.some((item) => item === value)) {
+        return true;
+      }
+      return values.includes(null) ? null : false;
+    }
+    case 'not-in': {
+      const value = termValue(expression.child, row);
+      if (value === null) {
+        return null;
+      }
+      const values = expression.values.map(literalValue);
+      if (values.some((item) => item === value)) {
+        return false;
+      }
+      return values.includes(null) ? null : true;
     }
     default: {
       const left = termValue(expression.left, row);
@@ -915,8 +930,10 @@ test('29 server-side scan planning for a federated query engine', async (t) => {
     }
     const bare = await planAll(lake, 'impressions', { 'stats-fields': [] });
     for (const task of bare.tasks) {
-      assert.deepEqual(task['data-file']['lower-bounds'],
-        { keys: [], values: [] });
+      for (const metric of ['lower-bounds', 'upper-bounds', 'value-counts',
+        'null-value-counts', 'column-sizes']) {
+        assert.equal(Object.hasOwn(task['data-file'], metric), false, metric);
+      }
     }
 
     const insensitive = await planAll(lake, 'impressions', {

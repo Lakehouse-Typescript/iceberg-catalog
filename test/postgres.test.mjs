@@ -7,7 +7,7 @@ import { Pool } from 'pg';
 import test from 'node:test';
 import { bearerToken, createPostgreSQLCatalogServer } from '../dist/index.js';
 
-const token = 'postgres-catalog-test-token';
+const token = 'postgres-catalog-test-token-0123456789abcdef0123456789';
 const connectionString = process.env.ICEBERG_TEST_POSTGRES_URL;
 
 test('serves REST and SQL requests from PostgreSQL', {

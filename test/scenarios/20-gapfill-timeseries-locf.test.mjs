@@ -482,7 +482,7 @@ test('20 gap-fill time series: dense calendars, LOCF, interpolation, outages, RA
       `WITH RECURSIVE ${recursiveMinutes.replace(/MAX RECURSION LEVEL \d+/u,
         '')} SELECT COUNT(*) FROM minutes`, sql);
     assert.equal(failure.status, 422);
-    assert.equal(failure.error.code, 'LIMIT_EXCEEDED');
+    assert.equal(failure.error.sqlCode, 'LIMIT_EXCEEDED');
   });
 
   await t.test('deduplicate same-microsecond readings, latest ingestion wins', async () => {

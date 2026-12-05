@@ -352,7 +352,7 @@ test('11 concurrent writers: parallel appends, racing row-level writes, and shed
     assert.equal(accepted.length, 5);
     assert.equal(shed.length, 15);
     assert.ok(shed.every(({ retryAfter, body }) =>
-      retryAfter === '1' && body.error.code === 'LIMIT_EXCEEDED'));
+      retryAfter === '1' && body.error.sqlCode === 'LIMIT_EXCEEDED'));
 
     await mapLimit(shed, 4, ({ query }) => executeWithRetry(query));
     const [[rows, distinctPods]] = await lake.rows(

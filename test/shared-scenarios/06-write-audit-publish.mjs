@@ -395,7 +395,7 @@ export async function runWriteAuditPublish(t, {
     if (reference) {
       assert.match(failure.error.message, /main is not an ancestor/u);
     } else {
-      assert.equal(failure.error.code, 'INVALID_OPERATION');
+      assert.equal(failure.error.sqlCode, 'INVALID_OPERATION');
     }
     await assert.rejects(
       catalog.fastForwardBranch(settlements, 'main', 'audit'),

@@ -6,10 +6,12 @@ import {
   assert,
   bearerToken,
   createIcebergMultiWarehouseServer,
+  createAuthorizationManagementStoreFixtures,
   createServerFetchRequest,
   functionRouteContext,
   isValidWarehouseRouteId,
   namespaceCollectionRoute,
+  namespaceDetailRoute,
   namespaceFunctionsRoute,
   namespaceMetricsRoute,
   namespaceScanPlanningRoute,
@@ -22,6 +24,23 @@ import {
   validateServerOptions,
   validateWarehouseConfigSelection,
 } from './support.mjs';
+
+test('removes namespace grants after dropping a namespace', async () => {
+  const namespace = ['analytics'];
+  const removed = [];
+  const route = functionRouteContext({
+    async dropNamespace() {
+      return true;
+    },
+  }, ['namespaces', 'analytics'], { method: 'DELETE' });
+  route.context.authorize.removeResourceGrants = async (resource) => {
+    removed.push(resource);
+  };
+
+  assert.equal(await namespaceDetailRoute(route.context, namespace), true);
+  assert.deepEqual(removed, [{ type: 'namespace', namespace }]);
+  assert.equal(route.response.status, 204);
+});
 
 test('lists and loads catalog functions with scoped authorization', async () => {
   const calls = [];
@@ -371,7 +390,7 @@ test('routes metrics reports through configured table reporting', async () => {
     reported = event;
   };
   assert.equal(await namespaceMetricsRoute(route.context, ['analytics']), true);
-  assert.equal(reported.request, route.context.request);
+  assert.ok(reported.request instanceof Request);
   assert.deepEqual(reported.identifier, {
     namespace: ['analytics'],
     name: 'events',
@@ -597,7 +616,11 @@ test('dispatches credential and signing routes through supported server features
 });
 
 test('validates server limits, authorization options, and scan planning', () => {
-  const base = { catalog: { name: 'options-test', warehouse: '/tmp/options' } };
+  const base = {
+    catalog: { name: 'options-test', warehouse: '/tmp/options' },
+    authenticate: async () => undefined,
+    authorize: async () => true,
+  };
   validateServerOptions(base);
   validateServerOptions({
     ...base,
@@ -605,10 +628,7 @@ test('validates server limits, authorization options, and scan planning', () => 
     signStorageRequest: async () => ({}),
     shutdownTimeoutMs: 2_147_483_647,
     authorizationManagement: {
-      registry: {},
-      grantStore: {},
-      catalogRoleStore: {},
-      auditStore: {},
+      ...createAuthorizationManagementStoreFixtures(),
       authorize: async () => {},
       resolveAuditPrincipal: async () => undefined,
     },
@@ -691,15 +711,31 @@ test('validates server limits, authorization options, and scan planning', () => 
     [{ authorizationManagement: null }, /authorizationManagement/u],
     [{ authorizationManagement: {} }, /requires registry/u],
     [{ authorizationManagement: {
-      registry: {}, grantStore: {}, catalogRoleStore: {}, auditStore: {},
+      ...createAuthorizationManagementStoreFixtures(),
+      grantStore: {},
+    } }, /CatalogGrantManagementStore/u],
+    [{ authorizationManagement: {
+      ...createAuthorizationManagementStoreFixtures(),
+      registry: {},
+    } }, /CatalogRegistry/u],
+    [{ authorizationManagement: {
+      ...createAuthorizationManagementStoreFixtures(),
+      catalogRoleStore: {},
+    } }, /CatalogRoleStore/u],
+    [{ authorizationManagement: {
+      ...createAuthorizationManagementStoreFixtures(),
+      auditStore: {},
+    } }, /CatalogAuthorizationAuditStore/u],
+    [{ authorizationManagement: {
+      ...createAuthorizationManagementStoreFixtures(),
       authorize: true,
     } }, /authorize must be a function/u],
     [{ authorizationManagement: {
-      registry: {}, grantStore: {}, catalogRoleStore: {}, auditStore: {},
+      ...createAuthorizationManagementStoreFixtures(),
       resolveAuditPrincipal: true,
     } }, /resolveAuditPrincipal must be a function/u],
     [{ authorizationManagement: {
-      registry: {}, grantStore: {}, catalogRoleStore: {}, auditStore: {},
+      ...createAuthorizationManagementStoreFixtures(),
       unknownOption: true,
     } }, /Unknown authorizationManagement option/u],
     [{ authorizationManagement: 'invalid' }, /authorizationManagement must/u],

@@ -447,7 +447,7 @@ export async function runLedgerPeriodClose(t, {
     if (reference) {
       assert.match(overflow.error.code, /OVERFLOW|OUT_OF_RANGE/u);
     } else {
-      assert.equal(overflow.error.code, 'NUMERIC_OUT_OF_RANGE');
+      assert.equal(overflow.error.sqlCode, 'NUMERIC_OUT_OF_RANGE');
     }
     const [[single]] = await lake.rows(
       "SELECT SUM(exposure) FROM treasury_positions WHERE desk = 'desk-0'",

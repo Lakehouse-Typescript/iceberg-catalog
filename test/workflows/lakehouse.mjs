@@ -17,7 +17,8 @@ import {
   createSQLiteCatalogServer,
 } from '../../dist/index.js';
 
-export const engineerToken = 'workflow-data-engineer-token';
+export const engineerToken =
+  'workflow-data-engineer-token-0123456789abcdef0123456789';
 
 /** Deterministic PRNG so every workflow run builds the same data set. */
 export function seededRandom(seed) {
@@ -306,13 +307,7 @@ export async function startLakehouse(t, options = {}) {
         serverErrors.push(entry);
       }
     },
-    authorizationManagement: {
-      registry: {},
-      grantStore: {},
-      catalogRoleStore: {},
-      auditStore: {},
-      authorize: async () => true,
-    },
+    authorizationManagement: { authorize: async () => true },
     sql: { writeEnabled: true },
     ...serverOptions,
   });

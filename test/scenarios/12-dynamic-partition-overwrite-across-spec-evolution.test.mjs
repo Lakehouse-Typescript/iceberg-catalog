@@ -342,7 +342,7 @@ test('12 dynamic partition overwrite across reruns, late data, and spec evolutio
         'SUM(amount) FROM orders GROUP BY store',
       { ...sql, mode: 'execute' },
     );
-    assert.deepEqual([failure.status, failure.error.code],
+    assert.deepEqual([failure.status, failure.error.sqlCode],
       [400, 'INVALID_OPERATION']);
     assert.deepEqual(await snapshotIds('store_totals'), before);
     const totals = { namespace: ['retail'], name: 'store_totals' };

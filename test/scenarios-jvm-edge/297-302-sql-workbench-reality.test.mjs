@@ -59,7 +59,7 @@ test('297 a 5 MB stack trace and a 15k-row export', async (t) => {
     assert.deepEqual(limited.body.rows, [[{ $type: 'bigint', value: '13' }]]);
   } else {
     assert.equal(limited.status, 422);
-    assert.equal(limited.body.error.code, 'LIMIT_EXCEEDED');
+    assert.equal(limited.body.error.sqlCode, 'LIMIT_EXCEEDED');
     assert.match(limited.body.error.message, /maxStringLength/u);
   }
   const roomy = await startLakehouse(t, {
@@ -99,7 +99,7 @@ test('297 a 5 MB stack trace and a 15k-row export', async (t) => {
     '(SELECT explode(sequence(1, 15000)) AS a)', sql);
   const json = await sqlStatus(lake, 'SELECT n FROM numbers', sql);
   assert.equal(json.status, 422);
-  assert.equal(json.body.error.code, 'LIMIT_EXCEEDED');
+  assert.equal(json.body.error.sqlCode, 'LIMIT_EXCEEDED');
   const stream = await lake.sqlRequest('SELECT n FROM numbers',
     { ...sql, accept: 'application/x-ndjson' });
   const lines = (await stream.text()).split('\n').filter(Boolean)

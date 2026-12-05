@@ -593,7 +593,7 @@ test('16 bitemporal insurance policies: valid time, transaction time, restatemen
           { ...sql, parameters: [justBefore] },
         );
         assert.equal(failure.status, 404);
-        assert.equal(failure.error.code, 'SNAPSHOT_NOT_FOUND');
+        assert.equal(failure.error.sqlCode, 'SNAPSHOT_NOT_FOUND');
         continue;
       }
       const [previous] = await lake.rows(

@@ -202,7 +202,7 @@ test('19 hostile identifiers, deep namespaces, and paginated catalog browsing', 
       { namespace: ['select'], name: 'from' }), 2n);
 
     const dropped = await lake.rest(
-      'DELETE', tablePath(['📦 crates'], '🚚'));
+      'DELETE', `${tablePath(['📦 crates'], '🚚')}?purgeRequested=true`);
     assert.equal(dropped.status, 204);
     assert.equal(await catalog.tableExists(
       { namespace: ['📦 crates'], name: '🚚' }), false);
@@ -252,7 +252,7 @@ test('19 hostile identifiers, deep namespaces, and paginated catalog browsing', 
     const unquoted = await lake.sqlFailure(
       'SELECT * FROM select.from', { namespace: ['default'] });
     assert.equal(unquoted.status, 400);
-    assert.equal(unquoted.error.code, 'SYNTAX_ERROR');
+    assert.equal(unquoted.error.sqlCode, 'SYNTAX_ERROR');
   });
 
   await t.test('keep case-only namespace variants apart', async () => {
@@ -356,7 +356,11 @@ test('19 hostile identifiers, deep namespaces, and paginated catalog browsing', 
       assert.equal(refused.body.error.type, 'NamespaceNotEmptyException');
     }
     assert.equal(
-      (await lake.rest('DELETE', tablePath(levels, 'leaf'))).status, 204);
+      (await lake.rest(
+        'DELETE', `${tablePath(levels, 'leaf')}?purgeRequested=true`,
+      )).status,
+      204,
+    );
     assert.deepEqual(await catalog.listTables(levels), []);
     const leafPath = `/v1/namespaces/${namespacePath(levels)}`;
     assert.equal((await lake.rest('DELETE', leafPath)).status, 204);
@@ -488,7 +492,8 @@ test('19 hostile identifiers, deep namespaces, and paginated catalog browsing', 
     try {
       const cases = [['q?mark', 'ledger'], ['ha#sh', 'a#b']];
       for (const [namespace, name] of cases) {
-        const properties = await catalog.createNamespace([namespace]);
+        await catalog.createNamespace([namespace]);
+        const properties = await catalog.loadNamespace([namespace]);
         const location = new URL(properties.location);
         assert.equal(location.search, '', namespace);
         assert.equal(location.hash, '', namespace);

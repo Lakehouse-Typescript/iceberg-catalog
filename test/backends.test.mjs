@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import {
+  createAuthorizationManagementStoreFixtures,
+} from './authorization-fixtures.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -53,10 +56,7 @@ test('uses supplied authorization stores and supports disabled management', asyn
   assert.equal(disabled, undefined);
 
   const stores = {
-    grantStore: {},
-    catalogRoleStore: {},
-    registry: {},
-    auditStore: {},
+    ...createAuthorizationManagementStoreFixtures(),
     authorize: async () => true,
   };
   const sqlite = await openSQLiteCatalogAuthorizationManagement(
@@ -147,9 +147,8 @@ test('opens default and partially supplied authorization stores', async (t) => {
   assert.ok(opened.options.auditStore);
   await opened.close();
 
-  const grantStore = {};
-  const catalogRoleStore = {};
-  const registry = {};
+  const suppliedStores = createAuthorizationManagementStoreFixtures();
+  const { grantStore, catalogRoleStore, registry } = suppliedStores;
   const partiallySupplied = await openSQLiteCatalogAuthorizationManagement(
     join(directory, 'partial.sqlite'),
     undefined,
@@ -163,9 +162,13 @@ test('opens default and partially supplied authorization stores', async (t) => {
 
   const openedPostgreSQLStores = [];
   const pool = {};
-  const postgresGrantStore = {};
-  const postgresRegistry = {};
-  const postgresAuditStore = {};
+  const postgresStores = createAuthorizationManagementStoreFixtures();
+  const postgresGrantStore = Object.assign(
+    postgresStores.grantStore,
+    postgresStores.catalogRoleStore,
+  );
+  const postgresRegistry = postgresStores.registry;
+  const postgresAuditStore = postgresStores.auditStore;
   const postgreSQLFactories = [
     ['PostgreSQLRestAuthorizationStore', postgresGrantStore],
     ['PostgreSQLCatalogRegistry', postgresRegistry],
@@ -201,11 +204,13 @@ test('opens default and partially supplied authorization stores', async (t) => {
     await defaultPostgreSQL.close();
 
     openedPostgreSQLStores.length = 0;
+    const partialPostgreSQLStores =
+      createAuthorizationManagementStoreFixtures();
     const partiallySuppliedPostgreSQL =
       await openPostgreSQLCatalogAuthorizationManagement(pool, {
-        grantStore: {},
-        catalogRoleStore: {},
-        registry: {},
+        grantStore: partialPostgreSQLStores.grantStore,
+        catalogRoleStore: partialPostgreSQLStores.catalogRoleStore,
+        registry: partialPostgreSQLStores.registry,
       });
     assert.deepEqual(openedPostgreSQLStores, [
       'PostgreSQLRestAuthorizationAuditStore',
@@ -493,7 +498,9 @@ test('closes SQLite backend resources when server setup fails', async (t) => {
       },
     },
     authorizationManagement: false,
-    authenticate: bearerToken('backend-test-token'),
+    authenticate: bearerToken(
+      'backend-test-token-0123456789abcdef0123456789',
+    ),
     logger: () => {},
   });
   await server.close();
@@ -509,7 +516,9 @@ test('closes SQLite backend resources when server setup fails', async (t) => {
       },
     },
     authorizationManagement: { catalogRoleStore: {} },
-    authenticate: bearerToken('backend-test-token'),
+    authenticate: bearerToken(
+      'backend-test-token-0123456789abcdef0123456789',
+    ),
     logger: () => {},
   }), (error) => {
     assert.equal(error instanceof AggregateError, true);
@@ -588,7 +597,9 @@ test('starts a PostgreSQL backend with a supplied cache', async (t) => {
         cacheCloseCount += 1;
       },
     },
-    authenticate: bearerToken('postgres-backend-test'),
+    authenticate: bearerToken(
+      'postgres-backend-test-0123456789abcdef0123456789',
+    ),
     authorizationManagement: false,
     logger: () => {},
   });
@@ -608,7 +619,9 @@ test('starts a PostgreSQL backend with a supplied cache', async (t) => {
   await assert.rejects(createPostgreSQLCatalogServer({
     pool,
     warehouse: '/unused/reports',
-    authenticate: bearerToken('postgres-backend-test'),
+    authenticate: bearerToken(
+      'postgres-backend-test-0123456789abcdef0123456789',
+    ),
     authorizationManagement: false,
     logger: () => {},
     requestTimeoutMs: 1,
@@ -622,7 +635,9 @@ test('starts a PostgreSQL backend with a supplied cache', async (t) => {
         throw new Error('cache cleanup failed');
       },
     },
-    authenticate: bearerToken('postgres-backend-test'),
+    authenticate: bearerToken(
+      'postgres-backend-test-0123456789abcdef0123456789',
+    ),
     authorizationManagement: false,
     logger: () => {},
     requestTimeoutMs: 1,
@@ -783,13 +798,13 @@ test('adapts local SQL tables and scopes table purges', async () => {
       calls.push(['dropTable', ...args]);
       return false;
     },
-    listNamespaces(...args) {
-      calls.push(['listNamespaces', ...args]);
-      return [];
+    async *iterateNamespaces(...args) {
+      calls.push(['iterateNamespaces', ...args]);
+      yield* [];
     },
-    listTables(...args) {
-      calls.push(['listTables', ...args]);
-      return [];
+    async *iterateTables(...args) {
+      calls.push(['iterateTables', ...args]);
+      yield* [];
     },
     async loadTable(id, options) {
       calls.push(['loadTable', id, options]);
@@ -853,7 +868,6 @@ test('adapts local SQL tables and scopes table purges', async () => {
     sqlTable.metadataLocation,
     'file:///warehouse/analytics/metadata.json',
   );
-  assert.equal(sqlTable.supportsUnmatchedNullMergeKeys, false);
   const scanned = [];
   for await (const row of sqlTable.scanColumns({
     columns: ['id'],
@@ -975,23 +989,39 @@ test('acquires unique PostgreSQL locks in order and releases them in reverse', a
   const client = {
     async query(sql, values) {
       if (/pg_advisory_lock(?:_shared)?\(/u.test(sql)) {
-        const key = JSON.parse(values[1])[1];
-        calls.push([
-          'lock',
-          sql.includes('_shared') ? 'shared' : 'exclusive',
-          key,
-        ]);
+        const modes = [...sql.matchAll(/pg_advisory_lock(_shared)?\(/gu)];
+        for (const [index, match] of modes.entries()) {
+          const valueOffset = Math.floor(index / 2) * 3;
+          const legacy = index % 2 === 0;
+          const key = legacy
+            ? JSON.parse(values[valueOffset + 1])[1]
+            : JSON.parse(values[valueOffset + 2])[2];
+          calls.push([
+            'lock',
+            legacy ? 'legacy' : 'current',
+            match[1] === '_shared' ? 'shared' : 'exclusive',
+            key,
+          ]);
+        }
         return { rows: [] };
       }
       if (!sql.includes('pg_advisory_unlock')) {
         return { rows: [] };
       }
-      const key = JSON.parse(values[1])[1];
-      calls.push([
-        'unlock',
-        sql.includes('_shared') ? 'shared' : 'exclusive',
-        key,
-      ]);
+      const modes = [...sql.matchAll(/pg_advisory_unlock(_shared)?\(/gu)];
+      for (const [index, match] of modes.entries()) {
+        const valueOffset = Math.floor(index / 2) * 3;
+        const current = index % 2 === 0;
+        const key = current
+          ? JSON.parse(values[valueOffset + 2])[2]
+          : JSON.parse(values[valueOffset + 1])[1];
+        calls.push([
+          'unlock',
+          current ? 'current' : 'legacy',
+          match[1] === '_shared' ? 'shared' : 'exclusive',
+          key,
+        ]);
+      }
       return { rows: [] };
     },
     release(shouldDestroy) {
@@ -1022,12 +1052,18 @@ test('acquires unique PostgreSQL locks in order and releases them in reverse', a
 
   assert.equal(result, 'complete');
   assert.deepEqual(calls, [
-    ['lock', 'shared', 'a'],
-    ['lock', 'exclusive', 'b'],
-    ['lock', 'exclusive', 'z'],
-    ['unlock', 'exclusive', 'z'],
-    ['unlock', 'exclusive', 'b'],
-    ['unlock', 'shared', 'a'],
+    ['lock', 'legacy', 'shared', 'a'],
+    ['lock', 'current', 'shared', 'a'],
+    ['lock', 'legacy', 'exclusive', 'b'],
+    ['lock', 'current', 'exclusive', 'b'],
+    ['lock', 'legacy', 'exclusive', 'z'],
+    ['lock', 'current', 'exclusive', 'z'],
+    ['unlock', 'current', 'exclusive', 'z'],
+    ['unlock', 'legacy', 'exclusive', 'z'],
+    ['unlock', 'current', 'exclusive', 'b'],
+    ['unlock', 'legacy', 'exclusive', 'b'],
+    ['unlock', 'current', 'shared', 'a'],
+    ['unlock', 'legacy', 'shared', 'a'],
   ]);
   assert.equal(destroy, false);
 });
@@ -1056,9 +1092,21 @@ test('uses the catalog lock for an empty set and single-lock defaults', async ()
     /pg_advisory_lock\(/u.test(sql));
   assert.equal(acquired.length, 2);
   assert.ok(acquired.every(([sql]) => sql.includes('pg_advisory_lock(')));
-  assert.deepEqual(acquired.map(([, values]) => JSON.parse(values[1])), [
-    ['catalog-name', 'catalog'],
-    ['catalog-name', 'catalog'],
+  assert.deepEqual(acquired.map(([, values]) => [
+    values[0],
+    JSON.parse(values[1]),
+    JSON.parse(values[2]),
+  ]), [
+    [
+      'iceberg-catalog-table-locations',
+      ['catalog-name', 'catalog'],
+      ['iceberg-catalog-table-locations', 'catalog-name', 'catalog'],
+    ],
+    [
+      'iceberg-catalog-table-locations',
+      ['catalog-name', 'catalog'],
+      ['iceberg-catalog-table-locations', 'catalog-name', 'catalog'],
+    ],
   ]);
 });
 

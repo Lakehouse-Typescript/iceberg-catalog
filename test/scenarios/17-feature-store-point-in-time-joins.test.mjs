@@ -426,7 +426,7 @@ test('17 feature store point-in-time joins: as-of joins, leakage, reproducible t
                 AND f.event_ts <= l.label_ts) AS as_of
       FROM labels l`, sql);
     assert.equal(failure.status, 501);
-    assert.equal(failure.error.code, 'UNSUPPORTED_FEATURE');
+    assert.equal(failure.error.sqlCode, 'UNSUPPORTED_FEATURE');
     // An unsupported feature is the client's problem, not a server error.
     assert.deepEqual(lake.takeServerErrors(), []);
   });

@@ -313,7 +313,7 @@ test('17 nested SDK events: UNNEST, map lookups, JSON, VARIANT, and nested evolu
       { ...sql, parameters: [empty.eventId] },
     );
     assert.equal(failure.status, 400);
-    assert.equal(failure.error.code, 'INVALID_ARRAY_INDEX');
+    assert.equal(failure.error.sqlCode, 'INVALID_ARRAY_INDEX');
   });
 
   await t.test('parse JSON payloads while tolerating malformed rows', async () => {
@@ -370,7 +370,7 @@ test('17 nested SDK events: UNNEST, map lookups, JSON, VARIANT, and nested evolu
       },
     );
     assert.equal(strict.status, 400);
-    assert.equal(strict.error.code, 'INVALID_ARGUMENT');
+    assert.equal(strict.error.sqlCode, 'INVALID_ARGUMENT');
   });
 
   await t.test('store parsed documents in a v3 VARIANT column', async () => {

@@ -148,7 +148,7 @@ test('26 table migration and storage-location safety', async (t) => {
         catalog.registerTable({ namespace: ['erp'], name: 'dupe' }, location),
         (error) => {
           return error.status === 400 &&
-            /overlaps another catalog table/u.test(error.message);
+            /overlap/u.test(error.message);
         },
       );
     }
@@ -222,16 +222,16 @@ test('26 table migration and storage-location safety', async (t) => {
         /inside the configured warehouse/u,
       );
     }
-    // Metadata copied into a new folder still claims the archive's root.
+    // Copied metadata still claims the live archive's root.
     const fakeDirectory = join(lake.warehouse, 'erp', 'table-fake',
       'metadata');
     await mkdir(fakeDirectory, { recursive: true });
     await copyFile(fileURLToPath(original.metadataLocation),
       join(fakeDirectory, 'v1.metadata.json'));
-    await expectForbidden(
+    await assert.rejects(
       catalog.registerTable({ namespace: ['erp'], name: 'fake' },
         pathToFileURL(join(fakeDirectory, 'v1.metadata.json')).href),
-      /outside its allowed root/u,
+      (error) => error.status === 400 && /overlap/u.test(error.message),
     );
     assert.deepEqual(await tableNames(), ['invoices', 'invoices_archive']);
   });

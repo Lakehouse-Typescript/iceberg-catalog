@@ -30,10 +30,6 @@ export * from '../scenarios-jvm-migration/migration.mjs';
 
 /** Authorization management that allows everything, as the harness uses. */
 export const allowAll = {
-  registry: {},
-  grantStore: {},
-  catalogRoleStore: {},
-  auditStore: {},
   authorize: async () => true,
 };
 
@@ -363,10 +359,7 @@ export async function startZonedServer(t, directory, zone) {
       warehouse: process.argv[2],
       authenticate: bearerToken(process.argv[3]),
       sql: { writeEnabled: true },
-      authorizationManagement: {
-        registry: {}, grantStore: {}, catalogRoleStore: {}, auditStore: {},
-        authorize: async () => true,
-      },
+      authorizationManagement: { authorize: async () => true },
       logger: () => {},
     });
     const { port } = await server.listen(0, '127.0.0.1');

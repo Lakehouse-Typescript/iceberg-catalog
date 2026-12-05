@@ -196,12 +196,12 @@ test('345 nothing secret in the logs', async (t) => {
   const lake = await startLakehouse(t, {
     logger: (entry) => logs.push(entry),
     authenticate: (request) => {
-      const token = (request.headers.authorization ?? '')
+      const token = (request.headers.get('authorization') ?? '')
         .replace(/^Bearer /u, '');
       const subject = principals[token];
       return subject === undefined ? undefined : { subject };
     },
-    authorize: async ({ subject }, action, request, resource) => {
+    authorize: async ({ principal: { subject }, action, resource }) => {
       if (subject === 'platform-admin') {
         return true;
       }
@@ -397,6 +397,7 @@ test('345 nothing secret in the logs', async (t) => {
       authenticate: await createOidcJwtAuthenticator({
         issuer: provider.issuer, audience: 'iceberg-catalog',
       }),
+      authorize: async () => true,
     });
     const valid = provider.token({ sub: secrets.jwtSubject });
     const tokens = {
@@ -474,10 +475,10 @@ test('345 nothing secret in the logs', async (t) => {
     }
     const body = JSON.parse(text);
     assert.equal(typeof body.error?.type, 'string', `${status} ${path}`);
-    // REST errors carry the HTTP status as `code`; SQL errors a SQL code.
-    assert.equal(body.error?.code, path === '/v1/sql'
-      ? body.error.code
-      : status, `${status} ${path}`);
+    assert.equal(body.error?.code, status, `${status} ${path}`);
+    if (path === '/v1/sql') {
+      assert.equal(typeof body.error?.sqlCode, 'string', `${status} ${path}`);
+    }
     assert.ok(body.error.code, `${status} ${path}`);
   }
   // On-call needs the cause of every 500 in the error log, without a
@@ -896,10 +897,7 @@ async function startChildCatalog(database, warehouse, port, logs) {
       warehouse: process.argv[2],
       authenticate: bearerToken(process.argv[3]),
       sql: { writeEnabled: true },
-      authorizationManagement: {
-        registry: {}, grantStore: {}, catalogRoleStore: {}, auditStore: {},
-        authorize: async () => true,
-      },
+      authorizationManagement: { authorize: async () => true },
       logger: (entry) => {
         if (entry.level === 'error') {
           process.stdout.write('LOG ' + JSON.stringify(entry) + '\\n');

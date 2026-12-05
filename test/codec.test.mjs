@@ -698,5 +698,5 @@ test('closes SQL error responses only when the HTTP error asks for it', () => {
   assert.equal(closed.statusCode, 413);
   assert.equal(closed.shouldKeepAlive, false);
   assert.equal(closed.headers.connection, 'close');
-  assert.equal(JSON.parse(closed.body).error.code, 'LIMIT_EXCEEDED');
+  assert.equal(JSON.parse(closed.body).error.sqlCode, 'LIMIT_EXCEEDED');
 });

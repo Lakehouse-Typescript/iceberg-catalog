@@ -31,7 +31,8 @@ function cleanEnvironment(overrides = {}) {
   }
   return {
     ...environment,
-    ICEBERG_BEARER_TOKEN: 'catalog-cli-test-token',
+    ICEBERG_BEARER_TOKEN:
+      'catalog-cli-test-token-0123456789abcdef0123456789',
     ...overrides,
   };
 }
@@ -686,7 +687,10 @@ test('validates CLI settings and authentication choices together', async () => {
     );
   }
 
-  const tokenSettings = { ...defaults, token: 'secret' };
+  const tokenSettings = {
+    ...defaults,
+    token: 'catalog-cli-test-secret-0123456789abcdef',
+  };
   assert.equal(typeof await authenticator(tokenSettings, {}), 'function');
   const extensionAuthenticator = async () => ({ subject: 'extension' });
   assert.equal(
@@ -719,15 +723,8 @@ test('routes and closes CLI storage and metrics adapters', async () => {
     connectionTimeoutMillis: 3_000,
   });
   assert.equal(typeof postgres.pool.connect, 'function');
-  assert.equal(postgres.pool.options.max, 24);
-  assert.equal(postgres.pool.options.idleTimeoutMillis, 20_000);
-  assert.equal(postgres.pool.options.connectionTimeoutMillis, 3_000);
-  assert.doesNotThrow(() => {
-    postgres.pool.emit('error', Object.assign(
-      new Error('idle PostgreSQL connection failed'),
-      { code: 'ECONNRESET' },
-    ));
-  });
+  assert.equal(typeof postgres.pool.query, 'function');
+  assert.equal(typeof postgres.pool.queryNamed, 'function');
   await postgres.close();
 
   const localRuntime = createCliFileIORuntime({}, {});

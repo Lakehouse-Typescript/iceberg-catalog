@@ -509,7 +509,7 @@ export async function runAnalyticsSqlDeepDive(t, {
       )
       SELECT COUNT(*) FROM walk`, sql);
     assert.equal(unguarded.status, reference ? 400 : 422);
-    assert.equal(unguarded.error.code, reference
+    assert.equal(unguarded.error[reference ? 'code' : 'sqlCode'], reference
       ? 'RECURSION_LEVEL_LIMIT_EXCEEDED'
       : 'LIMIT_EXCEEDED');
   });

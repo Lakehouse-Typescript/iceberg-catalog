@@ -167,7 +167,7 @@ test('27 SQL parameter binding and injection through a BI API', async (t) => {
     assert.equal(failure.status, status,
       `${sql} ${show(parameters)}: ${show(failure)}`);
     if (code) {
-      assert.equal(failure.error.code, code,
+      assert.equal(failure.error.sqlCode, code,
         `${sql} ${show(parameters)}`);
     }
     return failure.error;

@@ -16,7 +16,7 @@ const principals = {
 };
 
 function authenticate(request) {
-  const token = (request.headers.authorization ?? '')
+  const token = (request.headers.get('authorization') ?? '')
     .replace(/^Bearer /u, '');
   const subject = principals[token];
   return subject === undefined ? undefined : { subject };
@@ -36,7 +36,12 @@ test(
     const vended = [];
     const lake = await startLakehouse(t, {
       authenticate,
-      authorize: async ({ subject }, action, request, resource) => {
+      authorize: async ({
+        principal: { subject },
+        action,
+        request,
+        resource,
+      }) => {
         switch (subject) {
           case 'platform-admin':
             return true;
@@ -160,7 +165,7 @@ test(
         ]) {
           const { status, body } = await sqlAs('analyst-token', query);
           assert.equal(status, 403, query);
-          assert.equal(body.error.code, 'ACCESS_DENIED', query);
+          assert.equal(body.error.sqlCode, 'ACCESS_DENIED', query);
         }
         for (const statement of [
           "INSERT INTO orders_silver VALUES (5, 'eu')",
@@ -348,6 +353,7 @@ test(
               database: `${directory}/oauth.sqlite`,
               warehouse: `${directory}/oauth-warehouse`,
               authenticate,
+              authorize: async () => true,
               issueOAuthToken: async ({ clientId, clientSecret }) =>
                 clientId === 'spark-etl' && clientSecret === 's3cr3t'
                   ? { accessToken: 'auditor-token', expiresIn: 3600 }

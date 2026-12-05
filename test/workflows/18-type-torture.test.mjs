@@ -383,7 +383,7 @@ test('18 every Iceberg primitive at its limits round-trips through four readers'
       const failure = await lake.sqlFailure(
         `SELECT ${expression} FROM primitives WHERE k = 2`, sql);
       assert.equal(failure.status, 422, expression);
-      assert.equal(failure.error.code, 'NUMERIC_OUT_OF_RANGE', expression);
+      assert.equal(failure.error.sqlCode, 'NUMERIC_OUT_OF_RANGE', expression);
     }
     assert.deepEqual(
       await lake.rows(
@@ -405,7 +405,7 @@ test('18 every Iceberg primitive at its limits round-trips through four readers'
     const limited = await lake.sqlFailure(
       'SELECT LENGTH(s) FROM primitives WHERE k = 10', sql);
     assert.equal(limited.status, 422);
-    assert.equal(limited.error.code, 'LIMIT_EXCEEDED');
+    assert.equal(limited.error.sqlCode, 'LIMIT_EXCEEDED');
     lake.assertNoServerErrors();
   });
 });

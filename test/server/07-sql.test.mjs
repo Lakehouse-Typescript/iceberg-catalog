@@ -23,7 +23,7 @@ test('authorizes SQL writes per table and supports CTAS', async (t) => {
   let denySecretWrites = false;
   const app = await startServer({
     sql: { writeEnabled: true },
-    authorize: (_principal, action, _request, resource) =>
+    authorize: ({ action, resource }) =>
       !(denySecretWrites && action === 'write' && resource.kind === 'table' &&
         resource.identifier.namespace[0] === 'secret'),
   });
@@ -50,7 +50,7 @@ test('authorizes SQL writes per table and supports CTAS', async (t) => {
   denySecretWrites = true;
   const deniedInsert = await sql('INSERT INTO secret.locked VALUES (42)');
   assert.equal(deniedInsert.status, 403);
-  assert.equal((await deniedInsert.json()).error.code, 'ACCESS_DENIED');
+  assert.equal((await deniedInsert.json()).error.sqlCode, 'ACCESS_DENIED');
   denySecretWrites = false;
   const unchanged = await sql('SELECT * FROM secret.locked', 'query');
   assert.deepEqual((await unchanged.json()).rows, []);
@@ -334,7 +334,7 @@ test('DELETE with an IN subquery removes only matching rows', async (t) => {
 test('authorizes SQL view reads as view access', async (t) => {
   const authorizations = [];
   const app = await startServer({
-    authorize: (_principal, action, _request, resource) => {
+    authorize: ({ action, resource }) => {
       authorizations.push([action, resource.kind, resource.identifier?.name]);
       return !(action === 'read' && resource.kind === 'table' &&
         resource.identifier.name === 'summary');
@@ -550,7 +550,7 @@ test('validates guarded SQL write properties against complete table metadata', a
 
 test('authorizes metadata tables through their physical table', async (t) => {
   const app = await startServer({
-    authorize: (_principal, action, _request, resource) =>
+    authorize: ({ action, resource }) =>
       !(action === 'read' && resource.kind === 'table' &&
         resource.identifier.name === 'snapshots'),
   });
@@ -698,7 +698,7 @@ test('authorizes mutation methods exposed by custom SQL catalogs', async (t) => 
     sqlCatalog,
     sql: { writeEnabled: true },
     authenticate: bearerToken(token),
-    authorize: (_principal, action, _request, resource) =>
+    authorize: ({ action, resource }) =>
       !(action === 'write' && resource.kind === 'table' &&
         resource.identifier.namespace[0] === 'secret'),
     logger: () => {},
@@ -724,7 +724,7 @@ test('authorizes mutation methods exposed by custom SQL catalogs', async (t) => 
 
   const result = await response.json();
   assert.equal(response.status, 403, JSON.stringify(result));
-  assert.equal(result.error.code, 'ACCESS_DENIED');
+  assert.equal(result.error.sqlCode, 'ACCESS_DENIED');
   assert.equal(deletions, 0);
 });
 

@@ -357,7 +357,7 @@ test('16 Iceberg views as a versioned BI semantic layer', async (t) => {
       namespace: expanded.namespace,
     });
     assert.equal(renamed.status, 400);
-    assert.equal(renamed.error.code, 'COLUMN_NOT_FOUND');
+    assert.equal(renamed.error.sqlCode, 'COLUMN_NOT_FOUND');
 
     await catalog.dropTable(customers);
     const dropped = await lake.sqlFailure(expanded.sql, {

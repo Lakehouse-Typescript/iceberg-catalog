@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+  createAuthorizationManagementStoreFixtures,
+} from './authorization-fixtures.mjs';
+import {
   PostgreSQLCatalog,
   SQLiteCatalog,
 } from 'iceberg-typescript/sql';
@@ -22,7 +25,7 @@ import {
   parseMetricsReport,
 } from '../dist/catalog/rest/metrics-report.js';
 
-const token = 'advertised-features-test-token';
+const token = 'advertised-features-test-token-0123456789abcdef0123456789';
 
 async function startServer(options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-feature-test-'));
@@ -164,7 +167,7 @@ test('parses scan and commit reports and rejects malformed report fields', () =>
 test('serves maintenance policy CRUD, resolution, paging, and task stats', async (t) => {
   const actions = [];
   const app = await startServer({
-    authorize: async (_principal, action, _request, resource) => {
+    authorize: async ({ action, resource }) => {
       actions.push([action, resource.kind]);
       return true;
     },
@@ -918,10 +921,8 @@ test('prepares PostgreSQL warehouse options and closes supplied caches', async (
     },
     authenticate: bearerToken(token),
     authorizationManagement: {
-      registry: { async createWarehouse() {} },
-      grantStore: {},
-      catalogRoleStore: {},
-      auditStore: {},
+      ...createAuthorizationManagementStoreFixtures(),
+      authorize: async () => true,
     },
     allowedHosts: ['127.0.0.1'],
     scanPlanning: false,

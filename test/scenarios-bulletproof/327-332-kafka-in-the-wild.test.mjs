@@ -316,7 +316,7 @@ test('328 topic and group names that Kafka allows', async (t) => {
   // Spark's SHOW TBLPROPERTIES is not parsed; the metadata table is the way.
   const show = await sqlStatus(lake, 'SHOW TBLPROPERTIES firehose', sql);
   assert.equal(show.status, 400);
-  assert.equal(show.body.error.code, 'SYNTAX_ERROR');
+  assert.equal(show.body.error.sqlCode, 'SYNTAX_ERROR');
   lake.assertNoServerErrors();
 });
 

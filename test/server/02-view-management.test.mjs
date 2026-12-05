@@ -335,6 +335,9 @@ test('covers REST view and table route fallbacks', async () => {
   );
 
   const missingTable = functionRouteContext({
+    async tableExists() {
+      return false;
+    },
     async dropTable() {
       return false;
     },
@@ -359,30 +362,39 @@ test('covers REST view and table route fallbacks', async () => {
     { status: 400 },
   );
 
-  const droppedTable = functionRouteContext({
+  const unsupportedDefaultDrop = functionRouteContext({
     async dropTable() {
       return true;
     },
   }, tablePath, { method: 'DELETE' });
-  await namespaceTableRoute(droppedTable.context, namespace);
-  assert.equal(droppedTable.response.status, 204);
+  await assert.rejects(
+    namespaceTableRoute(unsupportedDefaultDrop.context, namespace),
+    { status: 406, errorType: 'UnsupportedOperationException' },
+  );
 
-  const defaultDropped = [];
   const defaultSoftDeleted = [];
-  const dropWithoutRecovery = functionRouteContext({
-    async dropTable(id) {
-      defaultDropped.push(id);
-      return true;
+  const defaultSoftDelete = functionRouteContext({
+    async listTableLocations() {
+      return [{
+        identifier: { namespace, name: 'events' },
+        location: '/warehouse/analytics/table-events',
+      }];
     },
     async softDeleteTabular(...args) {
       defaultSoftDeleted.push(args);
-      return true;
+      return { id: 'deleted-table' };
     },
   }, tablePath, { method: 'DELETE' });
-  await namespaceTableRoute(dropWithoutRecovery.context, namespace);
-  assert.equal(dropWithoutRecovery.response.status, 204);
-  assert.deepEqual(defaultDropped, [{ namespace, name: 'events' }]);
-  assert.deepEqual(defaultSoftDeleted, []);
+  await namespaceTableRoute(defaultSoftDelete.context, namespace);
+  assert.equal(defaultSoftDelete.response.status, 204);
+  assert.deepEqual(defaultSoftDeleted[0].slice(0, 2), [
+    { namespace, name: 'events' },
+    'table',
+  ]);
+  assert.equal(
+    defaultSoftDeleted[0][4],
+    '/warehouse/analytics/table-events',
+  );
 
   const softDeleted = [];
   const softDeleteTable = functionRouteContext({

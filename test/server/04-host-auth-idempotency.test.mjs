@@ -362,6 +362,7 @@ test('matches authorization management routes with query parameters', async (t) 
     options: {
       catalog: { name: 'iceberg', warehouse: '/warehouse' },
       authorizationManagement: {},
+      authorize: async () => true,
     },
     principal: { subject: 'alice' },
     authorize: async () => true,
@@ -503,7 +504,7 @@ test('matches authorization management routes with query parameters', async (t) 
 test('requires action authorization for catalog management routes', async (t) => {
   const app = await startServer({
     authorizationManagement: { authorize: async () => true },
-    authorize: (_principal, _action, _request, resource) =>
+    authorize: ({ resource }) =>
       resource.kind !== 'catalog',
   });
   t.after(async () => {
@@ -1447,9 +1448,11 @@ test('binds idempotency responses to the caller and delegation request', async (
   let credentialLoads = 0;
   const app = await startServer({
     authenticate: (request) => ({
-      subject: request.headers.authorization?.replace(/^Bearer\s+/iu, '') ??
+      subject: request.headers.get('authorization')
+        ?.replace(/^Bearer\s+/iu, '') ??
         'anonymous',
     }),
+    authorize: async () => true,
     idempotency: { store },
     loadStorageCredentials: async () => {
       credentialLoads += 1;

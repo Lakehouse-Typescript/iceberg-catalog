@@ -536,7 +536,7 @@ test('19 fraud ring graph recursion: cycles, components, mules, recursion limits
     for (const level of ['', 'MAX RECURSION LEVEL 199']) {
       const failure = await lake.sqlFailure(chainWalk(level), sql);
       assert.equal(failure.status, 422, level);
-      assert.equal(failure.error.code, 'LIMIT_EXCEEDED');
+      assert.equal(failure.error.sqlCode, 'LIMIT_EXCEEDED');
     }
     assert.deepEqual(await lake.rows(chainWalk('MAX RECURSION LEVEL 200'),
       sql), [[200n, 200, 200n]]);
@@ -587,7 +587,7 @@ test('19 fraud ring graph recursion: cycles, components, mules, recursion limits
       )
       SELECT COUNT(*) FROM walk`, sql);
     assert.equal(exploded.status, 422);
-    assert.equal(exploded.error.code, 'LIMIT_EXCEEDED');
+    assert.equal(exploded.error.sqlCode, 'LIMIT_EXCEEDED');
   });
 
   await t.test('match every report in an in-process SQL session', () => {
