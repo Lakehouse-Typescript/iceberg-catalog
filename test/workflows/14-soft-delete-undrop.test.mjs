@@ -4,12 +4,11 @@
 // on-call data engineer lists recoverable objects through the warehouse
 // management API, pages through them, and restores the general ledger with
 // its data, snapshot history, tags, and properties intact. Meanwhile the
-// catalog has to keep the dropped names reserved, so nobody can recreate or
-// rename a table into a name that is pending recovery, and it has to refuse
-// to drop a namespace that still holds recoverable objects. The workflow
-// also covers purge-on-drop, recovering a dropped view, racing restores of
-// the same object, and the retention clock that eventually makes a dropped
-// table unrecoverable.
+// catalog makes dropped names available for new tables while retaining the
+// original data and metadata for recovery. The workflow also covers
+// purge-on-drop, recovering a dropped view, racing restores of the same
+// object, and the retention clock that eventually makes a dropped table
+// unrecoverable.
 import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -197,7 +196,7 @@ test('14 soft-deleted table and view recovery for on-call engineers', async (t) 
     assert.equal(otherWarehouse.status, 404);
   });
 
-  await t.test('keep a dropped name reserved until it is restored', async () => {
+  await t.test('reuse a dropped name while keeping its recovery record', async () => {
     const created = await lake.rest('POST', '/v1/namespaces/finance/tables', {
       name: 'general_ledger',
       location: pathToFileURL(join(
@@ -207,8 +206,20 @@ test('14 soft-deleted table and view recovery for on-call engineers', async (t) 
       )).href,
       schema: ledgerBefore.metadata.schemas[0],
     });
-    assert.equal(created.status, 409, JSON.stringify(created.body));
-    assert.equal(created.body.error.type, 'AlreadyExistsException');
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const replacement = await catalog.loadTableMetadata(ledger);
+    assert.notEqual(replacement.metadata['table-uuid'],
+      ledgerBefore.metadata['table-uuid']);
+    assert.notEqual(replacement.metadata.location,
+      ledgerBefore.metadata.location);
+    const originalDeletion = await deletedEntry('general_ledger');
+    assert.ok(originalDeletion);
+    const restoreWhileReused = await lake.rest('POST',
+      `${deletedPath}/${originalDeletion['deleted-id']}/undrop`);
+    assert.equal(restoreWhileReused.status, 409);
+    assert.equal((await deletedEntry('general_ledger'))['deleted-id'],
+      originalDeletion['deleted-id']);
+
     const sqlCreate = await lake.sqlFailure(
       'CREATE TABLE general_ledger (entry_id BIGINT)',
       { ...sql, mode: 'execute' },
@@ -235,9 +246,14 @@ test('14 soft-deleted table and view recovery for on-call engineers', async (t) 
       properties: {},
     });
     assert.equal(view.status, 409);
-    assert.deepEqual(await catalog.listTables(['finance']), [
-      { namespace: ['finance'], name: 'gl_rebuild' },
-    ]);
+    assert.deepEqual(
+      (await catalog.listTables(['finance'])).map(({ name }) => name).sort(),
+      ['general_ledger', 'gl_rebuild'],
+    );
+    await catalog.dropTable(ledger, true);
+    assert.equal(await catalog.tableExists(ledger), false);
+    assert.equal((await deletedEntry('general_ledger'))['deleted-id'],
+      originalDeletion['deleted-id']);
   });
 
   await t.test('refuse to drop a namespace with recoverable objects', async () => {

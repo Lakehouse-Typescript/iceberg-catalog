@@ -86,6 +86,70 @@ test('authorizes SQL writes per table and supports CTAS', async (t) => {
   assert.deepEqual((await typedQuery.json()).rows, [[true, true]]);
 });
 
+test('recreates a soft-deleted table through SQL and keeps it recoverable',
+  async (t) => {
+    const app = await startServer({
+      softDelete: { retentionMs: 60_000 },
+      sql: { writeEnabled: true },
+    });
+    t.after(async () => {
+      await app.server.close();
+      await rm(app.directory, { recursive: true, force: true });
+    });
+    await createNamespace(app.base, app.headers, ['analytics']);
+    const sql = (query, mode = 'execute') => fetch(`${app.base}/v1/sql`, {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({ query, mode, namespace: ['analytics'] }),
+    });
+    const tableUrl = `${app.base}/v1/namespaces/analytics/tables/reusable`;
+
+    const created = await sql('CREATE TABLE reusable (id BIGINT)');
+    assert.equal(created.status, 200, await created.clone().text());
+    const originalResponse = await fetch(tableUrl, { headers: app.headers });
+    assert.equal(originalResponse.status, 200);
+    const original = await originalResponse.json();
+
+    const dropped = await sql('DROP TABLE reusable');
+    assert.equal(dropped.status, 200, await dropped.clone().text());
+    const reused = await sql('CREATE TABLE reusable (id BIGINT)');
+    assert.equal(reused.status, 200, await reused.clone().text());
+    const currentResponse = await fetch(tableUrl, { headers: app.headers });
+    assert.equal(currentResponse.status, 200);
+    const current = await currentResponse.json();
+    assert.notEqual(
+      current.metadata['table-uuid'],
+      original.metadata['table-uuid'],
+    );
+    assert.notEqual(current.metadata.location, original.metadata.location);
+
+    const deletedResponse = await fetch(
+      `${app.base}/management/v1/warehouse/iceberg/deleted-tabulars`,
+      { headers: app.headers },
+    );
+    assert.equal(deletedResponse.status, 200);
+    const [deleted] = (await deletedResponse.json())['deleted-tabulars'];
+    assert.equal(deleted.name, 'reusable');
+
+    const restore = await fetch(
+      `${app.base}/management/v1/warehouse/iceberg/deleted-tabulars/` +
+        `${deleted['deleted-id']}/undrop`,
+      { method: 'POST', headers: app.headers },
+    );
+    assert.equal(restore.status, 409);
+    const afterRestoreResponse = await fetch(
+      `${app.base}/management/v1/warehouse/iceberg/deleted-tabulars`,
+      { headers: app.headers },
+    );
+    assert.equal(afterRestoreResponse.status, 200);
+    const afterRestore = await afterRestoreResponse.json();
+    assert.ok(afterRestore['deleted-tabulars'].some((entry) =>
+      entry['deleted-id'] === deleted['deleted-id']
+    ));
+    assert.equal((await fetch(tableUrl, { headers: app.headers })).status, 200);
+  },
+);
+
 test('reports disabled and unavailable SQL endpoints', async (t) => {
   const disabled = await startServer({ sql: { enabled: false } });
   t.after(async () => {

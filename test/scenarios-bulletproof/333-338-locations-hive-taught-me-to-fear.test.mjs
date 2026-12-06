@@ -390,15 +390,17 @@ test('334 rename, recreate, and undrop over one directory', async (t) => {
   assert.deepEqual(await lake.rows('SELECT COUNT(*), COUNT(DISTINCT ' +
     'kafka_partition, kafka_offset) FROM events_2025', sql), [[30n, 30n]]);
 
-  // Soft delete keeps the dropped name and directory reserved, the way
-  // Lakekeeper does: the name cannot be reused until an undrop or a purge.
+  // A deleted name is reusable while the old table's storage stays reserved.
   await lake.execute('DROP TABLE events', sql);
   const columns = '(topic_identity STRING, kafka_partition INT, ' +
     'kafka_offset BIGINT, value STRING)';
   const reuse = await sqlStatus(lake, `CREATE TABLE ops.events ${columns}`,
     sql);
-  assert.ok(reuse.status >= 400 && reuse.status < 500,
+  assert.equal(reuse.status, 200,
     `recreate over a soft-deleted name: ${JSON.stringify(reuse.body)}`);
+  const replacement = await metadataOf(catalog, id('events'));
+  assert.notEqual(replacement['table-uuid'], second['table-uuid']);
+  assert.equal(overlapping(replacement.location, second.location), false);
   const restReuse = await lake.rest('POST', '/v1/namespaces/ops/tables',
     createBody('events'));
   assert.equal(restReuse.status, 409, JSON.stringify(restReuse.body));
@@ -420,13 +422,23 @@ test('334 rename, recreate, and undrop over one directory', async (t) => {
   await lake.execute(`CREATE TABLE ops.events_next ${columns}`, sql);
   await lake.execute("INSERT INTO events_next VALUES ('x', 0, 0, 'next')",
     sql);
+  const restoreConflict = await lake.rest('POST',
+    `${deletedPath}/${entry['deleted-id']}/undrop`);
+  assert.equal(restoreConflict.status, 409,
+    JSON.stringify(restoreConflict.body));
+  const preserved = await lake.rest('GET', deletedPath);
+  assert.ok(preserved.body['deleted-tabulars'].some((deleted) =>
+    deleted['deleted-id'] === entry['deleted-id']
+  ));
+  assert.equal((await lake.rest('DELETE',
+    '/v1/namespaces/ops/tables/events?purgeRequested=true')).status, 204);
   const undrop = await lake.rest('POST',
     `${deletedPath}/${entry['deleted-id']}/undrop`);
   assert.equal(undrop.status, 204, JSON.stringify(undrop.body));
   assert.equal((await metadataOf(catalog, id('events'))).location,
     second.location);
 
-  // Never two live tables over the same files.
+  // Live tables keep distinct storage locations.
   const live = ['events_2025', 'events', 'events_next'];
   const roots = await Promise.all(live.map(async (name) =>
     (await metadataOf(catalog, id(name))).location));

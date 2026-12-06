@@ -5,7 +5,8 @@
 // point writers at it. Before that, the team walks the table through a
 // rename chain (orders -> orders_tmp -> orders_archive -> orders), a
 // case-only rename (orders -> Orders), and tries renames that must be
-// refused (onto a live table, onto a view, onto a soft-deleted name). The
+// refused (onto a live table or a view). A soft-deleted name can be reused
+// while its former table remains recoverable. The
 // hazard under test is the stale writer: an ingest job that loaded
 // `orders` before the swap and commits after it. Whether it uses the
 // TypeScript client, a TypeScript transaction, raw REST with
@@ -69,7 +70,7 @@ async function filesUnder(location) {
 }
 
 test('03 rename chains, case variants, and stale writer handles', async (t) => {
-  // Soft delete is opt-in: drops below must reserve the name until undrop.
+  // Soft delete keeps the old table available for recovery after a rename.
   const lake = await startLakehouse(t, {
     softDelete: { retentionMs: 7 * 24 * 60 * 60 * 1000 },
   });
@@ -189,7 +190,7 @@ test('03 rename chains, case variants, and stale writer handles', async (t) => {
       identity.metadataLocation);
   });
 
-  await t.test('refuse renames onto a table, a view, or a dropped name', async () => {
+  await t.test('refuse live collisions and reuse a soft-deleted name', async () => {
     const before = await facts('orders');
     const returnsBefore = await facts('returns');
     const expectRefused = async (from, to, status, type) => {
@@ -208,10 +209,14 @@ test('03 rename chains, case variants, and stale writer handles', async (t) => {
     assert.equal((await catalog.loadView(id('daily_orders')))
       .metadata['current-version-id'], 1);
     await expectRefused('missing', 'orders_x', 404, 'NoSuchTableException');
-    // `returns` is soft-deleted; its name stays reserved until restored.
+    // The old table remains recoverable after its name is reused.
     assert.equal((await lake.rest('DELETE', tablePath('returns'))).status,
       204);
-    await expectRefused('orders', 'returns', 409);
+    const reuse = await rename('orders', 'returns');
+    assert.equal(reuse.status, 204, show(reuse.body));
+    assert.equal((await facts('returns')).uuid, before.uuid);
+    const movedBack = await rename('returns', 'orders');
+    assert.equal(movedBack.status, 204, show(movedBack.body));
     // Renaming a table onto its own name must not change anything.
     const self = await rename('orders', 'orders');
     assert.ok([204, 409].includes(self.status), show(self.body));
