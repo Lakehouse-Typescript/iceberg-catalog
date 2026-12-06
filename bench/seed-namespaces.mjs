@@ -1,6 +1,12 @@
-import { readFile } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
-import { resolve } from 'node:path';
+import { applyServiceAuthorization } from './service-auth.mjs';
+import { parseProfileArguments } from './profile-arguments.mjs';
+import {
+  parseSeedOption,
+  reportSeedError,
+  reportSeedResult,
+  runSeedCli,
+} from './seed-utils.mjs';
 
 const help = `Usage: node bench/seed-namespaces.mjs <profile.json> [options]
 
@@ -13,32 +19,11 @@ Options:
 Credentials come from the environment variables named in the profile.`;
 
 function parseArguments(args) {
-  const options = { count: 100_000, prefix: 'bench-large-', concurrency: 32 };
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index];
-    if (index === 0 && !argument.startsWith('--')) {
-      options.profile = argument;
-      continue;
-    }
-    if (argument === '--help') {
-      options.help = true;
-      continue;
-    }
-    const value = args[index + 1];
-    if (!value || value.startsWith('--')) {
-      throw new Error(`Expected a value after ${argument}`);
-    }
-    if (argument === '--count') {
-      options.count = positiveInteger(value, argument, 1_000_000);
-    } else if (argument === '--prefix') {
-      options.prefix = value;
-    } else if (argument === '--concurrency') {
-      options.concurrency = positiveInteger(value, argument, 256);
-    } else {
-      throw new Error(`Unknown option: ${argument}`);
-    }
-    index += 1;
-  }
+  const options = parseProfileArguments(
+    args,
+    { count: 100_000, prefix: 'bench-large-', concurrency: 32 },
+    parseSeedOption,
+  );
   if (
     !options.prefix || /[./]/u.test(options.prefix) ||
     options.prefix.includes('\u001f')
@@ -48,65 +33,9 @@ function parseArguments(args) {
   return options;
 }
 
-function positiveInteger(value, label, maximum) {
-  const number = Number(value);
-  if (!Number.isSafeInteger(number) || number < 1 || number > maximum) {
-    throw new Error(`${label} must be an integer from 1 to ${maximum}`);
-  }
-  return number;
-}
-
-function environmentValue(name) {
-  const value = process.env[name];
-  if (value === undefined || value.length === 0) {
-    throw new Error(`Required environment variable ${name} is not set`);
-  }
-  return value;
-}
-
 async function requestHeaders(service) {
-  const auth = service.auth;
   const headers = { ...service.headers };
-  if (!auth || auth.type === 'none') {
-    return headers;
-  }
-  if (auth.type === 'bearerEnv') {
-    headers.authorization = `Bearer ${environmentValue(auth.tokenEnv)}`;
-    return headers;
-  }
-  if (auth.type === 'basicEnv') {
-    headers.authorization = 'Basic ' + Buffer.from(
-      `${auth.username}:${environmentValue(auth.passwordEnv)}`,
-    ).toString('base64');
-    return headers;
-  }
-  if (auth.type === 'oauthClientCredentials') {
-    const tokenUrl = new URL(auth.tokenPath, service.baseUrl);
-    const form = new URLSearchParams({
-      grant_type: 'client_credentials',
-      scope: auth.scope,
-    });
-    const response = await fetch(tokenUrl, {
-      method: 'POST',
-      headers: {
-        authorization: 'Basic ' + Buffer.from(
-          `${auth.clientId}:${environmentValue(auth.clientSecretEnv)}`,
-        ).toString('base64'),
-        'content-type': 'application/x-www-form-urlencoded',
-      },
-      body: form,
-    });
-    if (!response.ok) {
-      throw new Error(`OAuth token request failed with ${response.status}`);
-    }
-    const token = (await response.json()).access_token;
-    if (typeof token !== 'string' || token.length === 0) {
-      throw new Error('OAuth token response has no access_token');
-    }
-    headers.authorization = `Bearer ${token}`;
-    return headers;
-  }
-  throw new Error(`Unsupported auth type: ${auth.type}`);
+  return applyServiceAuthorization(service, headers);
 }
 
 async function seedService(name, service, options) {
@@ -191,32 +120,8 @@ async function seedService(name, service, options) {
       .toFixed(2)),
     failures,
   };
-  process.stdout.write(JSON.stringify(result) + '\n');
-  return failed === 0;
+  return reportSeedResult(result);
 }
 
-async function main() {
-  const options = parseArguments(process.argv.slice(2));
-  if (options.help) {
-    process.stdout.write(help + '\n');
-    return;
-  }
-  if (!options.profile) {
-    throw new Error('A profile JSON path is required');
-  }
-  const profile = JSON.parse(await readFile(resolve(options.profile), 'utf8'));
-  if (!profile.services || Object.keys(profile.services).length === 0) {
-    throw new Error('Profile must define at least one service');
-  }
-  const results = await Promise.all(Object.entries(profile.services).map(
-    async ([name, service]) => await seedService(name, service, options),
-  ));
-  if (results.some((succeeded) => !succeeded)) {
-    process.exitCode = 1;
-  }
-}
-
-main().catch((error) => {
-  process.stderr.write((error instanceof Error ? error.message : String(error)) + '\n');
-  process.exitCode = 1;
-});
+runSeedCli(process.argv.slice(2), help, parseArguments, seedService)
+  .catch(reportSeedError);

@@ -6,6 +6,11 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
+import {
+  applyServiceAuthorization,
+  environmentValue,
+} from './service-auth.mjs';
+import { parseProfileArguments } from './profile-arguments.mjs';
 
 const help = `Usage: node bench/rest-load.mjs <profile.json> [options]
 
@@ -23,21 +28,11 @@ workload requests, and the measurement schedule. Secrets are never written
 to the result file.`;
 
 function parseArguments(args) {
-  const options = { workloadIds: [] };
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index];
-    if (index === 0 && !argument.startsWith('--')) {
-      options.profile = argument;
-      continue;
-    }
-    if (argument === '--help') {
-      options.help = true;
-      continue;
-    }
-    const value = args[index + 1];
-    if (!value || value.startsWith('--')) {
-      throw new Error(`Expected a value after ${argument}`);
-    }
+  return parseProfileArguments(args, { workloadIds: [] }, (
+    options,
+    argument,
+    value,
+  ) => {
     if (argument === '--out') {
       options.output = value;
     } else if (argument === '--workload') {
@@ -52,11 +47,10 @@ function parseArguments(args) {
       options.concurrency = value.split(',').map((item) =>
         positiveNumber(item, argument));
     } else {
-      throw new Error(`Unknown option: ${argument}`);
+      return false;
     }
-    index += 1;
-  }
-  return options;
+    return true;
+  });
 }
 
 function positiveNumber(value, label, allowZero = false) {
@@ -65,14 +59,6 @@ function positiveNumber(value, label, allowZero = false) {
     throw new Error(`${label} must be a ${allowZero ? 'non-negative' : 'positive'} integer`);
   }
   return number;
-}
-
-function environmentValue(name) {
-  const value = process.env[name];
-  if (value === undefined || value.length === 0) {
-    throw new Error(`Required environment variable ${name} is not set`);
-  }
-  return value;
 }
 
 function expandString(value, variables) {
@@ -199,49 +185,7 @@ function makeRequest(service, agents, request, variables, timeoutMs) {
 
 async function serviceHeaders(service) {
   const headers = expandValue(service.headers ?? {}, {});
-  const auth = service.auth;
-  if (!auth || auth.type === 'none') {
-    return headers;
-  }
-  if (auth.type === 'bearerEnv') {
-    headers.authorization = `Bearer ${environmentValue(auth.tokenEnv)}`;
-    return headers;
-  }
-  if (auth.type === 'basicEnv') {
-    const secret = environmentValue(auth.passwordEnv);
-    headers.authorization = 'Basic ' + Buffer.from(
-      `${auth.username}:${secret}`,
-    ).toString('base64');
-    return headers;
-  }
-  if (auth.type === 'oauthClientCredentials') {
-    const secret = environmentValue(auth.clientSecretEnv);
-    const tokenUrl = new URL(auth.tokenPath, service.baseUrl);
-    const form = new URLSearchParams({
-      grant_type: 'client_credentials',
-      scope: auth.scope,
-    });
-    const response = await fetch(tokenUrl, {
-      method: 'POST',
-      headers: {
-        authorization: 'Basic ' + Buffer.from(
-          `${auth.clientId}:${secret}`,
-        ).toString('base64'),
-        'content-type': 'application/x-www-form-urlencoded',
-      },
-      body: form,
-    });
-    if (!response.ok) {
-      throw new Error(`OAuth token request failed with ${response.status}`);
-    }
-    const token = (await response.json()).access_token;
-    if (typeof token !== 'string' || token.length === 0) {
-      throw new Error('OAuth token response has no access_token');
-    }
-    headers.authorization = `Bearer ${token}`;
-    return headers;
-  }
-  throw new Error(`Unsupported auth type: ${auth.type}`);
+  return applyServiceAuthorization(service, headers);
 }
 
 function withHeaders(request, service) {
