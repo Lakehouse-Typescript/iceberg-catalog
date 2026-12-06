@@ -1,12 +1,7 @@
-import * as icebergServer from 'iceberg-typescript/server';
-import type {
-  CatalogAuthorizationAuditStore,
-  CatalogAuthorizationManagementOptions,
-  CatalogManagementAuthorizationContext,
-  CatalogGrantManagementStore,
-  CatalogRegistry,
-  CatalogRoleStore,
-} from '../management-types.js';
+import { createIcebergRestManagementHandler } from
+  'iceberg-typescript/server';
+import type { IcebergRestManagementAuthorizationContext } from
+  'iceberg-typescript/server';
 import type {
   CatalogPrincipal,
   IcebergServerOptions,
@@ -48,24 +43,6 @@ interface AuthorizationManagementContext {
   onWarehouseManagementAction?: (reference: string) => void;
 }
 
-interface RestManagementHandlerOptions {
-  registry: CatalogRegistry;
-  grantStore: CatalogGrantManagementStore;
-  catalogRoleStore: CatalogRoleStore;
-  auditStore: CatalogAuthorizationAuditStore;
-  maxRequestBytes?: number;
-  authorize: (
-    context: CatalogManagementAuthorizationContext,
-  ) => boolean | Promise<boolean>;
-  resolveAuditPrincipal?: NonNullable<
-    CatalogAuthorizationManagementOptions['resolveAuditPrincipal']
-  >;
-}
-
-type RestManagementHandlerFactory = (
-  options: RestManagementHandlerOptions,
-) => (request: Request) => Promise<Response>;
-
 export async function authorizationManagementRoute(
   context: AuthorizationManagementContext,
 ): Promise<boolean> {
@@ -93,15 +70,7 @@ export async function authorizationManagementRoute(
     )
     : undefined;
   const request = createServerFetchRequest(context, body);
-  const createManagementHandler = getManagementHandlerFactory();
-  if (!createManagementHandler) {
-    throw new HttpError(
-      501,
-      'Catalog authorization management is unavailable',
-      'UnsupportedOperationException',
-    );
-  }
-  const handler = createManagementHandler({
+  const handler = createIcebergRestManagementHandler({
     registry: management.registry,
     grantStore: management.grantStore,
     catalogRoleStore: management.catalogRoleStore,
@@ -246,24 +215,9 @@ function methodIs(method: string, ...allowed: string[]): boolean {
   return allowed.includes(method);
 }
 
-function getManagementHandlerFactory():
-  RestManagementHandlerFactory | undefined {
-  const factory: unknown = Reflect.get(
-    icebergServer,
-    'createIcebergRestManagementHandler',
-  );
-  return isRestManagementHandlerFactory(factory) ? factory : undefined;
-}
-
-function isRestManagementHandlerFactory(
-  value: unknown,
-): value is RestManagementHandlerFactory {
-  return typeof value === 'function';
-}
-
 async function authorizeManagementByCatalogAccess(
   context: AuthorizationManagementContext,
-  authorization: CatalogManagementAuthorizationContext,
+  authorization: IcebergRestManagementAuthorizationContext,
 ): Promise<boolean> {
   if (
     authorization.catalogId !== undefined &&
