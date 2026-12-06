@@ -86,6 +86,16 @@ export async function namespaceRegisterRoute(
     true,
     'Metadata locations must be inside the configured warehouse',
   );
+  await registerTable(context, namespace, id, metadataLocation, overwrite);
+}
+
+async function registerTable(
+  context: NamespaceRouteContext,
+  namespace: string[],
+  id: ReturnType<typeof identifier>,
+  metadataLocation: string,
+  overwrite: boolean,
+): Promise<void> {
   await runIdempotentMutation(context, async (mutationContext) => {
     const mutationCatalog = mutationContext.options.catalog;
     const fileIO = mutationContext.options.fileIO ?? localFileIO;

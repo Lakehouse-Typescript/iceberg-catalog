@@ -11,10 +11,11 @@ import {
   sendJson,
 } from '../../shared/http-utils.js';
 import type { HttpStreamingResponse } from '../../shared/http-utils.js';
-import { hasResourceAuthorization } from '../access-control.js';
 import {
-  createAllowAllResourceAuthorizer,
-  createResourceAuthorizer,
+  dispatchActiveRequest,
+  type RequestLogContext,
+} from './request-handler-dispatch.js';
+import {
   isPromiseLike,
 } from './request-authorization.js';
 import {
@@ -22,40 +23,22 @@ import {
   hasSharedBearerAuthorization,
 } from '../auth-policy.js';
 import { createServerFetchRequest } from '../rest/server-rest-bridge.js';
-import {
-  dispatchRestRoute,
-  isSqlRequestPath,
-} from './request-dispatch.js';
 import { startCatalogRequestMetrics } from './metrics.js';
 import { assertAllowedHost } from './host.js';
 import type { ServerRuntimeState } from './state.js';
 import { awaitWithSignal } from '../../shared/async-utils.js';
-import {
-  assertNoEmptyPathSegments,
-  sendConfig,
-} from '../rest/route-utils.js';
-import {
-  validateWarehouseConfigSelection,
-} from './warehouse-routing.js';
+import { assertNoEmptyPathSegments } from '../rest/route-utils.js';
 import { logError, logRequest } from './request-logging.js';
-import { runWithCatalogChangeEventContext } from './change-event-context.js';
 import { waitForResponseCompletion } from './response-lifecycle.js';
 import {
   AuthenticationFailureLimiter,
   authenticationCredential,
 } from './authentication-failure-limiter.js';
 import type { RequestContext } from './request-context.js';
-import { handleSqlRoute } from './sql-route.js';
 
 const healthProbeSuccessTtlMs = 1_000;
 const healthProbeFailureTtlMs = 250;
 const healthProbeTimeoutMs = 5_000;
-
-interface RequestLogContext {
-  url: URL | undefined;
-  clientDisconnected: boolean;
-  updateTimeoutMs: (timeoutMs: number) => void;
-}
 
 async function healthCheck(
   catalogs: readonly IcebergServerOptions['catalog'][],
@@ -253,73 +236,16 @@ async function dispatchRequest(
     : context;
   activeContext.state.activeRequests.add(controller);
   try {
-    logContext.updateTimeoutMs(activeContext.requestTimeoutMs);
-    const activeOptions = activeContext.options;
-    validateWarehouseConfigSelection(
-      activeContext.warehouseRoute,
+    await dispatchActiveRequest(
       request,
+      response,
+      controller,
+      requestId,
+      activeContext,
+      identity,
       url,
+      logContext,
     );
-    if (
-      request.method === 'GET' && url.pathname === '/v1/config' &&
-      !hasResourceAuthorization(activeOptions)
-    ) {
-      sendConfig(
-        response,
-        activeOptions,
-        activeContext.runtimeConfig,
-      );
-      return;
-    }
-    const authorize = !hasResourceAuthorization(activeOptions) &&
-        hasSharedBearerAuthorization(activeOptions.authenticate)
-      ? createAllowAllResourceAuthorizer(activeOptions, identity)
-      : createResourceAuthorizer(
-        activeOptions,
-        identity,
-        createServerFetchRequest({ request, signal: controller.signal }),
-        controller.signal,
-        activeContext.warehouseRoute?.id ?? activeOptions.catalog.name,
-      );
-    await runWithCatalogChangeEventContext({
-      principal: { id: identity.subject },
-      request: {
-        id: requestId,
-        method: request.method ?? 'UNKNOWN',
-        path: url.pathname,
-      },
-    }, async () => {
-      if (
-        isSqlRequestPath(url, activeOptions.prefix) &&
-        request.method === 'POST'
-      ) {
-        await handleSqlRoute(
-          request,
-          response,
-          activeContext,
-          controller.signal,
-          requestId,
-          authorize,
-          logContext,
-          identity.subject,
-        );
-        return;
-      }
-      await dispatchRestRoute(
-        request,
-        response,
-        activeContext,
-        identity,
-        authorize,
-        url,
-        controller.signal,
-        (error) => {
-          if (!logContext.clientDisconnected) {
-            logError(activeOptions, requestId, request, url, error);
-          }
-        },
-      );
-    });
   } finally {
     activeContext.state.activeRequests.delete(controller);
     activeContext.releaseRuntimeRequest?.();
