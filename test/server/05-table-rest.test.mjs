@@ -1187,6 +1187,95 @@ test('publishes a staged table with an assert-create commit', async (t) => {
   assert.equal(loaded.status, 200);
 });
 
+test('unregister keeps old storage unavailable to another staged table',
+  async (t) => {
+    const app = await startBackendServer();
+    t.after(async () => {
+      await app.server.close();
+      await rm(app.directory, { recursive: true, force: true });
+    });
+    await createNamespace(app.base, app.headers, ['analytics']);
+    const schema = {
+      type: 'struct',
+      'schema-id': 0,
+      fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+    };
+    const tablesUrl = `${app.base}/v1/namespaces/analytics/tables`;
+    const created = await fetch(tablesUrl, {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({ name: 'original', schema }),
+    });
+    assert.equal(created.status, 200);
+    const table = await created.json();
+    const unregistered = await fetch(`${tablesUrl}/original/unregister`, {
+      method: 'POST',
+      headers: app.headers,
+    });
+    assert.equal(unregistered.status, 200);
+    assert.equal(
+      (await app.catalog.loadStagedTableMetadata({
+        namespace: ['analytics'],
+        name: 'original',
+      })).location,
+      table.metadata.location,
+    );
+
+    const failedRegistration = await fetch(
+      `${app.base}/v1/namespaces/analytics/register`,
+      {
+        method: 'POST',
+        headers: app.headers,
+        body: JSON.stringify({
+          name: 'original',
+          'metadata-location': pathToFileURL(
+            join(app.warehouse, 'missing.metadata.json'),
+          ).href,
+        }),
+      },
+    );
+    assert.equal(failedRegistration.status, 404);
+    assert.equal(
+      (await app.catalog.loadStagedTableMetadata({
+        namespace: ['analytics'],
+        name: 'original',
+      })).location,
+      table.metadata.location,
+    );
+
+    const staged = await fetch(tablesUrl, {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        name: 'other',
+        schema,
+        location: table.metadata.location,
+        'stage-create': true,
+      }),
+    });
+    assert.equal(staged.status, 409);
+
+    const registered = await fetch(
+      `${app.base}/v1/namespaces/analytics/register`,
+      {
+        method: 'POST',
+        headers: app.headers,
+        body: JSON.stringify({
+          name: 'original',
+          'metadata-location': table['metadata-location'],
+        }),
+      },
+    );
+    assert.equal(registered.status, 200);
+    assert.equal(
+      await app.catalog.loadStagedTableMetadata({
+        namespace: ['analytics'],
+        name: 'original',
+      }),
+      undefined,
+    );
+  });
+
 test('assert-create cannot reuse a soft-deleted table location', async (t) => {
   const app = await startBackendServer();
   t.after(async () => {

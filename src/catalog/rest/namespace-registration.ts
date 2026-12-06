@@ -21,7 +21,6 @@ import {
   getIcebergErrorCode,
   readJsonObject,
   requiredString,
-  sendJson,
 } from '../../shared/http-utils.js';
 import {
   clientMetadataValidationFailure,
@@ -142,7 +141,7 @@ export async function namespaceRegisterRoute(
             throw result.reason;
           }
         }
-        return await registerAndValidateTable(
+        const registered = await registerAndValidateTable(
           mutationCatalog,
           id,
           metadataLocation,
@@ -150,6 +149,13 @@ export async function namespaceRegisterRoute(
           mutationContext.validateTable,
           overwrite,
         );
+        await releaseExistingTableLocationReservation(
+          mutationCatalog,
+          id,
+          registered.metadata.location,
+          mutationContext.onError,
+        );
+        return registered;
       },
       mutationContext.options.catalogLocationLock,
       false,
@@ -158,6 +164,33 @@ export async function namespaceRegisterRoute(
     );
     await sendRegisteredTableResponse(mutationContext, id, table);
   });
+}
+
+async function releaseExistingTableLocationReservation(
+  catalog: NamespaceRouteContext['options']['catalog'],
+  id: ReturnType<typeof identifier>,
+  registeredLocation: string,
+  reportError: (error: unknown) => void,
+): Promise<void> {
+  try {
+    const metadata = await catalog.loadStagedTableMetadata?.(id);
+    if (
+      !metadata || !catalog.releaseTableLocationReservation ||
+      canonicalStorageLocation(metadata.location) !==
+        canonicalStorageLocation(registeredLocation)
+    ) {
+      return;
+    }
+    await catalog.releaseTableLocationReservation.call(
+      catalog,
+      id,
+      metadata.location,
+    );
+  } catch (error) {
+    try {
+      reportError(error);
+    } catch {}
+  }
 }
 
 async function loadRegistrationNamespaceLocation(
