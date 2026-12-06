@@ -100,12 +100,6 @@ test(
 
         await t.test(
           '182b a view over an evolved base answers or fails with 4xx',
-          {
-            todo: 'after ALTER TABLE base ADD COLUMN, SELECT * FROM a ' +
-              '`SELECT *` view returns 500 INVALID_RESPONSE ("view schema ' +
-              'column count differs"); Spark keeps the stored columns, and ' +
-              'a renamed column should be a 4xx',
-          },
           async () => {
             await lake.execute(
               'ALTER TABLE base_orders ADD COLUMN channel STRING', sql,

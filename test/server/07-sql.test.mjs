@@ -187,6 +187,84 @@ test('reports disabled and unavailable SQL endpoints', async (t) => {
   assert.equal(unavailableResponse.status, 503);
 });
 
+test('resolves a physical snapshots table before the metadata table', async (t) => {
+  const app = await startServer({ sql: { writeEnabled: true } });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['shop']);
+  await createNamespace(app.base, app.headers, ['orders']);
+  const sql = async (query, mode = 'execute') => await fetch(
+    `${app.base}/v1/sql`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({ query, mode, namespace: ['shop'] }),
+    },
+  );
+
+  for (const query of [
+    'CREATE TABLE shop.orders (id INT)',
+    'INSERT INTO shop.orders VALUES (1)',
+    'CREATE TABLE orders.snapshots (note STRING)',
+    "INSERT INTO orders.snapshots VALUES ('mine')",
+  ]) {
+    const response = await sql(query);
+    const body = await response.text();
+    assert.equal(response.status, 200, `${query}: ${body}`);
+  }
+  const physical = await sql('SELECT * FROM orders.snapshots', 'query');
+  assert.equal(physical.status, 200);
+  assert.deepEqual((await physical.json()).rows, [['mine']]);
+  const metadata = await sql('SELECT snapshot_id FROM shop.orders.snapshots',
+    'query');
+  assert.equal(metadata.status, 200);
+  assert.equal((await metadata.json()).rows.length, 1);
+});
+
+test('keeps a view schema stable when its base table gains a column', async (t) => {
+  const app = await startServer({ sql: { writeEnabled: true } });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['semantic']);
+  const sql = async (query, mode = 'execute') => await fetch(
+    `${app.base}/v1/sql`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({ query, mode, namespace: ['semantic'] }),
+    },
+  );
+
+  for (const query of [
+    'CREATE TABLE base_orders (id INT, region STRING)',
+    "INSERT INTO base_orders VALUES (1, 'eu')",
+    'CREATE VIEW orders_v AS SELECT * FROM base_orders',
+    'ALTER TABLE base_orders ADD COLUMN channel STRING',
+  ]) {
+    const response = await sql(query);
+    const body = await response.text();
+    assert.equal(response.status, 200, `${query}: ${body}`);
+  }
+  const addedColumn = await sql('SELECT * FROM orders_v', 'query');
+  const addedBody = await addedColumn.json();
+  assert.equal(addedColumn.status, 200, JSON.stringify(addedBody));
+  assert.deepEqual(addedBody.columns.map(({ name }) => name), ['id', 'region']);
+  assert.deepEqual(addedBody.rows, [[1, 'eu']]);
+
+  const rename = await sql(
+    'ALTER TABLE base_orders RENAME COLUMN region TO market',
+  );
+  assert.equal(rename.status, 200, await rename.text());
+  const renamedView = await sql('SELECT * FROM orders_v', 'query');
+  await renamedView.text();
+  assert.ok(renamedView.status >= 400 && renamedView.status < 500,
+    `renamed column answered ${renamedView.status}`);
+});
+
 test('uses the configured SQL default namespace', async (t) => {
   const app = await startServer({
     sql: { writeEnabled: true, defaultNamespace: ['analytics'] },

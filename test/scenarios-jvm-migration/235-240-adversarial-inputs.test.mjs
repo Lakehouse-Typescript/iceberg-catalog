@@ -255,12 +255,6 @@ test(
         }
         await t.test(
           '239b orders.snapshots means the table, not shop.orders metadata',
-          {
-            todo: 'with session namespace shop, `orders.snapshots` resolves ' +
-              'to the snapshots metadata table of shop.orders: INSERT ' +
-              'fails and SELECT silently reads the wrong data; Spark loads ' +
-              'the real table orders.snapshots first',
-          },
           async () => {
             await lake.execute(
               "INSERT INTO orders.snapshots VALUES ('mine')", shop,
