@@ -301,18 +301,7 @@ export function parseCreateTableSchema(schemaInput: unknown): {
       candidate > MAX_ICEBERG_FIELD_ID) {
       throw new HttpError(400, `${label} must reference a schema field ID`);
     }
-    const matches = fieldIds.get(candidate);
-    if (matches?.length !== 1) {
-      throw new HttpError(
-        400,
-        `${label} references an unknown or ambiguous field ID ${candidate}`,
-      );
-    }
-    const freshId = matches[0];
-    if (freshId === undefined) {
-      throw new HttpError(400, `${label} does not reference a schema field`);
-    }
-    return freshId;
+    return remapMappedCreateFieldId(candidate, fieldIds, label);
   };
 
   const candidate: Record<string, unknown> = {
@@ -380,6 +369,14 @@ export function reassignCreateSortOrder(
 }
 
 function remapCreateFieldId(
+  candidate: number,
+  fieldIds: CreateTableFieldIdMap,
+  label: string,
+): number {
+  return remapMappedCreateFieldId(candidate, fieldIds, label);
+}
+
+function remapMappedCreateFieldId(
   candidate: number,
   fieldIds: CreateTableFieldIdMap,
   label: string,

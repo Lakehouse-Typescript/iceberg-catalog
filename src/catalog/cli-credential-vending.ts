@@ -11,6 +11,7 @@ import type {
   CliWarehouse,
   IcebergCatalogCliExtension,
 } from './cli-runtime.js';
+import { booleanSetting } from './cli-env.js';
 
 export function createCliStorageCredentialVendor(
   environment: NodeJS.ProcessEnv,
@@ -27,7 +28,7 @@ export function createCliStorageCredentialVendor(
     };
   }
   if (
-    !credentialBooleanSetting(environment, 'ICEBERG_CREDENTIAL_VENDING', false)
+    !booleanSetting(environment, 'ICEBERG_CREDENTIAL_VENDING', false)
   ) {
     return { vendor: undefined, close: async () => undefined };
   }
@@ -90,22 +91,4 @@ function credentialProviderKey(scheme: string | undefined): string | undefined {
   if (scheme && ['abfs', 'abfss', 'wasb', 'wasbs'].includes(scheme)) {
     return 'azure';
   }
-}
-
-function credentialBooleanSetting(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: boolean,
-): boolean {
-  const value = environment[name];
-  if (value === undefined) {
-    return fallback;
-  }
-  if (value === 'true') {
-    return true;
-  }
-  if (value === 'false') {
-    return false;
-  }
-  throw new IcebergError('INVALID_ARGUMENT', `${name} must be true or false`);
 }

@@ -26,6 +26,7 @@ import type {
   ServerLogger,
 } from './types.js';
 import { isRecord } from '../shared/value-utils.js';
+import { booleanSetting, integerSetting } from './cli-env.js';
 import {
   azureTokenProvider,
   gcsAccessTokenProvider,
@@ -443,45 +444,5 @@ export function createCliMetricsRuntime(
     endpoint: `http://${host}:${port}/metrics`,
     close: () => provider.shutdown(),
   };
-}
-
-function booleanSetting(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: boolean,
-): boolean {
-  const value = environment[name];
-  if (value === undefined) {
-    return fallback;
-  }
-  if (value === 'true') {
-    return true;
-  }
-  if (value === 'false') {
-    return false;
-  }
-  throw new IcebergError('INVALID_ARGUMENT', `${name} must be true or false`);
-}
-
-function integerSetting(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number | undefined,
-  minimum: number,
-  maximum: number,
-): number | undefined {
-  const value = environment[name];
-  if (value === undefined) {
-    return fallback;
-  }
-  const parsed = Number(value);
-  if (!/^\d+$/u.test(value) || !Number.isSafeInteger(parsed) ||
-    parsed < minimum || parsed > maximum) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      `${name} must be an integer from ${minimum} to ${maximum}`,
-    );
-  }
-  return parsed;
 }
 

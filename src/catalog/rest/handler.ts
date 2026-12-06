@@ -17,6 +17,7 @@ import type {
 } from './context.js';
 import { namespaceRoute } from './namespace-route.js';
 import { hasResourceAuthorization } from '../access-control.js';
+import { httpRequestBodyLimit } from '../request-limits.js';
 import { renameTableRoute } from './rename-table.js';
 import { renameViewRoute } from './namespace-views.js';
 import { transactionsRoute } from './transactions.js';
@@ -57,6 +58,13 @@ export async function handleRestRequest(
   context: RestRequestContext,
 ): Promise<boolean> {
   try {
+    if (context.url.pathname === '/v1/config' && request.method === 'GET') {
+      if (hasResourceAuthorization(context.options)) {
+        await context.authorize('read', { kind: 'catalog' });
+      }
+      sendConfig(response, context.options);
+      return true;
+    }
     if (context.options.authorizationManagement) {
       if (await authorizationManagementRoute({
         request,
@@ -113,16 +121,8 @@ async function handleParsedRoute(
   url: URL,
 ): Promise<boolean> {
   const { options } = context;
-  if (isConfigRoute(unprefixedPath, request)) {
-    if (hasResourceAuthorization(options)) {
-      await context.authorize('read', { kind: 'catalog' });
-    }
-    sendConfig(response, options);
-    return true;
-  }
   const path = withPrefix(unprefixedPath, options.prefix);
-  const maximumBytes = options.limits?.http?.maxRequestBodyBytes ??
-    4 * 1024 * 1024;
+  const maximumBytes = httpRequestBodyLimit(options);
   if (path[0] === 'sql' && request.method === 'POST') {
     return false;
   }
@@ -143,6 +143,10 @@ async function handleParsedRoute(
     onError: context.onError,
     trackWork: context.trackWork,
   };
+  if (path[0] === 'namespaces') {
+    await namespaceRoute(routeContext);
+    return true;
+  }
   if (await transactionsRoute(routeContext)) {
     return true;
   }
@@ -152,17 +156,5 @@ async function handleParsedRoute(
   if (await renameViewRoute(routeContext)) {
     return true;
   }
-  if (path[0] === 'namespaces') {
-    await namespaceRoute(routeContext);
-    return true;
-  }
   return false;
-}
-
-function isConfigRoute(
-  path: readonly string[],
-  request: IncomingMessage,
-): boolean {
-  return path.length === 1 && path[0] === 'config' &&
-    request.method === 'GET';
 }

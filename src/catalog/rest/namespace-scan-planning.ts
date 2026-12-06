@@ -1,14 +1,12 @@
 import type { Namespace } from 'iceberg-typescript/sql';
 import type { NamespaceRouteContext } from './context.js';
-import { assertSafeIdentifier } from '../locations.js';
 import {
   HttpError,
   assertJsonContentType,
   readBody,
 } from '../../shared/http-utils.js';
 import {
-  decodeSegment,
-  identifier,
+  identifierFromPath,
   loadValidatedTable,
 } from './route-utils.js';
 import {
@@ -80,12 +78,7 @@ export async function namespaceScanPlanningRoute(
     return false;
   }
 
-  const tableName = path[3];
-  if (tableName === undefined) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
-  const id = identifier(namespace, decodeSegment(tableName));
-  assertSafeIdentifier(id);
+  const id = identifierFromPath(namespace, path[3]);
   await context.authorize(
     operation === 'cancel-plan' ? 'write' : 'read',
     { kind: 'table', identifier: id },

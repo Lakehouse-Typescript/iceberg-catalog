@@ -260,18 +260,7 @@ async function closeResources(
   closeAdditionalResources?: () => Promise<void>,
 ): Promise<void> {
   const errors = await stopHttpServer(server, states, shutdownTimeoutMs);
-  if (options.closeCatalog) {
-    try {
-      await options.catalog.close?.();
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-  try {
-    await options.snapshotValidationCache?.close?.();
-  } catch (error) {
-    errors.push(error);
-  }
+  await closeCatalogResources(options, errors);
   if (closeAdditionalResources) {
     try {
       await closeAdditionalResources();
@@ -284,6 +273,27 @@ async function closeResources(
   }
   if (errors.length > 1) {
     throw new AggregateError(errors, 'Catalog server shutdown failed');
+  }
+}
+
+async function closeCatalogResources(
+  options: Pick<
+    IcebergServerOptions,
+    'catalog' | 'closeCatalog' | 'snapshotValidationCache'
+  >,
+  errors: unknown[],
+): Promise<void> {
+  if (options.closeCatalog) {
+    try {
+      await options.catalog.close?.();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  try {
+    await options.snapshotValidationCache?.close?.();
+  } catch (error) {
+    errors.push(error);
   }
 }
 
@@ -392,18 +402,7 @@ export async function closeUnpreparedWarehouse(
   options: Omit<IcebergServerOptions, 'prefix'>,
 ): Promise<void> {
   const errors: unknown[] = [];
-  if (options.closeCatalog) {
-    try {
-      await options.catalog.close?.();
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-  try {
-    await options.snapshotValidationCache?.close?.();
-  } catch (error) {
-    errors.push(error);
-  }
+  await closeCatalogResources(options, errors);
   if (errors.length > 0) {
     throw new AggregateError(errors, 'Failed to clean up warehouse setup');
   }

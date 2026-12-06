@@ -8,11 +8,10 @@ import {
 } from '../locations.js';
 import {
   HttpError,
-  readJson,
+  readJsonObject,
   sendJson,
   stringMap,
 } from '../../shared/http-utils.js';
-import { isRecord } from '../../shared/value-utils.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
   assertNamespaceLocationAvailable,
@@ -25,6 +24,7 @@ import {
 } from './pagination.js';
 import { runIdempotentMutation } from './idempotency.js';
 import {
+  nextPageTokenProperty,
   namespaceBody,
   namespaceQuery,
   noSuchResource,
@@ -107,19 +107,24 @@ async function listNamespaces(context: NamespaceRouteContext): Promise<void> {
   );
   sendJson(response, 200, {
     namespaces: page.values,
-    'next-page-token': page.nextPageToken,
+    ...nextPageTokenProperty(page.nextPageToken),
   });
 }
 
 async function createNamespace(context: NamespaceRouteContext): Promise<void> {
   const { request, options, maximumBytes, signal, authorize } = context;
-  const body = await readJson(request, maximumBytes, true, signal);
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a namespace request object');
-  }
+  const body = await readJsonObject(
+    request,
+    maximumBytes,
+    'Expected a namespace request object',
+    true,
+    signal,
+  );
   const namespace = namespaceBody(body.namespace);
   assertSafeNamespace(namespace);
-  await authorize('write', { kind: 'namespace', namespace });
+  if (hasResourceAuthorization(options)) {
+    await authorize('write', { kind: 'namespace', namespace });
+  }
   const properties = stringMap(body.properties);
   const location = properties.location ?? namespaceLocationFor(
     options.catalog.warehouse,

@@ -8,8 +8,7 @@ import {
 } from 'iceberg-typescript/metadata';
 import type { MetastoreTableMetadataChange } from 'iceberg-typescript/sql';
 import {
-  assertWritePathsWithin,
-  resolveWritePathProperties,
+  validateAndResolveWritePathProperties,
 } from '../../metadata/guard.js';
 import {
   assertSafeIdentifier,
@@ -17,7 +16,7 @@ import {
 import {
   getIcebergErrorCode,
   HttpError,
-  readJson,
+  readJsonObject,
 } from '../../shared/http-utils.js';
 import { isRecord, isUnknownArray } from '../../shared/value-utils.js';
 import type { NamespaceRouteContext } from './context.js';
@@ -115,10 +114,13 @@ async function commitTransaction(
       'UnsupportedOperationException',
     );
   }
-  const body = await readJson(request, maximumBytes, true, signal);
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'table-changes must be a non-empty array');
-  }
+  const body = await readJsonObject(
+    request,
+    maximumBytes,
+    'table-changes must be a non-empty array',
+    true,
+    signal,
+  );
   const maximumTables = options.limits?.rest?.maxTransactionTables ?? 100;
   const tableChanges = parseTableChanges(body, maximumTables);
   for (const { identifier } of tableChanges) {
@@ -157,8 +159,7 @@ async function commitTransaction(
             'UnsupportedOperationException',
           );
         }
-        await assertWritePathsWithin(metadata.location, metadata.properties);
-        const properties = resolveWritePathProperties(
+        const properties = await validateAndResolveWritePathProperties(
           metadata.location,
           metadata.properties,
         );

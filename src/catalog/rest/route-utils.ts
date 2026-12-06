@@ -1,5 +1,5 @@
 import type { IncomingMessage } from 'node:http';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
 import type { CatalogTableHandle, IcebergServerOptions } from '../types.js';
 import type { TableMetadataValidator } from '../../metadata/guard.js';
 import { validateLatestTable } from '../../metadata/latest-validation.js';
@@ -11,10 +11,14 @@ import {
   requiredString,
 } from '../../shared/http-utils.js';
 import { isRecord, isStringArray } from '../../shared/value-utils.js';
+import { assertSafeIdentifier } from '../locations.js';
 import { catalogFunctions } from '../function-capability.js';
 import { catalogViews } from '../view-capability.js';
+export { sameIdentifier, sameNamespace } from '../identifier-utils.js';
 
 export const defaultNamespaceSeparator = '\x1f';
+const defaultManagementPageSize = 100;
+export const maximumManagementPageSize = 1000;
 
 export function matchesIfNoneMatch(
   header: string | readonly string[] | undefined,
@@ -176,6 +180,29 @@ export function namespaceBody(bodyValue: unknown): string[] {
   return bodyValue;
 }
 
+export function readManagementPageSize(url: URL): number {
+  const pageSizeValue = url.searchParams.get('pageSize');
+  const pageSize = pageSizeValue === null
+    ? defaultManagementPageSize
+    : Number(pageSizeValue);
+  if (
+    !Number.isSafeInteger(pageSize) || pageSize < 1 ||
+    pageSize > maximumManagementPageSize
+  ) {
+    throw new HttpError(
+      400,
+      `pageSize must be from 1 to ${maximumManagementPageSize}`,
+    );
+  }
+  return pageSize;
+}
+
+export function nextPageTokenProperty(
+  token: string | null,
+): { 'next-page-token'?: string } {
+  return token === null ? {} : { 'next-page-token': token };
+}
+
 export function identifierKey(identifier: {
   namespace: readonly string[];
   name: string;
@@ -294,6 +321,18 @@ export function identifier(
   name: unknown,
 ): TableIdentifier {
   return { namespace, name: requiredString(name, 'name') };
+}
+
+export function identifierFromPath(
+  namespace: Namespace,
+  encodedName: string | undefined,
+): TableIdentifier {
+  if (encodedName === undefined) {
+    throw new HttpError(404, 'Route not found', 'NotFoundException');
+  }
+  const id = identifier(namespace, decodeSegment(encodedName));
+  assertSafeIdentifier(id);
+  return id;
 }
 
 export function bodyIdentifier(

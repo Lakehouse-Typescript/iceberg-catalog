@@ -285,6 +285,20 @@ export async function readJson(
   return parsed;
 }
 
+export async function readJsonObject(
+  request: IncomingMessage,
+  maximumBytes: number,
+  errorMessage: string,
+  icebergNumbers = false,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  const value = await readJson(request, maximumBytes, icebergNumbers, signal);
+  if (!isRecord(value)) {
+    throw new HttpError(400, errorMessage);
+  }
+  return value;
+}
+
 export function sendJson(
   response: HttpResponseWriter,
   status: number,
@@ -302,10 +316,7 @@ export function sendJson(
   response.end(encodedBody);
 }
 
-export function icebergStatus(error: unknown): number {
-  if (error instanceof HttpError) {
-    return error.status;
-  }
+export function filesystemErrorStatus(error: unknown): number | undefined {
   if (isSQLiteBusy(error)) {
     return 503;
   }
@@ -314,6 +325,16 @@ export function icebergStatus(error: unknown): number {
   }
   if (isFilesystemNotFound(error)) {
     return 404;
+  }
+}
+
+export function icebergStatus(error: unknown): number {
+  if (error instanceof HttpError) {
+    return error.status;
+  }
+  const filesystemStatus = filesystemErrorStatus(error);
+  if (filesystemStatus !== undefined) {
+    return filesystemStatus;
   }
   switch (getIcebergErrorCode(error)) {
     case 'INVALID_ARGUMENT':

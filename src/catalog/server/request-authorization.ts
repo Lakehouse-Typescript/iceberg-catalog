@@ -72,7 +72,35 @@ export function createResourceAuthorizer(
     auditStore,
     resolveCatalogRoleIds,
   });
-  return Object.assign(authorize, {
+  return Object.assign(authorize, resourceAuthorizerDecorations(
+    options,
+    identity,
+  ));
+}
+
+export function createAllowAllResourceAuthorizer(
+  options: IcebergServerOptions,
+  identity: CatalogPrincipal,
+): ResourceAuthorizer {
+  const authorize: ResourceAuthorizer = async () => {};
+  return Object.assign(authorize, resourceAuthorizerDecorations(
+    options,
+    identity,
+  ));
+}
+
+function resourceAuthorizerDecorations(
+  options: IcebergServerOptions,
+  identity: CatalogPrincipal,
+): Pick<
+  ResourceAuthorizer,
+  'principal' | 'removeResourceGrants' | 'renameResourceGrants'
+> {
+  const configuredManagement = options.authorizationManagement === false
+    ? undefined
+    : options.authorizationManagement;
+  const configuredGrantStore = configuredManagement?.grantStore;
+  return {
     principal: identity,
     ...(configuredGrantStore && {
       removeResourceGrants: (resource: CatalogGrantResource) =>
@@ -91,7 +119,7 @@ export function createResourceAuthorizer(
         to,
       ),
     }),
-  });
+  };
 }
 
 interface RequestAuthorizerOptions {

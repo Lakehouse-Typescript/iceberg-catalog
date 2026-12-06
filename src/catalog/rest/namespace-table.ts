@@ -1,8 +1,8 @@
 import type { TableMetadataCommitResult } from 'iceberg-typescript/sql';
 import { withCatalogLocationLockRequests } from '../security.js';
 import {
-  assertSafeIdentifier,
   loadNamespaceLocation,
+  namespaceLocationFor,
   tableLocationLockRequests,
 } from '../locations.js';
 import {
@@ -12,12 +12,12 @@ import {
 import type { NamespaceRouteContext } from './context.js';
 import {
   empty,
-  decodeSegment,
-  identifier,
+  identifierFromPath,
   loadTableHandle,
   loadValidatedTable,
   matchesIfNoneMatch,
   noSuchResource,
+  sameIdentifier,
   storedMetadataFailure,
 } from './route-utils.js';
 import { commitTable } from './namespace-table-commit.js';
@@ -73,12 +73,7 @@ export async function namespaceTableRoute(
   if (path[2] !== 'tables' || (!unregisterPath && path.length !== 4)) {
     return;
   }
-  const tableName = path[3];
-  if (tableName === undefined) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
-  const id = identifier(namespace, decodeSegment(tableName));
-  assertSafeIdentifier(id);
+  const id = identifierFromPath(namespace, path[3]);
   if (unregisterPath) {
     await unregisterTable(context, id);
     return;
@@ -269,12 +264,12 @@ async function deleteTable(
       empty(response);
       return;
     }
-    const purgeDetails = purge
-      ? await preparePurge(mutationContext, id)
-      : undefined;
-    const dropped = purgeDetails
-      ? await purgeWithLocationLock(mutationContext, id, purgeDetails)
-      : await catalog.dropTable(id, { purge: false, signal });
+    const purgeDetails = await preparePurge(mutationContext, id);
+    const dropped = await purgeWithLocationLock(
+      mutationContext,
+      id,
+      purgeDetails,
+    );
     if (!dropped) {
       throw new HttpError(404, 'Table not found', 'NoSuchTableException');
     }
@@ -377,11 +372,7 @@ async function loadTableStorageLocation(
       signal,
     });
     if (
-      table?.identifier.name === id.name &&
-      table.identifier.namespace.length === id.namespace.length &&
-      table.identifier.namespace.every((part, index) =>
-        part === id.namespace[index]
-      ) &&
+      table && sameIdentifier(table.identifier, id) &&
       table.location !== undefined
     ) {
       return table.location;
@@ -422,22 +413,24 @@ async function preparePurge(
     const [indexed] = await catalog.listTableLocations({
       identifier: id,
       signal,
+      includeNamespaceLocation: true,
     });
     if (
-      indexed?.identifier.name === id.name &&
-      indexed.identifier.namespace.length === id.namespace.length &&
-      indexed.identifier.namespace.every((part, index) =>
-        part === id.namespace[index]
-      ) &&
+      indexed && sameIdentifier(indexed.identifier, id) &&
       typeof indexed.location === 'string' &&
       typeof indexed.metadataLocation === 'string'
     ) {
-      const namespaceLocation = await loadNamespaceLocation(
-        catalog,
-        catalog.warehouse,
-        id.namespace,
-        signal,
-      );
+      const namespaceLocation = 'namespaceLocation' in indexed
+        ? indexed.namespaceLocation ?? namespaceLocationFor(
+          catalog.warehouse,
+          id.namespace,
+        )
+        : await loadNamespaceLocation(
+          catalog,
+          catalog.warehouse,
+          id.namespace,
+          signal,
+        );
       await validateIndexedTableStorageLocation(
         catalog.warehouse,
         indexed,

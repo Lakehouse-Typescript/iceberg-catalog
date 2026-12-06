@@ -5,12 +5,12 @@ import type {
 import {
   HttpError,
   getIcebergErrorCode,
-  readJson,
+  readJsonObject,
   requiredString,
   sendJson,
   stringMap,
 } from '../../shared/http-utils.js';
-import { isRecord, isUnknownArray } from '../../shared/value-utils.js';
+import { isUnknownArray } from '../../shared/value-utils.js';
 import {
   assertLocationWithin,
   isLocationWithin,
@@ -127,10 +127,13 @@ async function updateNamespaceProperties(
   const { request, maximumBytes, signal, authorize } =
     context;
   await authorize('write', { kind: 'namespace', namespace });
-  const body = await readJson(request, maximumBytes, true, signal);
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a namespace property request');
-  }
+  const body = await readJsonObject(
+    request,
+    maximumBytes,
+    'Expected a namespace property request',
+    true,
+    signal,
+  );
   const removals = body.removals;
   if (removals !== undefined && !isUnknownArray(removals)) {
     throw new HttpError(400, 'removals must be an array');
@@ -186,10 +189,11 @@ async function updateNamespacePropertiesSafely(
   }
   const requestedLocation = requestedProperties.location ??
     namespaceLocationFor(catalog.warehouse, namespace);
-  const lockRequests = [
-    ...await tableLocationLockRequests(catalog.warehouse, initialLocation),
-    ...await tableLocationLockRequests(catalog.warehouse, requestedLocation),
-  ];
+  const [initialLockRequests, requestedLockRequests] = await Promise.all([
+    tableLocationLockRequests(catalog.warehouse, initialLocation),
+    tableLocationLockRequests(catalog.warehouse, requestedLocation),
+  ]);
+  const lockRequests = [...initialLockRequests, ...requestedLockRequests];
   return await withCatalogLocationLockRequests(
     catalog,
     signal,

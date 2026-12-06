@@ -28,6 +28,10 @@ import type {
   ViewMetadata,
 } from 'iceberg-typescript/catalog-metadata';
 import type { FileIO } from 'iceberg-typescript/storage';
+import type {
+  CatalogNamespaceLocation,
+  CatalogTableLocation,
+} from './location-types.js';
 import type { CatalogGrantResource } from './management-types.js';
 import type {
   CatalogAction,
@@ -43,6 +47,7 @@ export type {
   CatalogResource,
   OidcJwtAuthenticatorOptions,
 } from './auth-types.js';
+export type { CatalogNamespaceLocation, CatalogTableLocation };
 export type {
   CatalogLocationLock,
   CatalogLocationLockRequest,
@@ -209,17 +214,6 @@ export interface CatalogScanPlanStore {
 export interface CatalogTableHandle {
   readonly metadata: DeepReadonly<TableMetadata>;
   readonly metadataLocation: string;
-}
-
-export interface CatalogTableLocation {
-  readonly identifier: TableIdentifier;
-  readonly metadataLocation: string | undefined;
-  readonly location: string | undefined;
-}
-
-export interface CatalogNamespaceLocation {
-  readonly namespace: Namespace;
-  readonly location: string | undefined;
 }
 
 export interface CatalogViewHandle {
@@ -452,6 +446,8 @@ export interface IcebergCatalogBackend
     options?: CatalogRequestOptions & {
       overlappingLocation?: string;
       identifier?: TableIdentifier;
+      includeNamespaceLocation?: boolean;
+      metadataOnly?: boolean;
     },
   ): CatalogAwaitable<readonly CatalogTableLocation[]>;
   loadTable(

@@ -4,17 +4,15 @@ import { applyTableCommit } from 'iceberg-typescript/rest';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import { withCatalogLocationLock } from '../security.js';
 import {
-  assertWritePathsWithin,
-  resolveWritePathProperties,
+  validateAndResolveWritePathProperties,
 } from '../../metadata/guard.js';
 import {
   icebergStatus,
   HttpError,
   getIcebergErrorCode,
-  readJson,
+  readJsonObject,
   sendJson,
 } from '../../shared/http-utils.js';
-import { isRecord } from '../../shared/value-utils.js';
 import {
   parseCommitRequirements,
   parseTableUpdates,
@@ -31,7 +29,7 @@ import type {
 import { runIdempotentMutation } from './idempotency.js';
 import {
   committedTableResponseWithoutCredentials,
-  tableResponseWithStorageCredentials,
+  sendTableResponseWithStorageCredentials,
 } from './storage-vending.js';
 import { backendValidatesTableMetadata } from '../backend-validation.js';
 import { assertNoRequiredFieldTightening } from './schema-evolution.js';
@@ -62,9 +60,14 @@ export async function commitTable(
 ): Promise<void> {
   const { request, maximumBytes, signal, authorize } = context;
   await authorize('write', { kind: 'table', identifier: id });
-  const body = await readJson(request, maximumBytes, true, signal);
-  if (!isRecord(body) || !Array.isArray(body.requirements) ||
-    !Array.isArray(body.updates)) {
+  const body = await readJsonObject(
+    request,
+    maximumBytes,
+    'Commit requires requirements and updates',
+    true,
+    signal,
+  );
+  if (!Array.isArray(body.requirements) || !Array.isArray(body.updates)) {
     throw new HttpError(400, 'Commit requires requirements and updates');
   }
   const requirements = parseCommitRequirements(
@@ -137,16 +140,12 @@ async function sendCommittedTable(
   commitCompleted = false,
 ): Promise<void> {
   try {
-    const responseBody = await tableResponseWithStorageCredentials(
+    await sendTableResponseWithStorageCredentials(
       context,
       id,
       table.metadata,
       table.metadataLocation,
-      true,
-      true,
-      'read-write',
     );
-    sendJson(context.response, 200, responseBody.body, true);
   } catch (error) {
     if (commitCompleted) {
       try {
@@ -217,14 +216,9 @@ async function retryTableCommit(
         'UnsupportedOperationException',
       );
     }
+    let properties: Record<string, string> | undefined;
     try {
-      await assertWritePathsWithin(metadata.location, metadata.properties);
-    } catch (error) {
-      throwBeforeCommitFailure(error, signal);
-    }
-    let properties: ReturnType<typeof resolveWritePathProperties>;
-    try {
-      properties = resolveWritePathProperties(
+      properties = await validateAndResolveWritePathProperties(
         metadata.location,
         metadata.properties,
       );

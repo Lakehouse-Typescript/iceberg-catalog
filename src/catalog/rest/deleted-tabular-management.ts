@@ -1,8 +1,5 @@
 import type { DeletedCatalogTabular } from 'iceberg-typescript/sql';
 import type { CatalogPrincipal } from '../types.js';
-import type {
-  CatalogManagementAction,
-} from '../management-types.js';
 import type { NamespaceRouteContext } from './context.js';
 import { localFileIO } from 'iceberg-typescript/storage';
 import {
@@ -17,15 +14,19 @@ import {
 } from './deleted-table-location-security.js';
 import {
   HttpError,
-  readJson,
+  readJsonObject,
   sendJson,
 } from '../../shared/http-utils.js';
-import { isRecord } from '../../shared/value-utils.js';
-import { decodeSegment, empty } from './route-utils.js';
-import { createServerFetchRequest } from './server-rest-bridge.js';
+import { httpRequestBodyLimit } from '../request-limits.js';
+import {
+  decodeSegment,
+  empty,
+  maximumManagementPageSize,
+  nextPageTokenProperty,
+  readManagementPageSize,
+} from './route-utils.js';
+import { authorizeManagementAction } from './management-authorization.js';
 
-const defaultPageSize = 100;
-const maximumPageSize = 1000;
 const maximumPurgeBatchSize = 1000;
 const maximumRestoreLookupPages = 100_000;
 
@@ -85,17 +86,7 @@ async function listDeletedTabulars(
       'UnsupportedOperationException',
     );
   }
-  const pageSizeValue = context.url.searchParams.get('pageSize');
-  const pageSize = pageSizeValue === null
-    ? defaultPageSize
-    : Number(pageSizeValue);
-  if (
-    !Number.isSafeInteger(pageSize) || pageSize < 1 ||
-    pageSize > maximumPageSize
-  ) {
-    throw new HttpError(400, 'pageSize must be from 1 to 1000');
-  }
-
+  const pageSize = readManagementPageSize(context.url);
   context.signal.throwIfAborted();
   const page = await listPage.call(context.options.catalog, {
     catalogName: context.options.catalog.name,
@@ -108,7 +99,7 @@ async function listDeletedTabulars(
     'deleted-tabulars': page.values.map((value) =>
       deletedTabularJson(value, context.options.catalog.name)
     ),
-    'next-page-token': page.nextPageToken,
+    ...nextPageTokenProperty(page.nextPageToken),
   });
 }
 
@@ -123,15 +114,13 @@ async function purgeExpiredDeletedTabulars(
       'UnsupportedOperationException',
     );
   }
-  const body = await readJson(
+  const body = await readJsonObject(
     context.request,
-    context.options.limits?.http?.maxRequestBodyBytes ?? 4 * 1024 * 1024,
+    httpRequestBodyLimit(context.options),
+    'Expected a purge request object',
     false,
     context.signal,
   );
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a purge request object');
-  }
   const limit = Number(body.limit ?? 100);
   if (
     !Number.isSafeInteger(limit) || limit < 1 ||
@@ -177,10 +166,11 @@ async function restoreDeletedTabular(
     context.signal,
   );
   const warehouse = context.options.catalog.warehouse;
-  const lockRequests = [
-    ...await tableLocationLockRequests(warehouse, namespaceLocation),
-    ...await tableLocationLockRequests(warehouse, location),
-  ];
+  const [namespaceLockRequests, locationLockRequests] = await Promise.all([
+    tableLocationLockRequests(warehouse, namespaceLocation),
+    tableLocationLockRequests(warehouse, location),
+  ]);
+  const lockRequests = [...namespaceLockRequests, ...locationLockRequests];
   await withCatalogLocationLockRequests(
     context.options.catalog,
     context.signal,
@@ -260,7 +250,7 @@ async function findDeletedTabular(
     const page = await listPage.call(context.options.catalog, {
       catalogName: context.options.catalog.name,
       pageToken,
-      pageSize: maximumPageSize,
+      pageSize: maximumManagementPageSize,
     });
     const deleted = page.values.find((value) => value.id === deletedId);
     if (deleted) {
@@ -285,37 +275,6 @@ async function findDeletedTabular(
     'Deleted object lookup limit exceeded',
     'ServiceUnavailableException',
   );
-}
-
-async function authorizeManagementAction(
-  context: DeletedTabularManagementContext,
-  action: CatalogManagementAction,
-  access: 'read' | 'write',
-): Promise<void> {
-  await context.authorize(access, { kind: 'catalog' });
-  const management = context.options.authorizationManagement;
-  const authorize = management ? management.authorize : undefined;
-  if (!authorize) {
-    throw new HttpError(
-      403,
-      'This management action is not allowed',
-      'ForbiddenException',
-    );
-  }
-  const allowed = await authorize({
-    request: createServerFetchRequest(context),
-    principal: context.principal,
-    action,
-    warehouseId: context.options.catalog.name,
-    catalogId: context.options.catalog.name,
-  });
-  if (!allowed) {
-    throw new HttpError(
-      403,
-      'This management action is not allowed',
-      'ForbiddenException',
-    );
-  }
 }
 
 function deletedTabularJson(

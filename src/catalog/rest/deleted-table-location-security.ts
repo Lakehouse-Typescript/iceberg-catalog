@@ -11,8 +11,30 @@ import { HttpError } from '../../shared/http-utils.js';
 import type { IcebergCatalogBackend } from '../types.js';
 
 const maximumDeletedTableLocationChecks = 100_000;
+
+function deletedTableLocationLimitError(): HttpError {
+  return new HttpError(
+    503,
+    'Deleted table location verification limit exceeded',
+    'ServiceUnavailableException',
+  );
+}
 const maximumMetadataBytes = 64n * 1024n * 1024n;
 const deletedTableCheckConcurrency = 16;
+
+function throwDeletedLocationVerificationFailure(
+  error: unknown,
+  signal: AbortSignal,
+): never {
+  if (signal.aborted) {
+    throw signal.reason ?? error;
+  }
+  throw new HttpError(
+    503,
+    'Unable to verify deleted table storage locations',
+    'ServiceUnavailableException',
+  );
+}
 
 export async function assertNoDeletedTableLocationOverlap(
   catalog: IcebergCatalogBackend,
@@ -54,25 +76,14 @@ export async function assertNoDeletedTableLocationOverlap(
         signal,
       });
     } catch (error) {
-      if (signal.aborted) {
-        throw signal.reason ?? error;
-      }
-      throw new HttpError(
-        503,
-        'Unable to verify deleted table storage locations',
-        'ServiceUnavailableException',
-      );
+      throwDeletedLocationVerificationFailure(error, signal);
     }
     if (candidates !== undefined) {
       const deletedTables = candidates.filter(
         (deleted) => deleted.type === 'table',
       );
       if (deletedTables.length > maximumDeletedTableLocationChecks) {
-        throw new HttpError(
-          503,
-          'Deleted table location verification limit exceeded',
-          'ServiceUnavailableException',
-        );
+        throw deletedTableLocationLimitError();
       }
       await assertNoDeletedTableLocationMatches(
         storage,
@@ -116,14 +127,7 @@ async function assertNoDeletedTableLocationsInPages(
         pageSize: 1000,
       });
     } catch (error) {
-      if (signal.aborted) {
-        throw signal.reason ?? error;
-      }
-      throw new HttpError(
-        503,
-        'Unable to verify deleted table storage locations',
-        'ServiceUnavailableException',
-      );
+      throwDeletedLocationVerificationFailure(error, signal);
     }
     signal.throwIfAborted();
     const deletedTables = page.values.filter(
@@ -131,11 +135,7 @@ async function assertNoDeletedTableLocationsInPages(
     );
     checked += deletedTables.length;
     if (checked > maximumDeletedTableLocationChecks) {
-      throw new HttpError(
-        503,
-        'Deleted table location verification limit exceeded',
-        'ServiceUnavailableException',
-      );
+      throw deletedTableLocationLimitError();
     }
     await assertNoDeletedTableLocationMatches(
       storage,
@@ -246,14 +246,7 @@ export async function deletedTabularStorageLocation(
       }
       return deleted.location;
     } catch (error) {
-      if (signal.aborted) {
-        throw signal.reason ?? error;
-      }
-      throw new HttpError(
-        503,
-        'Unable to verify deleted table storage locations',
-        'ServiceUnavailableException',
-      );
+      throwDeletedLocationVerificationFailure(error, signal);
     }
   }
 
@@ -311,13 +304,6 @@ export async function deletedTabularStorageLocation(
     await assertLocationWithin(tableLocation, metadataLocation, true);
     return tableLocation;
   } catch (error) {
-    if (signal.aborted) {
-      throw signal.reason ?? error;
-    }
-    throw new HttpError(
-      503,
-      'Unable to verify deleted table storage locations',
-      'ServiceUnavailableException',
-    );
+    throwDeletedLocationVerificationFailure(error, signal);
   }
 }

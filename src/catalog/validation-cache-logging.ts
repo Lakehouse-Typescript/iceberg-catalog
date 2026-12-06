@@ -1,4 +1,24 @@
-import type { ServerLogger } from './types.js';
+import type {
+  ServerLogger,
+  SnapshotValidationCache,
+} from './types.js';
+
+export async function openSnapshotValidationCacheOrWarn(
+  existing: SnapshotValidationCache | undefined,
+  openCache: () => Promise<SnapshotValidationCache | undefined>,
+  logger: ServerLogger | undefined,
+  backend: 'SQLite' | 'PostgreSQL',
+): Promise<SnapshotValidationCache | undefined> {
+  if (existing) {
+    return existing;
+  }
+  try {
+    return await openCache();
+  } catch {
+    logValidationCacheOpenFailure(logger, backend);
+    return undefined;
+  }
+}
 
 export function logValidationCacheOpenFailure(
   logger: ServerLogger | undefined,

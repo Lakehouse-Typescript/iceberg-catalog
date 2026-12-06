@@ -1,9 +1,8 @@
 import type { Namespace } from 'iceberg-typescript/sql';
 import type { NamespaceRouteContext } from './context.js';
-import { assertSafeIdentifier } from '../locations.js';
 import { HttpError, readBody } from '../../shared/http-utils.js';
 import { authorizeReadOrWrite } from '../access-control.js';
-import { decodeSegment, identifier } from './route-utils.js';
+import { identifierFromPath } from './route-utils.js';
 import {
   forwardServerRestRequest,
   sendServerRestResponse,
@@ -20,12 +19,7 @@ export async function namespaceStorageSigningRoute(
   ) {
     return false;
   }
-  const tableName = path[3];
-  if (tableName === undefined) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
-  const id = identifier(namespace, decodeSegment(tableName));
-  assertSafeIdentifier(id);
+  const id = identifierFromPath(namespace, path[3]);
   if (!await authorizeReadOrWrite(context.authorize, id)) {
     throw new HttpError(403, 'Not authorized to sign table requests');
   }

@@ -1,29 +1,22 @@
 import type { Namespace } from 'iceberg-typescript/sql';
 import {
   HttpError,
-  readJson,
+  readJsonObject,
   requiredString,
 } from '../../shared/http-utils.js';
-import { isRecord } from '../../shared/value-utils.js';
 import {
   assertLocationWithin,
   assertSafeIdentifier,
   resolveTableLocation,
 } from '../locations.js';
-import {
-  assertNoOverlappingTable,
-  cacheCatalogViewStorageLocations,
-} from '../security.js';
-import { catalogViews } from '../view-capability.js';
 import type { NamespaceRouteContext } from './context.js';
 import { identifier } from './route-utils.js';
 import { runIdempotentMutation } from './idempotency.js';
 import {
-  assertIdentifierVacant,
   assertViewLocation,
   namespaceLocation,
-  validatePublishedView,
-  withViewLocationLock,
+  publishView,
+  requireCatalogViews,
 } from './view-security.js';
 import { readViewMetadata, sendView } from './view-response.js';
 
@@ -31,20 +24,15 @@ export async function registerView(
   context: NamespaceRouteContext,
   namespace: Namespace,
 ): Promise<void> {
-  const catalog = catalogViews(context.options.catalog);
-  if (!catalog) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
+  const catalog = requireCatalogViews(context.options.catalog);
   await context.authorize('write', { kind: 'namespace', namespace });
-  const body = await readJson(
+  const body = await readJsonObject(
     context.request,
     context.maximumBytes,
+    'Expected a view registration request',
     true,
     context.signal,
   );
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a view registration request');
-  }
   if (body.overwrite === true) {
     throw new HttpError(406, 'View registration overwrite is not supported');
   }
@@ -78,41 +66,18 @@ export async function registerView(
     );
     const metadata = await readViewMetadata(mutationContext, metadataLocation);
     await assertViewLocation(mutationContext, namespaceRoot, metadata.location);
-    const registered = await withViewLocationLock(
+    const registered = await publishView(
       mutationContext,
+      catalog,
+      id,
       metadata.location,
-      async () => {
-        await assertIdentifierVacant(mutationContext, catalog, id);
-        await assertNoOverlappingTable(
-          mutationContext.options.catalog,
-          id,
-          metadata.location,
-          mutationContext.signal,
-        );
-        await assertNoOverlappingTable(
-          mutationContext.options.catalog,
-          id,
-          metadataLocation,
-          mutationContext.signal,
-        );
-        mutationContext.signal.throwIfAborted();
-        const result = await catalog.registerView(id, metadataLocation, {
-          signal: mutationContext.signal,
-        });
-        await validatePublishedView(
-          mutationContext,
-          catalog,
-          id,
-          result,
-          namespaceRoot,
-        );
-        cacheCatalogViewStorageLocations(
-          mutationContext.options.catalog,
-          id,
-          result,
-        );
-        return result;
-      },
+      namespaceRoot,
+      async () => await catalog.registerView(
+        id,
+        metadataLocation,
+        { signal: mutationContext.signal },
+      ),
+      metadataLocation,
     );
     sendView(mutationContext, 200, registered);
   });

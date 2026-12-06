@@ -1,6 +1,7 @@
 import { parseMetadata } from 'iceberg-typescript/metadata';
 import type { TableMetadata } from 'iceberg-typescript/metadata';
 import { localFileIO } from 'iceberg-typescript/storage';
+import { getCachedTableMetadata } from 'iceberg-typescript/table';
 import type { CatalogTableHandle } from '../types.js';
 import {
   assertNamespaceLocationAvailable,
@@ -18,11 +19,10 @@ import {
 import {
   HttpError,
   getIcebergErrorCode,
-  readJson,
+  readJsonObject,
   requiredString,
   sendJson,
 } from '../../shared/http-utils.js';
-import { isRecord } from '../../shared/value-utils.js';
 import {
   clientMetadataValidationFailure,
   identifier,
@@ -32,7 +32,7 @@ import type { NamespaceRouteContext } from './context.js';
 import { runIdempotentMutation } from './idempotency.js';
 import {
   commitStateUnknownError,
-  tableResponseWithStorageCredentials,
+  sendTableResponseWithStorageCredentials,
 } from './storage-vending.js';
 import {
   assertNoDeletedTableLocationOverlap,
@@ -59,10 +59,13 @@ export async function namespaceRegisterRoute(
     return;
   }
   await authorize('write', { kind: 'namespace', namespace });
-  const body = await readJson(request, maximumBytes, true, signal);
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a table registration request');
-  }
+  const body = await readJsonObject(
+    request,
+    maximumBytes,
+    'Expected a table registration request',
+    true,
+    signal,
+  );
   if (body.overwrite !== undefined && typeof body.overwrite !== 'boolean') {
     throw new HttpError(400, 'overwrite must be a boolean');
   }
@@ -203,16 +206,12 @@ async function sendRegisteredTableResponse(
   table: CatalogTableHandle,
 ): Promise<void> {
   try {
-    const responseBody = await tableResponseWithStorageCredentials(
+    await sendTableResponseWithStorageCredentials(
       context,
       id,
       table.metadata,
       table.metadataLocation,
-      true,
-      true,
-      'read-write',
     );
-    sendJson(context.response, 200, responseBody.body, true);
   } catch {
     throw commitStateUnknownError();
   }
@@ -241,6 +240,10 @@ async function readRegistrationMetadata(
   metadataLocation: string,
   signal: AbortSignal,
 ): Promise<TableMetadata> {
+  const cached = getCachedTableMetadata(fileIO, metadataLocation);
+  if (cached) {
+    return cached;
+  }
   try {
     let bytes: Uint8Array;
     if (fileIO.readBounded) {

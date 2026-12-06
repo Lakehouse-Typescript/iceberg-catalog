@@ -6,6 +6,7 @@ import { handleRestRequest } from '../rest/handler.js';
 import { prepareIdempotencyRequest } from '../rest/idempotency.js';
 import { trackServerWork } from './state.js';
 import type { RequestContext } from './request-context.js';
+import { httpRequestBodyLimit } from '../request-limits.js';
 
 export function isSqlRequestPath(
   url: URL,
@@ -45,7 +46,7 @@ export async function dispatchRestRoute(
     idempotencyRequest: await prepareIdempotencyRequest(
       request,
       activeContext.idempotency,
-      activeOptions.limits?.http?.maxRequestBodyBytes ?? 4 * 1024 * 1024,
+      httpRequestBodyLimit(activeOptions),
       signal,
       identity.subject,
     ),

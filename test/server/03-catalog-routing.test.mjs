@@ -66,10 +66,9 @@ test('lists and loads catalog functions with scoped authorization', async () => 
     await namespaceFunctionsRoute(list.context, ['analytics']),
     true,
   );
-  assert.deepEqual(JSON.parse(list.response.body), {
-    identifiers: [['analytics', 'daily']],
-    'next-page-token': null,
-  });
+  const listedFunctions = JSON.parse(list.response.body);
+  assert.deepEqual(listedFunctions.identifiers, [['analytics', 'daily']]);
+  assert.equal(listedFunctions['next-page-token'] ?? null, null);
   assert.deepEqual(list.authorization, [
     ['read', { kind: 'namespace', namespace: ['analytics'] }],
     ['read', { kind: 'function', identifier }],
@@ -138,10 +137,9 @@ test('uses backend function pages and rejects unavailable function routes', asyn
     true,
   );
   assert.deepEqual(pages.map(([, token]) => token), ['', 'backend-next']);
-  assert.deepEqual(JSON.parse(second.response.body), {
-    identifiers: [],
-    'next-page-token': null,
-  });
+  const secondPage = JSON.parse(second.response.body);
+  assert.deepEqual(secondPage.identifiers, []);
+  assert.equal(secondPage['next-page-token'] ?? null, null);
 
   const missing = functionRouteContext(
     catalog,
@@ -208,10 +206,9 @@ test('covers namespace and table listings with fallback and backend paging', asy
     },
   }, namespacePath, { url: 'http://catalog/v1/namespaces' });
   assert.equal(await namespaceCollectionRoute(namespaces.context), true);
-  assert.deepEqual(JSON.parse(namespaces.response.body), {
-    namespaces: [['analytics']],
-    'next-page-token': null,
-  });
+  const listedNamespaces = JSON.parse(namespaces.response.body);
+  assert.deepEqual(listedNamespaces.namespaces, [['analytics']]);
+  assert.equal(listedNamespaces['next-page-token'] ?? null, null);
 
   const pagedNamespaces = functionRouteContext({
     async listNamespaces() {

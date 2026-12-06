@@ -16,7 +16,7 @@ import type {
 import type { TableMetadataValidator } from '../../metadata/guard.js';
 import { HttpError } from '../../shared/http-utils.js';
 import { isRecord } from '../../shared/value-utils.js';
-import { authorizeReadOrWrite } from '../access-control.js';
+import { authorizeReadOrWrite, canAuthorize } from '../access-control.js';
 
 const requiredRestCatalogMethods = [
   'listNamespaces',
@@ -192,18 +192,12 @@ export async function delegatedAuthorization(
   if (!catalogAction) {
     return false;
   }
-  try {
-    await authorize(catalogAction, {
-      kind: 'table',
-      identifier,
-    }, context.action);
-    return true;
-  } catch (error) {
-    if (error instanceof HttpError && error.status === 403) {
-      return false;
-    }
-    throw error;
-  }
+  return await canAuthorize(
+    authorize,
+    { kind: 'table', identifier },
+    catalogAction,
+    context.action,
+  );
 }
 
 function isTableLoadRequest(request: Request): boolean {

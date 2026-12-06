@@ -1,12 +1,12 @@
 import { stringifyIcebergJson } from 'iceberg-typescript/metadata';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import {
-  failInvalidPublication,
+  validateOrRollbackPublication,
   withUniqueTableLocation,
 } from '../security.js';
 import {
   assertWritePathsWithin,
-  resolveWritePathProperties,
+  validateAndResolveWritePathProperties,
 } from '../../metadata/guard.js';
 import {
   assertTableLocationWithinNamespace,
@@ -63,8 +63,7 @@ export async function commitCreatedTable(
     namespaceLocation,
     metadata.location,
   );
-  await assertWritePathsWithin(metadata.location, metadata.properties);
-  const properties = resolveWritePathProperties(
+  const properties = await validateAndResolveWritePathProperties(
     metadata.location,
     metadata.properties,
   );
@@ -115,16 +114,13 @@ export async function commitCreatedTable(
         stringifyIcebergJson(published.metadata) ===
           stringifyIcebergJson(metadata);
       if (!backendValidatedSameMetadata) {
-        try {
-          await validateTable(id, published, { signal });
-        } catch (error) {
-          return await failInvalidPublication(
-            catalog,
-            id,
-            published.metadataLocation,
-            clientMetadataValidationFailure(error),
-          );
-        }
+        await validateOrRollbackPublication(
+          catalog,
+          id,
+          published.metadataLocation,
+          () => validateTable(id, published, { signal }),
+          clientMetadataValidationFailure,
+        );
       }
       return published;
     },

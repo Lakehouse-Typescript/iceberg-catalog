@@ -12,7 +12,8 @@ import {
   openPostgreSQLSnapshotValidationCache,
   openSQLiteSnapshotValidationCache,
 } from '../metadata/cache-store.js';
-import { logValidationCacheOpenFailure } from './validation-cache-logging.js';
+import { openSnapshotValidationCacheOrWarn } from
+  './validation-cache-logging.js';
 import { createIcebergServer } from './server/create-server.js';
 import {
   attachAuthorizationManagementCleanup,
@@ -20,17 +21,11 @@ import {
   openSQLiteCatalogAuthorizationManagement,
 } from './authorization-management.js';
 import {
-  scopedPurgeBackend,
-  sqlCatalogAdapter,
-} from './catalog-adapters.js';
-import {
-  postgreSQLLocationLock,
-  postgreSQLLocationLockSet,
+  createPostgreSQLCatalogLocationLocks,
   scopedPostgreSQLPool,
-  wrapPostgreSQLLocationLock,
-  wrapPostgreSQLLocationLockSet,
 } from './postgres-location-lock.js';
 import type { PostgreSQLLockScope } from './postgres-location-lock.js';
+import { createCatalogServerOptions } from './catalog-server-options.js';
 
 export async function createSQLiteCatalogServer(
   options: SQLiteCatalogServerOptions,
@@ -58,33 +53,31 @@ export async function createSQLiteCatalogServer(
     Awaited<ReturnType<typeof openSQLiteCatalogAuthorizationManagement>> =
       undefined;
   try {
-    if (!snapshotValidationCache) {
-      try {
-        snapshotValidationCache = await openSQLiteSnapshotValidationCache(
-          database,
-          name ?? 'iceberg',
-          effectiveBusyTimeoutMs,
-        );
-      } catch {
-        logValidationCacheOpenFailure(serverOptions.logger, 'SQLite');
-      }
-    }
+    snapshotValidationCache = await openSnapshotValidationCacheOrWarn(
+      snapshotValidationCache,
+      () => openSQLiteSnapshotValidationCache(
+        database,
+        name ?? 'iceberg',
+        effectiveBusyTimeoutMs,
+      ),
+      serverOptions.logger,
+      'SQLite',
+    );
     authorizationManagement = await openSQLiteCatalogAuthorizationManagement(
       database,
       effectiveBusyTimeoutMs,
       serverOptions.authorizationManagement,
     );
-    const server = createIcebergServer({
-      ...serverOptions,
-      authorizationManagement: authorizationManagement?.options ?? false,
-      scanPlanning: serverOptions.scanPlanning ?? {},
-      catalog: scopedPurgeBackend(catalog, storage),
-      delegatedRestCatalog: catalog,
-      fileIO: storage,
-      ...(snapshotValidationCache && { snapshotValidationCache }),
-      sqlCatalog: sqlCatalogAdapter(catalog, storage),
-      closeCatalog: true,
-    });
+    const server = createIcebergServer(createCatalogServerOptions(
+      serverOptions,
+      {
+        authorizationManagement: authorizationManagement?.options ?? false,
+        catalog,
+        fileIO: storage,
+        snapshotValidationCache,
+        routeOptions: { closeCatalog: true },
+      },
+    ));
     return attachAuthorizationManagementCleanup(
       server,
       authorizationManagement?.close,
@@ -139,61 +132,45 @@ export async function createPostgreSQLCatalogServer(
     Awaited<ReturnType<typeof openPostgreSQLCatalogAuthorizationManagement>> =
       undefined;
   try {
-    if (!snapshotValidationCache) {
-      try {
-        snapshotValidationCache = await openPostgreSQLSnapshotValidationCache(
-          catalogPool,
-          name ?? 'iceberg',
-        );
-      } catch {
-        logValidationCacheOpenFailure(serverOptions.logger, 'PostgreSQL');
-      }
-    }
+    snapshotValidationCache = await openSnapshotValidationCacheOrWarn(
+      snapshotValidationCache,
+      () => openPostgreSQLSnapshotValidationCache(
+        catalogPool,
+        name ?? 'iceberg',
+      ),
+      serverOptions.logger,
+      'PostgreSQL',
+    );
     authorizationManagement =
       await openPostgreSQLCatalogAuthorizationManagement(
         catalogPool,
         serverOptions.authorizationManagement,
       );
-    const postgresLock = postgreSQLLocationLock(
-      pool,
-      lockScope,
-      name ?? 'iceberg',
-    );
-    const postgresLockSet = postgreSQLLocationLockSet(
-      pool,
-      lockScope,
-      name ?? 'iceberg',
-    );
-    const suppliedLock = serverOptions.locking?.catalogLocation ??
-      serverOptions.catalogLocationLock;
-    const suppliedLockSet = serverOptions.locking?.catalogLocationSet ??
-      serverOptions.catalogLocationLockSet;
-    const catalogLocationLock = wrapPostgreSQLLocationLock(
-      postgresLock,
-      suppliedLock,
-    );
-    const catalogLocationLockSet = wrapPostgreSQLLocationLockSet(
-      postgresLockSet,
-      suppliedLock,
-      suppliedLockSet,
-    );
-    const server = createIcebergServer({
-      ...serverOptions,
-      authorizationManagement: authorizationManagement?.options ?? false,
-      scanPlanning: serverOptions.scanPlanning ?? {},
-      catalog: scopedPurgeBackend(catalog, storage),
-      delegatedRestCatalog: catalog,
-      fileIO: storage,
-      ...(snapshotValidationCache && { snapshotValidationCache }),
-      locking: {
-        ...serverOptions.locking,
-        catalogLocation: catalogLocationLock,
-        catalogLocationSet: catalogLocationLockSet,
+    const { catalogLocationLock, catalogLocationLockSet } =
+      createPostgreSQLCatalogLocationLocks(
+        pool,
+        lockScope,
+        name ?? 'iceberg',
+        serverOptions,
+      );
+    const server = createIcebergServer(createCatalogServerOptions(
+      serverOptions,
+      {
+        authorizationManagement: authorizationManagement?.options ?? false,
+        catalog,
+        fileIO: storage,
+        snapshotValidationCache,
+        routeOptions: {
+          locking: {
+            ...serverOptions.locking,
+            catalogLocation: catalogLocationLock,
+            catalogLocationSet: catalogLocationLockSet,
+          },
+          catalogLocationLock,
+          catalogLocationLockSet,
+        },
       },
-      catalogLocationLock,
-      catalogLocationLockSet,
-      sqlCatalog: sqlCatalogAdapter(catalog, storage),
-    });
+    ));
     return attachAuthorizationManagementCleanup(
       server,
       authorizationManagement?.close,

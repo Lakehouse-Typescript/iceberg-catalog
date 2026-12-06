@@ -1,23 +1,16 @@
-import type { Namespace } from 'iceberg-typescript/sql';
+import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
 import type {
   LocalFunctionResponse,
 } from 'iceberg-typescript/catalog-metadata';
-import { HttpError, sendJson } from '../../shared/http-utils.js';
-import { canAuthorize } from '../access-control.js';
+import { sendJson } from '../../shared/http-utils.js';
 import { catalogFunctions } from '../function-capability.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
-  decodeSegment,
-  identifier,
-  identifierKey,
+  identifierFromPath,
+  nextPageTokenProperty,
   noSuchResource,
 } from './route-utils.js';
-import { assertSafeIdentifier } from '../locations.js';
-import {
-  catalogPageContext,
-  isTableIdentifier,
-  paginated,
-} from './pagination.js';
+import { namespaceResourcePage } from './namespace-listing.js';
 
 export async function namespaceFunctionsRoute(
   context: NamespaceRouteContext,
@@ -36,14 +29,9 @@ export async function namespaceFunctionsRoute(
     return true;
   }
   if (path.length === 4 && request.method === 'GET') {
-    const name = path[3];
-    if (name === undefined) {
-      throw new HttpError(404, 'Route not found', 'NotFoundException');
-    }
     await loadNamespaceFunction(
       context,
-      namespace,
-      decodeSegment(name),
+      identifierFromPath(namespace, path[3]),
       functions,
     );
     return true;
@@ -56,67 +44,44 @@ async function listNamespaceFunctions(
   namespace: Namespace,
   functions: NonNullable<ReturnType<typeof catalogFunctions>>,
 ): Promise<void> {
-  const { options, pageSnapshots, url, signal, authorize, response } = context;
+  const { signal, authorize, response } = context;
   await authorize('read', { kind: 'namespace', namespace });
   const listFunctionsPage = functions.listFunctionsPage?.bind(functions);
-  const page = await paginated(
-    pageSnapshots,
-    url,
-    async () => {
+  const page = await namespaceResourcePage({
+    context,
+    namespace,
+    listing: 'functions',
+    resourceKind: 'function',
+    loadValues: async () => {
       signal.throwIfAborted();
-      try {
-        return await functions.listFunctions(namespace, { signal });
-      } catch (error) {
-        noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
-      }
+      return await functions.listFunctions(namespace, { signal });
     },
-    catalogPageContext(
-      options.catalog,
-      `functions:${JSON.stringify(namespace)}`,
-    ),
-    isTableIdentifier,
-    identifierKey,
-    {
-      isAllowed: (functionId) => canAuthorize(authorize, {
-        kind: 'function',
-        identifier: functionId,
-      }),
-      onEmpty: () => Promise.resolve(),
-    },
-    listFunctionsPage
+    loadPage: listFunctionsPage
       ? async (pageRequest) => {
-          try {
-            signal.throwIfAborted();
-            return await listFunctionsPage(namespace, {
-              ...pageRequest,
-              signal,
-            });
-          } catch (error) {
-            noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
-          }
+          signal.throwIfAborted();
+          return await listFunctionsPage(namespace, {
+            ...pageRequest,
+            signal,
+          });
         }
       : undefined,
-    context.options.limits?.rest,
-  );
+  });
   signal.throwIfAborted();
   sendJson(response, 200, {
     identifiers: page.values.map(({ namespace: parts, name }) => [
       ...parts,
       name,
     ]),
-    'next-page-token': page.nextPageToken,
+    ...nextPageTokenProperty(page.nextPageToken),
   });
 }
 
 async function loadNamespaceFunction(
   context: NamespaceRouteContext,
-  namespace: Namespace,
-  name: string,
+  functionId: TableIdentifier,
   functions: NonNullable<ReturnType<typeof catalogFunctions>>,
 ): Promise<void> {
   const { authorize, response, signal } = context;
-  const functionId = identifier(namespace, name);
-  assertSafeIdentifier(functionId);
   await authorize('read', { kind: 'function', identifier: functionId });
   let loaded: LocalFunctionResponse;
   try {

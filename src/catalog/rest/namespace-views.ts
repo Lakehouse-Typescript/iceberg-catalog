@@ -1,11 +1,9 @@
 import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
 import {
   HttpError,
-  readJson,
+  readJsonObject,
   sendJson,
 } from '../../shared/http-utils.js';
-import { isRecord } from '../../shared/value-utils.js';
-import { canAuthorize } from '../access-control.js';
 import {
   assertSafeIdentifier,
   resolveTableLocation,
@@ -22,17 +20,15 @@ import { catalogViews } from '../view-capability.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
   bodyIdentifier,
-  decodeSegment,
   empty,
   identifier,
-  identifierKey,
+  identifierFromPath,
+  nextPageTokenProperty,
   noSuchResource,
+  sameIdentifier,
+  sameNamespace,
 } from './route-utils.js';
-import {
-  catalogPageContext,
-  isTableIdentifier,
-  paginated,
-} from './pagination.js';
+import { namespaceResourcePage } from './namespace-listing.js';
 import { runIdempotentMutation } from './idempotency.js';
 import { registerView } from './namespace-view-registration.js';
 import {
@@ -42,15 +38,13 @@ import {
   viewUpdates,
 } from './view-commit.js';
 import {
-  assertIdentifierVacant,
   assertViewLocation,
   assertViewLocations,
   assertViewStorageLocations,
   loadViewHandle,
   namespaceLocation,
-  sameIdentifier,
-  sameNamespace,
-  validatePublishedView,
+  publishView,
+  requireCatalogViews,
   withViewLocationLock,
 } from './view-security.js';
 import { sendView } from './view-response.js';
@@ -79,12 +73,7 @@ export async function namespaceViewsRoute(
     return true;
   }
   if (path.length === 4 && path[2] === 'views') {
-    const name = path[3];
-    if (name === undefined) {
-      throw new HttpError(404, 'Route not found', 'NotFoundException');
-    }
-    const id = identifier(namespace, decodeSegment(name));
-    assertSafeIdentifier(id);
+    const id = identifierFromPath(namespace, path[3]);
     switch (request.method) {
       case 'GET':
       case 'HEAD':
@@ -112,15 +101,13 @@ export async function renameViewRoute(
   ) {
     return false;
   }
-  const body = await readJson(
+  const body = await readJsonObject(
     request,
     context.maximumBytes,
+    'Expected a view rename request',
     true,
     context.signal,
   );
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a view rename request');
-  }
   const source = bodyIdentifier(body.source, 'source');
   const destination = bodyIdentifier(body.destination, 'destination');
   assertSafeIdentifier(source);
@@ -193,55 +180,32 @@ async function listViews(
   context: NamespaceRouteContext,
   namespace: Namespace,
 ): Promise<void> {
-  const { options, pageSnapshots, url, signal, authorize, response } = context;
-  const catalog = catalogViews(options.catalog);
-  if (!catalog) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
+  const { options, signal, authorize, response } = context;
+  const catalog = requireCatalogViews(options.catalog);
   await authorize('read', { kind: 'namespace', namespace });
   const listViewsPage = catalog.listViewsPage?.bind(catalog);
-  const page = await paginated(
-    pageSnapshots,
-    url,
-    async () => {
-      try {
-        signal.throwIfAborted();
-        return await catalog.listViews(namespace, { signal });
-      } catch (error) {
-        noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
-      }
+  const page = await namespaceResourcePage({
+    context,
+    namespace,
+    listing: 'views',
+    resourceKind: 'view',
+    loadValues: async () => {
+      signal.throwIfAborted();
+      return await catalog.listViews(namespace, { signal });
     },
-    catalogPageContext(
-      options.catalog,
-      `views:${JSON.stringify(namespace)}`,
-    ),
-    isTableIdentifier,
-    identifierKey,
-    {
-      isAllowed: (view) => canAuthorize(authorize, {
-        kind: 'view',
-        identifier: view,
-      }),
-      onEmpty: () => Promise.resolve(),
-    },
-    listViewsPage
+    loadPage: listViewsPage
       ? async (pageRequest) => {
-          try {
-            signal.throwIfAborted();
-            return await listViewsPage(namespace, {
-              ...pageRequest,
-              signal,
-            });
-          } catch (error) {
-            noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
-          }
+          signal.throwIfAborted();
+          return await listViewsPage(namespace, {
+            ...pageRequest,
+            signal,
+          });
         }
       : undefined,
-    options.limits?.rest,
-  );
+  });
   sendJson(response, 200, {
     identifiers: page.values,
-    'next-page-token': page.nextPageToken,
+    ...nextPageTokenProperty(page.nextPageToken),
   });
 }
 
@@ -249,20 +213,15 @@ async function createView(
   context: NamespaceRouteContext,
   namespace: Namespace,
 ): Promise<void> {
-  const catalog = catalogViews(context.options.catalog);
-  if (!catalog) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
+  const catalog = requireCatalogViews(context.options.catalog);
   await context.authorize('write', { kind: 'namespace', namespace });
-  const body = await readJson(
+  const body = await readJsonObject(
     context.request,
     context.maximumBytes,
+    'Expected a view creation request',
     true,
     context.signal,
   );
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a view creation request');
-  }
   const id = identifier(namespace, body.name);
   assertSafeIdentifier(id);
   await context.authorize('write', { kind: 'view', identifier: id });
@@ -274,35 +233,17 @@ async function createView(
     const location = resolveTableLocation(namespaceRoot, requestedLocation);
     await assertViewLocation(mutationContext, namespaceRoot, location);
     definition.location = location;
-    const created = await withViewLocationLock(
+    const created = await publishView(
       mutationContext,
+      catalog,
+      id,
       location,
-      async () => {
-        await assertIdentifierVacant(mutationContext, catalog, id);
-        await assertNoOverlappingTable(
-          mutationContext.options.catalog,
-          id,
-          location,
-          mutationContext.signal,
-        );
-        mutationContext.signal.throwIfAborted();
-        const view = await catalog.createView(id, definition, {
-          signal: mutationContext.signal,
-        });
-        await validatePublishedView(
-          mutationContext,
-          catalog,
-          id,
-          view,
-          namespaceRoot,
-        );
-        cacheCatalogViewStorageLocations(
-          mutationContext.options.catalog,
-          id,
-          view,
-        );
-        return view;
-      },
+      namespaceRoot,
+      async () => await catalog.createView(
+        id,
+        definition,
+        { signal: mutationContext.signal },
+      ),
     );
     sendView(mutationContext, 200, created);
   });
@@ -312,10 +253,7 @@ async function loadView(
   context: NamespaceRouteContext,
   id: TableIdentifier,
 ): Promise<void> {
-  const catalog = catalogViews(context.options.catalog);
-  if (!catalog) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
+  const catalog = requireCatalogViews(context.options.catalog);
   await context.authorize('read', { kind: 'view', identifier: id });
   const view = await loadViewHandle(catalog, id, context.signal);
   await assertViewStorageLocations(context, view);
@@ -330,21 +268,16 @@ async function commitView(
   context: NamespaceRouteContext,
   id: TableIdentifier,
 ): Promise<void> {
-  const catalog = catalogViews(context.options.catalog);
-  if (!catalog) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
+  const catalog = requireCatalogViews(context.options.catalog);
   await context.authorize('write', { kind: 'view', identifier: id });
   await context.authorize('read', { kind: 'view', identifier: id });
-  const body = await readJson(
+  const body = await readJsonObject(
     context.request,
     context.maximumBytes,
+    'Expected a view commit request',
     true,
     context.signal,
   );
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a view commit request');
-  }
   const requirements = viewRequirements(body.requirements);
   const updates = viewUpdates(body.updates);
   await runIdempotentMutation(context, async (mutationContext) => {
@@ -419,10 +352,7 @@ async function dropView(
   context: NamespaceRouteContext,
   id: TableIdentifier,
 ): Promise<void> {
-  const catalog = catalogViews(context.options.catalog);
-  if (!catalog) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
+  const catalog = requireCatalogViews(context.options.catalog);
   await context.authorize('write', { kind: 'view', identifier: id });
   await runIdempotentMutation(context, async (mutationContext) => {
     const { options, signal, response } = mutationContext;

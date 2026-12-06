@@ -8,14 +8,31 @@ import {
 import {
   assertNoOverlappingTable,
   cacheCatalogViewStorageLocations,
+  validateWithRollback,
   withCatalogLocationLock,
 } from '../security.js';
 import type {
   CatalogViewBackend,
   IcebergCatalogBackend,
+  IcebergServerOptions,
 } from '../types.js';
 import type { NamespaceRouteContext } from './context.js';
 import { noSuchResource } from './route-utils.js';
+import { catalogViews } from '../view-capability.js';
+
+type CatalogViewHandle = Awaited<
+  ReturnType<CatalogViewBackend['loadView']>
+>;
+
+export function requireCatalogViews(
+  catalog: IcebergServerOptions['catalog'],
+): IcebergCatalogBackend & CatalogViewBackend {
+  const views = catalogViews(catalog);
+  if (!views) {
+    throw new HttpError(404, 'Route not found', 'NotFoundException');
+  }
+  return views;
+}
 
 export async function loadViewHandle(
   catalog: IcebergCatalogBackend & CatalogViewBackend,
@@ -112,26 +129,20 @@ export async function validatePublishedView(
   view: Awaited<ReturnType<CatalogViewBackend['loadView']>>,
   namespaceRoot: string,
 ): Promise<void> {
-  try {
-    await assertViewLocations(context, namespaceRoot, view);
-    await assertNoOverlappingTable(
-      context.options.catalog,
-      id,
-      view.metadataLocation,
-      context.signal,
-      { allowSameView: true },
-    );
-  } catch (error) {
-    try {
-      await catalog.dropView(id, { signal: context.signal });
-    } catch (cleanupError) {
-      throw new AggregateError(
-        [error, cleanupError],
-        'View validation failed and its catalog entry could not be removed',
+  await validateWithRollback(
+    async () => {
+      await assertViewLocations(context, namespaceRoot, view);
+      await assertNoOverlappingTable(
+        context.options.catalog,
+        id,
+        view.metadataLocation,
+        context.signal,
+        { allowSameView: true },
       );
-    }
-    throw error;
-  }
+    },
+    () => catalog.dropView(id, { signal: context.signal }),
+    'View validation failed and its catalog entry could not be removed',
+  );
 }
 
 export async function assertIdentifierVacant(
@@ -182,15 +193,35 @@ export async function withViewLocationLock<T>(
   );
 }
 
-export function sameNamespace(left: Namespace, right: Namespace): boolean {
-  return left.length === right.length &&
-    left.every((part, index) => part === right[index]);
-}
-
-export function sameIdentifier(
-  left: TableIdentifier,
-  right: TableIdentifier,
-): boolean {
-  return left.name === right.name &&
-    sameNamespace(left.namespace, right.namespace);
+export async function publishView(
+  context: NamespaceRouteContext,
+  catalog: IcebergCatalogBackend & CatalogViewBackend,
+  id: TableIdentifier,
+  location: string,
+  namespaceRoot: string,
+  publish: () => Promise<CatalogViewHandle>,
+  additionalLocation?: string,
+): Promise<CatalogViewHandle> {
+  return await withViewLocationLock(context, location, async () => {
+    await assertIdentifierVacant(context, catalog, id);
+    await assertNoOverlappingTable(
+      context.options.catalog,
+      id,
+      location,
+      context.signal,
+    );
+    if (additionalLocation !== undefined) {
+      await assertNoOverlappingTable(
+        context.options.catalog,
+        id,
+        additionalLocation,
+        context.signal,
+      );
+    }
+    context.signal.throwIfAborted();
+    const view = await publish();
+    await validatePublishedView(context, catalog, id, view, namespaceRoot);
+    cacheCatalogViewStorageLocations(context.options.catalog, id, view);
+    return view;
+  });
 }

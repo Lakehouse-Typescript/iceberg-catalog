@@ -1,6 +1,5 @@
 import type { IncomingMessage } from 'node:http';
 import type { HttpResponseWriter } from '../../shared/http-utils.js';
-import type { CatalogManagementAction } from '../management-types.js';
 import type {
   CatalogPrincipal,
   CatalogMaintenancePolicy,
@@ -14,14 +13,16 @@ import type {
 import { decodeSegment, empty } from './route-utils.js';
 import {
   HttpError,
-  readJson,
+  readJsonObject,
   sendJson,
 } from '../../shared/http-utils.js';
 import { isRecord, isStringArray } from '../../shared/value-utils.js';
-import { createServerFetchRequest } from './server-rest-bridge.js';
-
-const maximumPageSize = 1000;
-const defaultMaintenancePolicyPageSize = 100;
+import { httpRequestBodyLimit } from '../request-limits.js';
+import { authorizeManagementAction } from './management-authorization.js';
+import {
+  nextPageTokenProperty,
+  readManagementPageSize,
+} from './route-utils.js';
 
 interface MaintenanceManagementContext {
   request: IncomingMessage;
@@ -31,6 +32,27 @@ interface MaintenanceManagementContext {
   principal: CatalogPrincipal;
   authorize: ResourceAuthorizer;
   signal: AbortSignal;
+}
+
+async function readMaintenancePolicyTarget(
+  context: MaintenanceManagementContext,
+): Promise<{
+  body: Record<string, unknown>;
+  type: CatalogMaintenancePolicyType;
+  scope: CatalogMaintenancePolicyScope;
+}> {
+  const body = await readJsonObject(
+    context.request,
+    httpRequestBodyLimit(context.options),
+    'Expected a maintenance policy object',
+    false,
+    context.signal,
+  );
+  return {
+    body,
+    type: policyType(body.type),
+    scope: policyScope(body.scope),
+  };
 }
 
 export async function maintenanceManagementRoute(
@@ -105,31 +127,6 @@ export async function maintenanceManagementRoute(
   throw new HttpError(404, 'Management route not found', 'NotFoundException');
 }
 
-async function authorizeManagementAction(
-  context: MaintenanceManagementContext,
-  action: CatalogManagementAction,
-  access: 'read' | 'write',
-): Promise<void> {
-  await context.authorize(access, { kind: 'catalog' });
-  const management = context.options.authorizationManagement;
-  const authorize = management
-    ? management.authorize
-    : undefined;
-  if (!authorize || !await authorize({
-    request: createServerFetchRequest(context),
-    principal: context.principal,
-    action,
-    warehouseId: context.options.catalog.name,
-    catalogId: context.options.catalog.name,
-  })) {
-    throw new HttpError(
-      403,
-      'This management action is not allowed',
-      'ForbiddenException',
-    );
-  }
-}
-
 async function listMaintenancePolicies(
   context: MaintenanceManagementContext,
   url: URL,
@@ -138,16 +135,7 @@ async function listMaintenancePolicies(
   if (!listPage) {
     unsupported('Maintenance policy storage');
   }
-  const pageSizeValue = url.searchParams.get('pageSize');
-  const pageSize = pageSizeValue === null
-    ? defaultMaintenancePolicyPageSize
-    : Number(pageSizeValue);
-  if (
-    !Number.isSafeInteger(pageSize) || pageSize < 1 ||
-    pageSize > maximumPageSize
-  ) {
-    throw new HttpError(400, 'pageSize must be from 1 to 1000');
-  }
+  const pageSize = readManagementPageSize(url);
   context.signal.throwIfAborted();
   const page = await listPage.call(context.options.catalog, {
     pageToken: url.searchParams.get('pageToken') ?? '',
@@ -156,25 +144,14 @@ async function listMaintenancePolicies(
   });
   sendManagementJson(context, {
     policies: page.values.map(policyJson),
-    'next-page-token': page.nextPageToken,
+    ...nextPageTokenProperty(page.nextPageToken),
   });
 }
 
 async function putMaintenancePolicy(
   context: MaintenanceManagementContext,
 ): Promise<void> {
-  const body = await readJson(
-    context.request,
-    context.options.limits?.http?.maxRequestBodyBytes ??
-      4 * 1024 * 1024,
-    false,
-    context.signal,
-  );
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a maintenance policy object');
-  }
-  const type = policyType(body.type);
-  const scope = policyScope(body.scope);
+  const { body, type, scope } = await readMaintenancePolicyTarget(context);
   const content = policyContent(body.content);
   const putPolicy = context.options.catalog.putMaintenancePolicy;
   if (!putPolicy) {
@@ -194,18 +171,7 @@ async function putMaintenancePolicy(
 async function deleteMaintenancePolicy(
   context: MaintenanceManagementContext,
 ): Promise<void> {
-  const body = await readJson(
-    context.request,
-    context.options.limits?.http?.maxRequestBodyBytes ??
-      4 * 1024 * 1024,
-    false,
-    context.signal,
-  );
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a maintenance policy object');
-  }
-  const type = policyType(body.type);
-  const scope = policyScope(body.scope);
+  const { type, scope } = await readMaintenancePolicyTarget(context);
   const deletePolicy = context.options.catalog.deleteMaintenancePolicy;
   if (!deletePolicy) {
     unsupported('Maintenance policy storage');
@@ -230,16 +196,13 @@ async function deleteMaintenancePolicy(
 async function resolveMaintenancePolicies(
   context: MaintenanceManagementContext,
 ): Promise<void> {
-  const body = await readJson(
+  const body = await readJsonObject(
     context.request,
-    context.options.limits?.http?.maxRequestBodyBytes ??
-      4 * 1024 * 1024,
+    httpRequestBodyLimit(context.options),
+    'Expected a policy resolution object',
     false,
     context.signal,
   );
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a policy resolution object');
-  }
   const scope = policyScope(body.scope);
   const resolvePolicies =
     context.options.catalog.getApplicableMaintenancePolicies;

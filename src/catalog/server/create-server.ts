@@ -13,6 +13,8 @@ import type {
   IcebergCatalogServer,
   IcebergServerOptions,
 } from '../types.js';
+import { resourceGrantOperations } from '../access-control.js';
+import { httpRequestBodyLimit } from '../request-limits.js';
 import type { IcebergMultiWarehouseServerOptions } from
   '../multi-warehouse-types.js';
 import { validateServerOptions } from './config.js';
@@ -29,7 +31,6 @@ import {
   validateWarehouseRoots,
 } from './multi-warehouse-lifecycle.js';
 import type { PreparedCatalogRuntime } from './multi-warehouse-lifecycle.js';
-import type { CatalogGrantResource } from '../management-types.js';
 import { createRequestContext } from './request-context.js';
 import { createRequestHandler } from './request-handler.js';
 import { createFetchRequestHandler } from './fetch-handler.js';
@@ -59,28 +60,14 @@ function createCatalogRestHandler(
   const planning = scanPlanning === false ? undefined : scanPlanning;
   const { signStorageRequest, loadStorageCredentials } = options;
   return async (request, authorize, onError) => {
-    const removeResourceGrants = authorize.removeResourceGrants;
-    const renameResourceGrants = authorize.renameResourceGrants;
     const restAuthorizer = Object.assign(
       (context: IcebergRestAuthorizationContext) =>
         delegatedAuthorization(authorize, context),
-      {
-        ...(removeResourceGrants && {
-          removeResourceGrants: (resource: CatalogGrantResource) =>
-            removeResourceGrants(resource),
-        }),
-        ...(renameResourceGrants && {
-          renameResourceGrants: (
-            from: CatalogGrantResource,
-            to: CatalogGrantResource,
-          ) => renameResourceGrants(from, to),
-        }),
-      },
+      resourceGrantOperations(authorize),
     );
     const restOptions: IcebergRestServerOptions = {
       ...(options.prefix && { prefix: options.prefix }),
-      maxRequestBytes: options.limits?.http?.maxRequestBodyBytes ??
-        4 * 1024 * 1024,
+      maxRequestBytes: httpRequestBodyLimit(options),
       authorize: restAuthorizer,
       resolvePrincipal: () => ({
         id: authorize.principal?.subject ?? 'anonymous',

@@ -3,14 +3,14 @@ import type {
 } from 'iceberg-typescript/metadata';
 import { createMetadata } from 'iceberg-typescript/metadata';
 import type { CatalogTableHandle } from '../types.js';
-import { canAuthorize, hasResourceAuthorization } from '../access-control.js';
+import { hasResourceAuthorization } from '../access-control.js';
 import {
   assertWritePathsWithin,
   resolveWritePathProperties,
 } from '../../metadata/guard.js';
 import {
   assertNamespaceLocationAvailable,
-  failInvalidPublication,
+  validateOrRollbackPublication,
   withUniqueTableLocation,
 } from '../security.js';
 import {
@@ -24,11 +24,10 @@ import {
 } from '../locations.js';
 import {
   HttpError,
-  readJson,
+  readJsonObject,
   sendJson,
   stringMap,
 } from '../../shared/http-utils.js';
-import { isRecord } from '../../shared/value-utils.js';
 import {
   parseCreatePartitionSpec,
   parseCreateTableSchema,
@@ -39,14 +38,10 @@ import {
 import type { NamespaceRouteContext } from './context.js';
 import {
   identifier,
-  identifierKey,
+  nextPageTokenProperty,
   noSuchResource,
 } from './route-utils.js';
-import {
-  catalogPageContext,
-  isTableIdentifier,
-  paginated,
-} from './pagination.js';
+import { namespaceResourcePage } from './namespace-listing.js';
 import { runIdempotentMutation } from './idempotency.js';
 import {
   commitStateUnknownError,
@@ -74,7 +69,7 @@ async function listNamespaceTables(
   context: NamespaceRouteContext,
   namespace: string[],
 ): Promise<void> {
-  const { options, pageSnapshots, url, signal, authorize, response } = context;
+  const { options, signal, authorize, response } = context;
   const authorizeResources = hasResourceAuthorization(options);
   if (authorizeResources) {
     await authorize('read', { kind: 'namespace', namespace });
@@ -82,48 +77,22 @@ async function listNamespaceTables(
   const listTablesPage = options.catalog.listTablesPage?.bind(
     options.catalog,
   );
-  const page = await paginated(
-    pageSnapshots,
-    url,
-    async () => {
-      try {
-        return await options.catalog.listTables(namespace, { signal });
-      } catch (error) {
-        noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
-      }
-    },
-    catalogPageContext(
-      options.catalog,
-      `tables:${JSON.stringify(namespace)}`,
-    ),
-    isTableIdentifier,
-    identifierKey,
-    authorizeResources
-      ? {
-          isAllowed: (table) => canAuthorize(authorize, {
-            kind: 'table',
-            identifier: table,
-          }),
-          onEmpty: () => Promise.resolve(),
-        }
+  const page = await namespaceResourcePage({
+    context,
+    namespace,
+    listing: 'tables',
+    resourceKind: authorizeResources ? 'table' : undefined,
+    loadValues: () => options.catalog.listTables(namespace, { signal }),
+    loadPage: listTablesPage
+      ? (pageRequest) => listTablesPage(namespace, {
+        ...pageRequest,
+        signal,
+      })
       : undefined,
-    listTablesPage
-      ? async (pageRequest) => {
-          try {
-            return await listTablesPage(namespace, {
-              ...pageRequest,
-              signal,
-            });
-          } catch (error) {
-            noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
-          }
-        }
-      : undefined,
-    options.limits?.rest,
-  );
+  });
   sendJson(response, 200, {
     identifiers: page.values,
-    'next-page-token': page.nextPageToken,
+    ...nextPageTokenProperty(page.nextPageToken),
   });
 }
 
@@ -136,6 +105,17 @@ interface TableCreationRequest {
   location: string;
   hasCustomLocation: boolean;
   stageCreate: boolean;
+}
+
+function metadataOptionsAtLocation(
+  options: CreateMetadataOptions & { location?: string | URL },
+  location: string,
+): CreateMetadataOptions & { location?: string | URL } {
+  const properties = resolveWritePathProperties(location, options.properties);
+  return {
+    ...options,
+    ...(properties !== undefined && { properties }),
+  };
 }
 
 async function createNamespaceTable(
@@ -213,14 +193,10 @@ async function createStagedNamespaceTable(
           request.options.properties,
         );
       }
-      const properties = resolveWritePathProperties(
+      const createOptions = metadataOptionsAtLocation(
+        request.options,
         selectedLocation,
-        request.options.properties,
       );
-      const createOptions = {
-        ...request.options,
-        ...(properties !== undefined && { properties }),
-      };
       const metadata = createMetadata(
         selectedLocation,
         request.schema,
@@ -356,10 +332,13 @@ async function parseTableCreationRequest(
   const { request, options, maximumBytes, signal, authorize } = context;
   const catalog = options.catalog;
   await authorize('write', { kind: 'namespace', namespace });
-  const body = await readJson(request, maximumBytes, true, signal);
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a table creation request');
-  }
+  const body = await readJsonObject(
+    request,
+    maximumBytes,
+    'Expected a table creation request',
+    true,
+    signal,
+  );
   if (body['stage-create'] !== undefined &&
     typeof body['stage-create'] !== 'boolean') {
     throw new HttpError(400, 'stage-create must be a boolean');
@@ -472,14 +451,10 @@ async function publishCreatedTable(
       throw result.reason;
     }
   }
-  const properties = resolveWritePathProperties(
+  const createOptions = metadataOptionsAtLocation(
+    request.options,
     selectedLocation,
-    request.options.properties,
   );
-  const createOptions = {
-    ...request.options,
-    ...(properties !== undefined && { properties }),
-  };
   await releaseStagedTableLocationReservation(catalog, request.id);
   let created: CatalogTableHandle;
   try {
@@ -492,16 +467,12 @@ async function publishCreatedTable(
     noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
   }
   if (!backendValidatesTableMetadata(catalog)) {
-    try {
-      await validateTable(request.id, created, { signal });
-    } catch (error) {
-      return await failInvalidPublication(
-        catalog,
-        request.id,
-        created.metadataLocation,
-        error,
-      );
-    }
+    await validateOrRollbackPublication(
+      catalog,
+      request.id,
+      created.metadataLocation,
+      () => validateTable(request.id, created, { signal }),
+    );
   }
   return created;
 }

@@ -30,6 +30,20 @@ interface SqlRequestLogContext {
   clientDisconnected: boolean;
 }
 
+function logSqlServerError(
+  context: RequestContext,
+  requestId: string,
+  request: IncomingMessage,
+  url: URL | undefined,
+  error: unknown,
+): void {
+  const status = sqlStatus(error);
+  if (status < 500) {
+    return;
+  }
+  logError(context.options, requestId, request, url, error, status);
+}
+
 function createSqlWorkCounter(onIdle: () => void): {
   track: <T>(work: Promise<T>) => Promise<T>;
   finish: () => void;
@@ -155,16 +169,13 @@ async function readSqlRequestBody(
     if (signal.aborted && !abortError) {
       return false;
     }
-    if (sqlStatus(responseError) >= 500) {
-      logError(
-        context.options,
-        requestId,
-        request,
-        logContext.url,
-        responseError,
-        sqlStatus(responseError),
-      );
-    }
+    logSqlServerError(
+      context,
+      requestId,
+      request,
+      logContext.url,
+      responseError,
+    );
     sendSqlError(response, responseError);
     return false;
   }
@@ -280,12 +291,7 @@ async function prepareSqlRouteRequest(
   try {
     configuration = sqlRouteConfiguration(context);
   } catch (error) {
-    if (sqlStatus(error) >= 500) {
-      logError(
-        context.options, requestId, request, logContext.url, error,
-        sqlStatus(error),
-      );
-    }
+    logSqlServerError(context, requestId, request, logContext.url, error);
     sendSqlError(response, error);
     return;
   }
@@ -357,16 +363,13 @@ export async function handleSqlRoute(
       return;
     }
     const responseError = signal.aborted ? reason : error;
-    if (sqlStatus(responseError) >= 500) {
-      logError(
-        context.options,
-        requestId,
-        request,
-        logContext.url,
-        responseError,
-        sqlStatus(responseError),
-      );
-    }
+    logSqlServerError(
+      context,
+      requestId,
+      request,
+      logContext.url,
+      responseError,
+    );
     sendSqlError(response, responseError);
     return;
   }

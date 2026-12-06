@@ -1,4 +1,4 @@
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
 import { HttpError } from '../shared/http-utils.js';
 import {
   isLocationWithin,
@@ -49,6 +49,39 @@ function catalogViewLocations(
 }
 
 export const maximumLocationScanNamespaces = 100_000;
+
+export async function visitCatalogNamespaceTree(
+  catalog: Pick<IcebergCatalogBackend, 'listNamespaces'>,
+  signal: AbortSignal,
+  visit: (namespace: Namespace) => Promise<void>,
+): Promise<void> {
+  const pending: Namespace[] = [[]];
+  const seen = new Set<string>();
+  let parentIndex = 0;
+  while (parentIndex < pending.length) {
+    signal.throwIfAborted();
+    const parent = pending[parentIndex++];
+    if (!parent) {
+      continue;
+    }
+    for (const namespace of await catalog.listNamespaces(parent, { signal })) {
+      const key = JSON.stringify(namespace);
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      if (seen.size > maximumLocationScanNamespaces) {
+        throw new HttpError(
+          503,
+          'Catalog namespace limit exceeded',
+          'ServiceUnavailableException',
+        );
+      }
+      pending.push([...namespace]);
+      await visit(namespace);
+    }
+  }
+}
 
 interface ViewStorageLocations {
   location: string;
@@ -212,9 +245,6 @@ async function assertNoOverlappingViewLocation(
   if (!views) {
     return;
   }
-  const pending: string[][] = [[]];
-  const seen = new Set<string>();
-  let parentIndex = 0;
   try {
     const listViewsAcrossCatalog = views.listViewsAcrossCatalog;
     if (listViewsAcrossCatalog) {
@@ -256,41 +286,21 @@ async function assertNoOverlappingViewLocation(
     const viewIdsByNamespace = new Map([
       [JSON.stringify(identifier.namespace), sameNamespaceViews],
     ]);
-    while (parentIndex < pending.length) {
-      signal.throwIfAborted();
-      const parent = pending[parentIndex++];
-      if (!parent) {
-        continue;
-      }
-      const namespaces = await catalog.listNamespaces(parent, { signal });
-      for (const namespace of namespaces) {
-        const key = JSON.stringify(namespace);
-        if (seen.has(key)) {
-          continue;
-        }
-        seen.add(key);
-        if (seen.size > maximumLocationScanNamespaces) {
-          throw new HttpError(
-            503,
-            'Catalog namespace limit exceeded',
-            'ServiceUnavailableException',
-          );
-        }
-        pending.push([...namespace]);
-        const viewIds = viewIdsByNamespace.get(key) ??
-          await listViews.call(views, namespace);
-        viewIdsByNamespace.set(key, viewIds);
-        await assertViewLocationsAvailable(
-          catalog,
-          views,
-          identifier,
-          viewIds,
-          location,
-          signal,
-          allowSameView,
-        );
-      }
-    }
+    await visitCatalogNamespaceTree(catalog, signal, async (namespace) => {
+      const key = JSON.stringify(namespace);
+      const viewIds = viewIdsByNamespace.get(key) ??
+        await listViews.call(views, namespace);
+      viewIdsByNamespace.set(key, viewIds);
+      await assertViewLocationsAvailable(
+        catalog,
+        views,
+        identifier,
+        viewIds,
+        location,
+        signal,
+        allowSameView,
+      );
+    });
   } catch (error) {
     if (signal.aborted || error instanceof HttpError) {
       throw error;

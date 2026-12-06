@@ -14,7 +14,9 @@ import type {
 } from '../types.js';
 import type { HttpResponseWriter } from '../../shared/http-utils.js';
 import { HttpError, readBody } from '../../shared/http-utils.js';
+import { httpRequestBodyLimit } from '../request-limits.js';
 import { hasSharedBearerAuthorization } from '../auth-policy.js';
+import { canAuthorize } from '../access-control.js';
 import {
   createServerFetchRequest,
   sendServerRestResponse,
@@ -86,8 +88,7 @@ export async function authorizationManagementRoute(
   const body = method === 'POST' || method === 'PUT'
     ? await readBody(
       context.request,
-      context.options.limits?.http?.maxRequestBodyBytes ??
-        4 * 1024 * 1024,
+      httpRequestBodyLimit(context.options),
       context.signal,
     )
     : undefined;
@@ -279,13 +280,5 @@ async function authorizeManagementByCatalogAccess(
   const action = readManagementActions.has(authorization.action)
     ? 'read'
     : 'write';
-  try {
-    await context.authorize(action, { kind: 'catalog' });
-    return true;
-  } catch (error) {
-    if (error instanceof HttpError && error.status === 403) {
-      return false;
-    }
-    throw error;
-  }
+  return await canAuthorize(context.authorize, { kind: 'catalog' }, action);
 }

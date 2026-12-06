@@ -15,7 +15,7 @@ import {
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import type { CatalogTableEnrichment } from '../management-types.js';
 import type { NamespaceRouteContext } from './context.js';
-import { HttpError } from '../../shared/http-utils.js';
+import { HttpError, sendJson } from '../../shared/http-utils.js';
 import { isRecord } from '../../shared/value-utils.js';
 import { createServerFetchRequest } from './server-rest-bridge.js';
 
@@ -219,6 +219,24 @@ export async function tableResponseWithStorageCredentials(
       error,
     );
   }
+}
+
+export async function sendTableResponseWithStorageCredentials(
+  context: NamespaceRouteContext,
+  identifier: TableIdentifier,
+  metadata: DeepReadonly<TableMetadata>,
+  metadataLocation: string | undefined,
+): Promise<void> {
+  const response = await tableResponseWithStorageCredentials(
+    context,
+    identifier,
+    metadata,
+    metadataLocation,
+    true,
+    true,
+    'read-write',
+  );
+  sendJson(context.response, 200, response.body, true);
 }
 
 function credentialFailureResponse(

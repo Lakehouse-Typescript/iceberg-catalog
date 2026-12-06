@@ -11,10 +11,16 @@ import {
   sendJson,
 } from '../../shared/http-utils.js';
 import type { HttpStreamingResponse } from '../../shared/http-utils.js';
+import { hasResourceAuthorization } from '../access-control.js';
 import {
+  createAllowAllResourceAuthorizer,
   createResourceAuthorizer,
   isPromiseLike,
 } from './request-authorization.js';
+import {
+  authenticateSharedBearerHeader,
+  hasSharedBearerAuthorization,
+} from '../auth-policy.js';
 import { createServerFetchRequest } from '../rest/server-rest-bridge.js';
 import {
   dispatchRestRoute,
@@ -24,7 +30,10 @@ import { startCatalogRequestMetrics } from './metrics.js';
 import { assertAllowedHost } from './host.js';
 import type { ServerRuntimeState } from './state.js';
 import { awaitWithSignal } from '../../shared/async-utils.js';
-import { assertNoEmptyPathSegments } from '../rest/route-utils.js';
+import {
+  assertNoEmptyPathSegments,
+  sendConfig,
+} from '../rest/route-utils.js';
 import {
   validateWarehouseConfigSelection,
 } from './warehouse-routing.js';
@@ -35,7 +44,6 @@ import {
   AuthenticationFailureLimiter,
   hasAuthenticationCredential,
 } from './authentication-failure-limiter.js';
-
 import type { RequestContext } from './request-context.js';
 import { handleSqlRoute } from './sql-route.js';
 
@@ -146,9 +154,15 @@ async function principal(
   let identity: CatalogPrincipal | undefined;
   try {
     signal.throwIfAborted();
-    const authentication = options.authenticate(
-      createServerFetchRequest({ request, signal }),
-    );
+    const authorization = request.headers.authorization;
+    const authentication = hasSharedBearerAuthorization(options.authenticate)
+      ? authenticateSharedBearerHeader(
+        options.authenticate,
+        Array.isArray(authorization)
+          ? authorization.join(', ')
+          : authorization,
+      )
+      : options.authenticate(createServerFetchRequest({ request, signal }));
     identity = isPromiseLike(authentication)
       ? await awaitWithSignal(Promise.resolve(authentication), signal)
       : authentication;
@@ -239,13 +253,23 @@ async function dispatchRequest(
       request,
       url,
     );
-    const authorize = createResourceAuthorizer(
-      activeOptions,
-      identity,
-      createServerFetchRequest({ request, signal: controller.signal }),
-      controller.signal,
-      activeContext.warehouseRoute?.id ?? activeOptions.catalog.name,
-    );
+    if (
+      request.method === 'GET' && url.pathname === '/v1/config' &&
+      !hasResourceAuthorization(activeOptions)
+    ) {
+      sendConfig(response, activeOptions);
+      return;
+    }
+    const authorize = !hasResourceAuthorization(activeOptions) &&
+        hasSharedBearerAuthorization(activeOptions.authenticate)
+      ? createAllowAllResourceAuthorizer(activeOptions, identity)
+      : createResourceAuthorizer(
+        activeOptions,
+        identity,
+        createServerFetchRequest({ request, signal: controller.signal }),
+        controller.signal,
+        activeContext.warehouseRoute?.id ?? activeOptions.catalog.name,
+      );
     await runWithCatalogChangeEventContext({
       principal: { id: identity.subject },
       request: {
@@ -396,7 +420,7 @@ async function handleCatalogRequest(
       options,
       requestId,
       request.method ?? 'UNKNOWN',
-      request.url ?? '/',
+      logContext.url ?? request.url ?? '/',
       response.statusCode,
       durationMs,
     );

@@ -8,6 +8,7 @@ import type {
   CatalogLocationLock,
   CatalogLocationLockRequest,
   CatalogLocationLockSet,
+  IcebergServerOptions,
 } from './types.js';
 import { awaitWithSignal } from '../shared/async-utils.js';
 
@@ -402,6 +403,41 @@ export function wrapPostgreSQLLocationLockSet(
       );
     };
     return await acquireSuppliedLocks(0);
+  };
+}
+
+export function createPostgreSQLCatalogLocationLocks(
+  pool: PostgreSQLPool,
+  scope: AsyncLocalStorage<PostgreSQLLockScope>,
+  catalogName: string,
+  options: Pick<
+    IcebergServerOptions,
+    'locking' | 'catalogLocationLock' | 'catalogLocationLockSet'
+  >,
+): {
+  catalogLocationLock: CatalogLocationLock;
+  catalogLocationLockSet: CatalogLocationLockSet;
+} {
+  const postgresLock = postgreSQLLocationLock(pool, scope, catalogName);
+  const postgresLockSet = postgreSQLLocationLockSet(
+    pool,
+    scope,
+    catalogName,
+  );
+  const suppliedLock = options.locking?.catalogLocation ??
+    options.catalogLocationLock;
+  const suppliedLockSet = options.locking?.catalogLocationSet ??
+    options.catalogLocationLockSet;
+  return {
+    catalogLocationLock: wrapPostgreSQLLocationLock(
+      postgresLock,
+      suppliedLock,
+    ),
+    catalogLocationLockSet: wrapPostgreSQLLocationLockSet(
+      postgresLockSet,
+      suppliedLock,
+      suppliedLockSet,
+    ),
   };
 }
 

@@ -6,6 +6,16 @@ import type {
   SnapshotValidationCache,
 } from './types.js';
 
+export type SharedMultiWarehouseOptions = Omit<
+  IcebergServerOptions,
+  | 'catalog'
+  | 'closeCatalog'
+  | 'fileIO'
+  | 'prefix'
+  | 'snapshotValidationCache'
+  | 'sqlCatalog'
+>;
+
 export interface IcebergMultiWarehouseServerOptions {
   /** Warehouse IDs become REST prefixes and are used in config selection. */
   readonly warehouses: Readonly<
@@ -47,15 +57,7 @@ export interface SQLiteWarehouseRouteOptions {
 }
 
 export interface SQLiteMultiWarehouseServerOptions
-  extends Omit<
-    IcebergServerOptions,
-    | 'catalog'
-    | 'closeCatalog'
-    | 'fileIO'
-    | 'prefix'
-    | 'snapshotValidationCache'
-    | 'sqlCatalog'
-  > {
+  extends SharedMultiWarehouseOptions {
   readonly database?: string | URL;
   readonly warehouses: Readonly<Record<string, SQLiteWarehouseRouteOptions>>;
   readonly defaultWarehouse?: string;
@@ -78,15 +80,7 @@ export interface PostgreSQLWarehouseRouteOptions {
 }
 
 export interface PostgreSQLMultiWarehouseServerOptions
-  extends Omit<
-    IcebergServerOptions,
-    | 'catalog'
-    | 'closeCatalog'
-    | 'fileIO'
-    | 'prefix'
-    | 'snapshotValidationCache'
-    | 'sqlCatalog'
-  > {
+  extends SharedMultiWarehouseOptions {
   readonly pool: PostgreSQLPool;
   readonly warehouses: Readonly<
     Record<string, PostgreSQLWarehouseRouteOptions>

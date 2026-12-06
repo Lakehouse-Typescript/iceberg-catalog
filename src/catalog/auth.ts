@@ -268,8 +268,7 @@ export function bearerToken(token: string): Authenticate {
     throw new TypeError('Bearer token must be at least 32 bytes');
   }
   const expected = createHash('sha256').update(token).digest();
-  const authenticate: Authenticate = (request) => {
-    const authorization = authorizationHeader(request);
+  const authenticateAuthorization = (authorization: string | undefined) => {
     if (authorization === undefined) {
       return;
     }
@@ -283,7 +282,12 @@ export function bearerToken(token: string): Authenticate {
     }
     return { subject: 'bearer-token' };
   };
-  return markSharedBearerAuthenticator(authenticate);
+  const authenticate: Authenticate = (request) =>
+    authenticateAuthorization(authorizationHeader(request));
+  return markSharedBearerAuthenticator(
+    authenticate,
+    authenticateAuthorization,
+  );
 }
 
 export async function createOidcJwtAuthenticator(

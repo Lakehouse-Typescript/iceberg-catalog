@@ -6,15 +6,19 @@ export function logRequest(
   options: IcebergServerOptions,
   requestId: string,
   method: string,
-  rawPath: string,
+  rawPath: string | URL,
   status: number,
   durationMs: number,
 ): void {
   let path = '/';
-  try {
-    path = new URL(rawPath, 'http://catalog.local').pathname;
-  } catch {
-    // Keep malformed paths out of logs while retaining the request ID.
+  if (rawPath instanceof URL) {
+    path = rawPath.pathname;
+  } else {
+    try {
+      path = new URL(rawPath, 'http://catalog.local').pathname;
+    } catch {
+      // Keep malformed paths out of logs while retaining the request ID.
+    }
   }
   const logEntry: ServerLogEntry = {
     level: 'info',

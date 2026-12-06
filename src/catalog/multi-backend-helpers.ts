@@ -8,8 +8,6 @@ import {
 import type { PostgreSQLPool } from 'iceberg-typescript/sql';
 import type {
   CatalogFileIO,
-  IcebergServerOptions,
-  SnapshotValidationCache,
 } from './types.js';
 import type {
   CatalogRegistry,
@@ -18,17 +16,12 @@ import type {
 } from './management-types.js';
 import type {
   IcebergWarehouseRuntimeResolution,
+  SharedMultiWarehouseOptions,
 } from './multi-warehouse-types.js';
+export type { SharedMultiWarehouseOptions };
 import {
-  scopedPurgeBackend,
-  sqlCatalogAdapter,
-} from './catalog-adapters.js';
-import {
-  postgreSQLLocationLock,
-  postgreSQLLocationLockSet,
+  createPostgreSQLCatalogLocationLocks,
   scopedPostgreSQLPool,
-  wrapPostgreSQLLocationLock,
-  wrapPostgreSQLLocationLockSet,
 } from './postgres-location-lock.js';
 import type { PostgreSQLLockScope } from './postgres-location-lock.js';
 import {
@@ -38,17 +31,9 @@ import {
 import { isLocationWithin, locationsOverlap } from './locations.js';
 import { assertNoUrlQueryOrFragment } from '../metadata/path-guard.js';
 import { isValidWarehouseRouteId } from './server/warehouse-routing.js';
-import { logValidationCacheOpenFailure } from './validation-cache-logging.js';
-
-export type SharedMultiWarehouseOptions = Omit<
-  IcebergServerOptions,
-  | 'catalog'
-  | 'closeCatalog'
-  | 'fileIO'
-  | 'prefix'
-  | 'snapshotValidationCache'
-  | 'sqlCatalog'
->;
+import { openSnapshotValidationCacheOrWarn } from
+  './validation-cache-logging.js';
+import { createCatalogServerOptions } from './catalog-server-options.js';
 
 export type WarehouseFileIO = WritableFileIO & CatalogFileIO;
 
@@ -182,6 +167,30 @@ async function resolveRegistryWarehouse(
   return warehouse?.status === 'active' ? warehouse : undefined;
 }
 
+function createRegistryWarehouseResolver(
+  registry: CatalogRegistry,
+  assertStorageLocation: (location: string) => Promise<void>,
+  loadWarehouse: (
+    warehouse: CatalogRegistryWarehouse,
+  ) => Promise<Awaited<ReturnType<IcebergWarehouseRuntimeResolution['load']>>>,
+): (reference: string) => Promise<
+  IcebergWarehouseRuntimeResolution | undefined
+> {
+  return async (reference) => {
+    const warehouse = await resolveRegistryWarehouse(registry, reference);
+    if (!warehouse) {
+      return;
+    }
+    return {
+      id: warehouse.id,
+      load: async () => {
+        await assertStorageLocation(warehouse.storageLocation);
+        return await loadWarehouse(warehouse);
+      },
+    };
+  };
+}
+
 export function createSQLiteWarehouseResolver(options: {
   registry: CatalogRegistry;
   database: string | URL;
@@ -193,50 +202,38 @@ export function createSQLiteWarehouseResolver(options: {
 }): (reference: string) => Promise<
   IcebergWarehouseRuntimeResolution | undefined
 > {
-  return async (reference) => {
-    const warehouse = await resolveRegistryWarehouse(
-      options.registry,
-      reference,
-    );
-    if (!warehouse) {
-      return;
-    }
-    return {
-      id: warehouse.id,
-      load: async () => {
-        await options.assertStorageLocation(warehouse.storageLocation);
-        const catalog = await SQLiteCatalog.open(options.database, {
-          warehouse: warehouse.storageLocation,
-          fileIO: options.fileIO,
-          name: warehouse.catalogName,
-          ...(options.busyTimeoutMs !== undefined && {
-            busyTimeoutMs: options.busyTimeoutMs,
-          }),
-        });
-        let snapshotValidationCache: SnapshotValidationCache | undefined;
-        try {
-          snapshotValidationCache = await openSQLiteSnapshotValidationCache(
+  return createRegistryWarehouseResolver(
+    options.registry,
+    options.assertStorageLocation,
+    async (warehouse) => {
+      const catalog = await SQLiteCatalog.open(options.database, {
+        warehouse: warehouse.storageLocation,
+        fileIO: options.fileIO,
+        name: warehouse.catalogName,
+        ...(options.busyTimeoutMs !== undefined && {
+          busyTimeoutMs: options.busyTimeoutMs,
+        }),
+      });
+      const snapshotValidationCache =
+        await openSnapshotValidationCacheOrWarn(
+          undefined,
+          () => openSQLiteSnapshotValidationCache(
             options.database,
             warehouse.catalogName,
             options.busyTimeoutMs ?? 5_000,
-          );
-        } catch {
-          logValidationCacheOpenFailure(options.serverOptions.logger, 'SQLite');
-        }
-        return {
-          ...options.serverOptions,
-          authorizationManagement: options.authorizationManagement,
-          scanPlanning: options.serverOptions.scanPlanning ?? {},
-          catalog: scopedPurgeBackend(catalog, options.fileIO),
-          delegatedRestCatalog: catalog,
-          fileIO: options.fileIO,
-          ...(snapshotValidationCache && { snapshotValidationCache }),
-          sqlCatalog: sqlCatalogAdapter(catalog, options.fileIO),
-          closeCatalog: true,
-        };
-      },
-    };
-  };
+          ),
+          options.serverOptions.logger,
+          'SQLite',
+        );
+      return createCatalogServerOptions(options.serverOptions, {
+        authorizationManagement: options.authorizationManagement,
+        catalog,
+        fileIO: options.fileIO,
+        snapshotValidationCache,
+        routeOptions: { closeCatalog: true },
+      });
+    },
+  );
 }
 
 export function createPostgreSQLWarehouseResolver(options: {
@@ -250,71 +247,42 @@ export function createPostgreSQLWarehouseResolver(options: {
 }): (reference: string) => Promise<
   IcebergWarehouseRuntimeResolution | undefined
 > {
-  return async (reference) => {
-    const warehouse = await resolveRegistryWarehouse(
-      options.registry,
-      reference,
-    );
-    if (!warehouse) {
-      return;
-    }
-    return {
-      id: warehouse.id,
-      load: async () => {
-        await options.assertStorageLocation(warehouse.storageLocation);
-        const catalogPool = scopedPostgreSQLPool(
-          options.pool,
-          options.lockScope,
-        );
-        const catalog = await PostgreSQLCatalog.open(catalogPool, {
-          warehouse: warehouse.storageLocation,
-          fileIO: options.fileIO,
-          name: warehouse.catalogName,
-        });
-        let snapshotValidationCache: SnapshotValidationCache | undefined;
-        try {
-          snapshotValidationCache = await openPostgreSQLSnapshotValidationCache(
+  return createRegistryWarehouseResolver(
+    options.registry,
+    options.assertStorageLocation,
+    async (warehouse) => {
+      const catalogPool = scopedPostgreSQLPool(
+        options.pool,
+        options.lockScope,
+      );
+      const catalog = await PostgreSQLCatalog.open(catalogPool, {
+        warehouse: warehouse.storageLocation,
+        fileIO: options.fileIO,
+        name: warehouse.catalogName,
+      });
+      const snapshotValidationCache =
+        await openSnapshotValidationCacheOrWarn(
+          undefined,
+          () => openPostgreSQLSnapshotValidationCache(
             catalogPool,
             warehouse.catalogName,
-          );
-        } catch {
-          logValidationCacheOpenFailure(
-            options.serverOptions.logger,
-            'PostgreSQL',
-          );
-        }
-        const postgresLock = postgreSQLLocationLock(
+          ),
+          options.serverOptions.logger,
+          'PostgreSQL',
+        );
+      const { catalogLocationLock, catalogLocationLockSet } =
+        createPostgreSQLCatalogLocationLocks(
           options.pool,
           options.lockScope,
           warehouse.catalogName,
+          options.serverOptions,
         );
-        const postgresLockSet = postgreSQLLocationLockSet(
-          options.pool,
-          options.lockScope,
-          warehouse.catalogName,
-        );
-        const suppliedLock = options.serverOptions.locking?.catalogLocation ??
-          options.serverOptions.catalogLocationLock;
-        const suppliedLockSet =
-          options.serverOptions.locking?.catalogLocationSet ??
-            options.serverOptions.catalogLocationLockSet;
-        const catalogLocationLock = wrapPostgreSQLLocationLock(
-          postgresLock,
-          suppliedLock,
-        );
-        const catalogLocationLockSet = wrapPostgreSQLLocationLockSet(
-          postgresLockSet,
-          suppliedLock,
-          suppliedLockSet,
-        );
-        return {
-          ...options.serverOptions,
-          authorizationManagement: options.authorizationManagement,
-          scanPlanning: options.serverOptions.scanPlanning ?? {},
-          catalog: scopedPurgeBackend(catalog, options.fileIO),
-          delegatedRestCatalog: catalog,
-          fileIO: options.fileIO,
-          ...(snapshotValidationCache && { snapshotValidationCache }),
+      return createCatalogServerOptions(options.serverOptions, {
+        authorizationManagement: options.authorizationManagement,
+        catalog,
+        fileIO: options.fileIO,
+        snapshotValidationCache,
+        routeOptions: {
           locking: {
             ...options.serverOptions.locking,
             catalogLocation: catalogLocationLock,
@@ -322,10 +290,9 @@ export function createPostgreSQLWarehouseResolver(options: {
           },
           catalogLocationLock,
           catalogLocationLockSet,
-          sqlCatalog: sqlCatalogAdapter(catalog, options.fileIO),
           closeCatalog: false,
-        };
-      },
-    };
-  };
+        },
+      });
+    },
+  );
 }

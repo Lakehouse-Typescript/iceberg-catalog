@@ -9,6 +9,21 @@ import type {
 
 const authorizationConcurrency = 16;
 
+export function resourceGrantOperations(
+  authorize: ResourceAuthorizer,
+): Pick<ResourceAuthorizer, 'removeResourceGrants' | 'renameResourceGrants'> {
+  const removeResourceGrants = authorize.removeResourceGrants;
+  const renameResourceGrants = authorize.renameResourceGrants;
+  return {
+    ...(removeResourceGrants && {
+      removeResourceGrants: (resource) => removeResourceGrants(resource),
+    }),
+    ...(renameResourceGrants && {
+      renameResourceGrants: (from, to) => renameResourceGrants(from, to),
+    }),
+  };
+}
+
 export function hasResourceAuthorization(
   options: Pick<IcebergServerOptions, 'authorize' | 'authorizationManagement'>,
 ): boolean {

@@ -1,8 +1,6 @@
 import type { Namespace } from 'iceberg-typescript/sql';
 import type { NamespaceRouteContext } from './context.js';
-import { assertSafeIdentifier } from '../locations.js';
-import { HttpError } from '../../shared/http-utils.js';
-import { decodeSegment, identifier } from './route-utils.js';
+import { identifierFromPath } from './route-utils.js';
 import {
   forwardServerRestRequest,
   sendServerRestResponse,
@@ -27,12 +25,7 @@ export async function namespaceStorageAccessRoute(
   if (!shouldForward) {
     return false;
   }
-  const tableName = path[3];
-  if (tableName === undefined) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
-  const id = identifier(namespace, decodeSegment(tableName));
-  assertSafeIdentifier(id);
+  const id = identifierFromPath(namespace, path[3]);
   await context.authorize('read', { kind: 'table', identifier: id });
   await sendServerRestResponse(
     context,

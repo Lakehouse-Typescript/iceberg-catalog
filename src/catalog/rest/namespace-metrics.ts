@@ -1,10 +1,8 @@
-import { assertSafeIdentifier } from '../locations.js';
 import { HttpError, readJson } from '../../shared/http-utils.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
-  decodeSegment,
   empty,
-  identifier,
+  identifierFromPath,
   loadTableHandle,
 } from './route-utils.js';
 import { parseMetricsReport } from './metrics-report.js';
@@ -29,12 +27,7 @@ export async function namespaceMetricsRoute(
       'UnsupportedOperationException',
     );
   }
-  const tableName = path[3];
-  if (tableName === undefined) {
-    throw new HttpError(404, 'Route not found', 'NotFoundException');
-  }
-  const id = identifier(namespace, decodeSegment(tableName));
-  assertSafeIdentifier(id);
+  const id = identifierFromPath(namespace, path[3]);
   await context.authorize('write', { kind: 'table', identifier: id });
   const body = await readJson(
     request,

@@ -6,29 +6,23 @@ import {
 import type { PostgreSQLPool } from 'iceberg-typescript/sql';
 import { localFileIO } from 'iceberg-typescript/storage';
 import type {
-  CatalogLocationLock,
   IcebergServerOptions,
   SnapshotValidationCache,
 } from './types.js';
 import type {
+  CatalogRegistry,
   CatalogAuthorizationManagementOptions,
 } from './management-types.js';
 import type {
   PostgreSQLMultiWarehouseServerOptions,
   PostgreSQLWarehouseRouteOptions,
+  SharedMultiWarehouseOptions,
   SQLiteMultiWarehouseServerOptions,
   SQLiteWarehouseRouteOptions,
 } from './multi-warehouse-types.js';
 import {
-  scopedPurgeBackend,
-  sqlCatalogAdapter,
-} from './catalog-adapters.js';
-import {
-  postgreSQLLocationLock,
-  postgreSQLLocationLockSet,
+  createPostgreSQLCatalogLocationLocks,
   scopedPostgreSQLPool,
-  wrapPostgreSQLLocationLock,
-  wrapPostgreSQLLocationLockSet,
 } from './postgres-location-lock.js';
 import type { PostgreSQLLockScope } from './postgres-location-lock.js';
 import {
@@ -42,26 +36,73 @@ import {
   createPostgreSQLWarehouseResolver,
   createSQLiteWarehouseResolver,
   guardWarehouseRegistry,
-  type SharedMultiWarehouseOptions,
   type WarehouseFileIO,
 } from './multi-backend-helpers.js';
 import { createIcebergMultiWarehouseServer } from './server/create-server.js';
 import { isValidWarehouseRouteId } from './server/warehouse-routing.js';
-import { logValidationCacheOpenFailure } from './validation-cache-logging.js';
+import { openSnapshotValidationCacheOrWarn } from
+  './validation-cache-logging.js';
+import { createCatalogServerOptions } from './catalog-server-options.js';
 import {
   attachAuthorizationManagementCleanup,
   openPostgreSQLCatalogAuthorizationManagement,
   openSQLiteCatalogAuthorizationManagement,
+  type OpenedCatalogAuthorizationManagement,
 } from './authorization-management.js';
 
-interface OpenedSQLiteWarehouse {
-  catalog: SQLiteCatalog;
+interface OpenedWarehouse<Catalog> {
+  catalog: Catalog;
   snapshotValidationCache?: SnapshotValidationCache;
 }
 
-interface OpenedPostgreSQLWarehouse {
-  catalog: PostgreSQLCatalog;
-  snapshotValidationCache?: SnapshotValidationCache;
+type OpenedSQLiteWarehouse = OpenedWarehouse<SQLiteCatalog>;
+type OpenedPostgreSQLWarehouse = OpenedWarehouse<PostgreSQLCatalog>;
+
+async function openStaticWarehouseRoutes<WarehouseOptions>(
+  warehouses: Readonly<Record<string, WarehouseOptions>>,
+  openRoute: (
+    id: string,
+    options: WarehouseOptions,
+  ) => Promise<{
+    name: string;
+    routeOptions: Omit<IcebergServerOptions, 'prefix'>;
+  }>,
+): Promise<{
+  staticWarehouseIds: Set<string>;
+  staticCatalogNames: Set<string>;
+  routeOptions: Record<string, Omit<IcebergServerOptions, 'prefix'>>;
+}> {
+  const staticWarehouseIds = new Set(Object.keys(warehouses));
+  const staticCatalogNames = new Set<string>();
+  const routeOptions: Record<string, Omit<IcebergServerOptions, 'prefix'>> = {};
+  for (const [id, warehouseOptions] of Object.entries(warehouses)) {
+    const opened = await openRoute(id, warehouseOptions);
+    staticCatalogNames.add(opened.name);
+    routeOptions[id] = opened.routeOptions;
+  }
+  return { staticWarehouseIds, staticCatalogNames, routeOptions };
+}
+
+function guardStaticWarehouseRegistry(
+  authorizationManagement: OpenedCatalogAuthorizationManagement | undefined,
+  warehouses: Readonly<Record<string, { warehouse: string | URL }>>,
+  allowedWarehouseRoots: readonly (string | URL)[],
+  staticWarehouseIds: ReadonlySet<string>,
+  staticCatalogNames: ReadonlySet<string>,
+): CatalogRegistry | undefined {
+  const registry = authorizationManagement?.options.registry;
+  if (!authorizationManagement || !registry) {
+    return;
+  }
+  const guardedRegistry = guardWarehouseRegistry(
+    registry,
+    Object.values(warehouses).map((warehouse) => warehouse.warehouse),
+    allowedWarehouseRoots,
+    staticWarehouseIds,
+    staticCatalogNames,
+  );
+  authorizationManagement.options.registry = guardedRegistry;
+  return guardedRegistry;
 }
 
 async function openSQLiteWarehouseRoute(
@@ -97,34 +138,28 @@ async function openSQLiteWarehouseRoute(
   });
   const openedWarehouse: OpenedSQLiteWarehouse = { catalog };
   options.openedWarehouses.push(openedWarehouse);
-  let snapshotValidationCache = warehouseOptions.snapshotValidationCache;
-  if (!snapshotValidationCache) {
-    try {
-      snapshotValidationCache = await openSQLiteSnapshotValidationCache(
-        options.database,
-        name,
-        options.busyTimeoutMs ?? 5_000,
-      );
-    } catch {
-      logValidationCacheOpenFailure(options.serverOptions.logger, 'SQLite');
-    }
-  }
+  const snapshotValidationCache = await openSnapshotValidationCacheOrWarn(
+    warehouseOptions.snapshotValidationCache,
+    () => openSQLiteSnapshotValidationCache(
+      options.database,
+      name,
+      options.busyTimeoutMs ?? 5_000,
+    ),
+    options.serverOptions.logger,
+    'SQLite',
+  );
   if (snapshotValidationCache) {
     openedWarehouse.snapshotValidationCache = snapshotValidationCache;
   }
   return {
     name,
-    routeOptions: {
-      ...options.serverOptions,
+    routeOptions: createCatalogServerOptions(options.serverOptions, {
       authorizationManagement: options.authorizationManagement,
-      scanPlanning: options.serverOptions.scanPlanning ?? {},
-      catalog: scopedPurgeBackend(catalog, storage),
-      delegatedRestCatalog: catalog,
+      catalog,
       fileIO: storage,
-      ...(snapshotValidationCache && { snapshotValidationCache }),
-      sqlCatalog: sqlCatalogAdapter(catalog, storage),
-      closeCatalog: true,
-    },
+      snapshotValidationCache,
+      routeOptions: { closeCatalog: true },
+    }),
   };
 }
 
@@ -165,61 +200,40 @@ async function openPostgreSQLWarehouseRoute(
   });
   const openedWarehouse: OpenedPostgreSQLWarehouse = { catalog };
   options.openedWarehouses.push(openedWarehouse);
-  let snapshotValidationCache = warehouseOptions.snapshotValidationCache;
-  if (!snapshotValidationCache) {
-    try {
-      snapshotValidationCache = await openPostgreSQLSnapshotValidationCache(
-        catalogPool,
-        name,
-      );
-    } catch {
-      logValidationCacheOpenFailure(options.serverOptions.logger, 'PostgreSQL');
-    }
-  }
+  const snapshotValidationCache = await openSnapshotValidationCacheOrWarn(
+    warehouseOptions.snapshotValidationCache,
+    () => openPostgreSQLSnapshotValidationCache(catalogPool, name),
+    options.serverOptions.logger,
+    'PostgreSQL',
+  );
   if (snapshotValidationCache) {
     openedWarehouse.snapshotValidationCache = snapshotValidationCache;
   }
-  const postgresLock = postgreSQLLocationLock(
-    options.pool,
-    options.lockScope,
-    name,
-  );
-  const postgresLockSet = postgreSQLLocationLockSet(
-    options.pool,
-    options.lockScope,
-    name,
-  );
-  const suppliedLock = options.serverOptions.locking?.catalogLocation ??
-    options.serverOptions.catalogLocationLock;
-  const suppliedLockSet = options.serverOptions.locking?.catalogLocationSet ??
-    options.serverOptions.catalogLocationLockSet;
-  const catalogLocationLock: CatalogLocationLock =
-    wrapPostgreSQLLocationLock(postgresLock, suppliedLock);
-  const catalogLocationLockSet = wrapPostgreSQLLocationLockSet(
-    postgresLockSet,
-    suppliedLock,
-    suppliedLockSet,
-  );
+  const { catalogLocationLock, catalogLocationLockSet } =
+    createPostgreSQLCatalogLocationLocks(
+      options.pool,
+      options.lockScope,
+      name,
+      options.serverOptions,
+    );
   return {
     name,
-    routeOptions: {
-      ...options.serverOptions,
+    routeOptions: createCatalogServerOptions(options.serverOptions, {
       authorizationManagement: options.authorizationManagement,
-      scanPlanning: options.serverOptions.scanPlanning ?? {},
-      catalog: scopedPurgeBackend(catalog, storage),
-      delegatedRestCatalog: catalog,
+      catalog,
       fileIO: storage,
-      ...(snapshotValidationCache && { snapshotValidationCache }),
-      locking: {
-        ...options.serverOptions.locking,
-        catalogLocation: catalogLocationLock,
-        catalogLocationSet: catalogLocationLockSet,
+      snapshotValidationCache,
+      routeOptions: {
+        locking: {
+          ...options.serverOptions.locking,
+          catalogLocation: catalogLocationLock,
+          catalogLocationSet: catalogLocationLockSet,
+        },
+        catalogLocationLock,
+        catalogLocationLockSet,
+        closeCatalog: false,
       },
-      catalogLocationLock,
-      catalogLocationLockSet,
-      sqlCatalog: sqlCatalogAdapter(catalog, storage),
-      closeCatalog: false,
-    },
+    }),
   };
 }
 
@@ -238,7 +252,6 @@ export async function createSQLiteMultiWarehouseServer(
   const effectiveBusyTimeoutMs = busyTimeoutMs ?? 5_000;
   const defaultFileIO = fileIO ?? localFileIO;
   const openedWarehouses: OpenedSQLiteWarehouse[] = [];
-  const routeOptions: Record<string, Omit<IcebergServerOptions, 'prefix'>> = {};
   let authorizationManagement:
     Awaited<ReturnType<typeof openSQLiteCatalogAuthorizationManagement>> =
       undefined;
@@ -249,33 +262,26 @@ export async function createSQLiteMultiWarehouseServer(
       effectiveBusyTimeoutMs,
       serverOptions.authorizationManagement,
     );
-    const staticWarehouseIds = new Set(Object.keys(warehouses));
-    const staticCatalogNames = new Set<string>();
-    for (const [id, warehouseOptions] of Object.entries(warehouses)) {
-      const opened = await openSQLiteWarehouseRoute(id, warehouseOptions, {
+    const {
+      staticWarehouseIds,
+      staticCatalogNames,
+      routeOptions,
+    } = await openStaticWarehouseRoutes(warehouses, (id, warehouseOptions) =>
+      openSQLiteWarehouseRoute(id, warehouseOptions, {
         database,
         busyTimeoutMs: effectiveBusyTimeoutMs,
         defaultFileIO,
         serverOptions,
         authorizationManagement: authorizationManagement?.options ?? false,
         openedWarehouses,
-      });
-      staticCatalogNames.add(opened.name);
-      routeOptions[id] = opened.routeOptions;
-    }
-    const registry = authorizationManagement?.options.registry;
-    const guardedRegistry = authorizationManagement && registry
-      ? guardWarehouseRegistry(
-        registry,
-        Object.values(warehouses).map((warehouse) => warehouse.warehouse),
-        allowedWarehouseRoots,
-        staticWarehouseIds,
-        staticCatalogNames,
-      )
-      : undefined;
-    if (authorizationManagement && guardedRegistry) {
-      authorizationManagement.options.registry = guardedRegistry;
-    }
+      }));
+    const guardedRegistry = guardStaticWarehouseRegistry(
+      authorizationManagement,
+      warehouses,
+      allowedWarehouseRoots,
+      staticWarehouseIds,
+      staticCatalogNames,
+    );
     const dynamicWarehouseResolver = guardedRegistry
       ? createSQLiteWarehouseResolver({
           registry: guardedRegistry,
@@ -336,7 +342,6 @@ export async function createPostgreSQLMultiWarehouseServer(
   const lockScope = new AsyncLocalStorage<PostgreSQLLockScope>();
   const catalogPool = scopedPostgreSQLPool(pool, lockScope);
   const openedWarehouses: OpenedPostgreSQLWarehouse[] = [];
-  const routeOptions: Record<string, Omit<IcebergServerOptions, 'prefix'>> = {};
   let authorizationManagement:
     Awaited<ReturnType<typeof openPostgreSQLCatalogAuthorizationManagement>> =
       undefined;
@@ -347,33 +352,26 @@ export async function createPostgreSQLMultiWarehouseServer(
         catalogPool,
         serverOptions.authorizationManagement,
       );
-    const staticWarehouseIds = new Set(Object.keys(warehouses));
-    const staticCatalogNames = new Set<string>();
-    for (const [id, warehouseOptions] of Object.entries(warehouses)) {
-      const opened = await openPostgreSQLWarehouseRoute(id, warehouseOptions, {
+    const {
+      staticWarehouseIds,
+      staticCatalogNames,
+      routeOptions,
+    } = await openStaticWarehouseRoutes(warehouses, (id, warehouseOptions) =>
+      openPostgreSQLWarehouseRoute(id, warehouseOptions, {
         pool,
         lockScope,
         defaultFileIO,
         serverOptions,
         authorizationManagement: authorizationManagement?.options ?? false,
         openedWarehouses,
-      });
-      staticCatalogNames.add(opened.name);
-      routeOptions[id] = opened.routeOptions;
-    }
-    const registry = authorizationManagement?.options.registry;
-    const guardedRegistry = authorizationManagement && registry
-      ? guardWarehouseRegistry(
-        registry,
-        Object.values(warehouses).map((warehouse) => warehouse.warehouse),
-        allowedWarehouseRoots,
-        staticWarehouseIds,
-        staticCatalogNames,
-      )
-      : undefined;
-    if (authorizationManagement && guardedRegistry) {
-      authorizationManagement.options.registry = guardedRegistry;
-    }
+      }));
+    const guardedRegistry = guardStaticWarehouseRegistry(
+      authorizationManagement,
+      warehouses,
+      allowedWarehouseRoots,
+      staticWarehouseIds,
+      staticCatalogNames,
+    );
     const dynamicWarehouseResolver = guardedRegistry
       ? createPostgreSQLWarehouseResolver({
           registry: guardedRegistry,

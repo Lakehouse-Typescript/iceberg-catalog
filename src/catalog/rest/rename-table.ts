@@ -1,21 +1,24 @@
 import {
   withCatalogLocationLockRequests,
 } from '../security.js';
+import { hasResourceAuthorization } from '../access-control.js';
 import {
   assertTableLocationWithinNamespace,
   loadNamespaceLocation,
+  namespaceLocationFor,
   assertSafeIdentifier,
   tableLocationLockRequests,
 } from '../locations.js';
 import { compareKeyParts } from '../../shared/key-order.js';
-import { HttpError, readJson } from '../../shared/http-utils.js';
-import { isRecord } from '../../shared/value-utils.js';
+import { HttpError, readJsonObject } from '../../shared/http-utils.js';
+import type { CatalogTableLocation } from '../types.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
   bodyIdentifier,
   empty,
   loadTableHandle,
   noSuchResource,
+  sameIdentifier,
 } from './route-utils.js';
 import { runIdempotentMutation } from './idempotency.js';
 
@@ -27,21 +30,26 @@ export async function renameTableRoute(
     request.method !== 'POST') {
     return false;
   }
-  const body = await readJson(request, maximumBytes, true, signal);
-  if (!isRecord(body)) {
-    throw new HttpError(400, 'Expected a rename request');
-  }
+  const body = await readJsonObject(
+    request,
+    maximumBytes,
+    'Expected a rename request',
+    true,
+    signal,
+  );
   const source = bodyIdentifier(body.source, 'source');
   const destination = bodyIdentifier(body.destination, 'destination');
   assertSafeIdentifier(source);
   assertSafeIdentifier(destination);
-  await authorize('write', {
-    kind: 'namespace',
-    namespace: source.namespace,
-  });
-  await authorizeDestinationNamespace(context, source, destination);
-  await authorize('write', { kind: 'table', identifier: source });
-  await authorize('write', { kind: 'table', identifier: destination });
+  if (hasResourceAuthorization(context.options)) {
+    await authorize('write', {
+      kind: 'namespace',
+      namespace: source.namespace,
+    });
+    await authorizeDestinationNamespace(context, source, destination);
+    await authorize('write', { kind: 'table', identifier: source });
+    await authorize('write', { kind: 'table', identifier: destination });
+  }
   await assertSameNamespaceRename(context, source, destination);
   await runIdempotentMutation(context, (mutationContext) =>
     renameTableWithinMutation(mutationContext, source, destination));
@@ -76,17 +84,18 @@ async function renameTableWithinMutation(
   }
   const sourceTable = sourceTableResult.value;
   const destinationNamespaceLocation = destinationNamespaceLocationResult.value;
-  const lockRequests = [
-    ...await tableLocationLockRequests(
+  const [sourceLockRequests, destinationLockRequests] = await Promise.all([
+    tableLocationLockRequests(
       options.catalog.warehouse,
       sourceTable.metadata.location,
     ),
-    ...await tableLocationLockRequests(
+    tableLocationLockRequests(
       options.catalog.warehouse,
       destinationNamespaceLocation,
       'shared',
     ),
-  ];
+  ]);
+  const lockRequests = [...sourceLockRequests, ...destinationLockRequests];
   await withCatalogLocationLockRequests(
     options.catalog,
     signal,
@@ -112,33 +121,13 @@ async function renameTableAfterLocationLock(
   destinationNamespaceLocation: string,
 ): Promise<void> {
   const { options, signal, authorize } = context;
-  const [currentTableResult, currentDestinationLocationResult] =
-    await Promise.allSettled([
-      loadCurrentTableAfterLocationLock(
-        options.catalog,
-        source,
-        sourceTable,
-        signal,
-      ),
-      loadNamespaceLocation(
-        options.catalog,
-        options.catalog.warehouse,
-        destination.namespace,
-        signal,
-      ),
-    ]);
-  if (currentTableResult.status === 'rejected') {
-    throw currentTableResult.reason;
-  }
-  if (currentDestinationLocationResult.status === 'rejected') {
-    noSuchResource(
-      currentDestinationLocationResult.reason,
-      'NoSuchNamespaceException',
-      'Namespace',
+  const { table: currentTable, namespaceLocation: currentDestinationLocation } =
+    await loadCurrentTableAfterLocationLock(
+      options.catalog,
+      source,
+      sourceTable,
+      signal,
     );
-  }
-  const currentTable = currentTableResult.value;
-  const currentDestinationLocation = currentDestinationLocationResult.value;
   if (
     currentTable.metadata['table-uuid'] !==
       sourceTable.metadata['table-uuid'] ||
@@ -174,29 +163,82 @@ async function loadCurrentTableAfterLocationLock(
   identifier: ReturnType<typeof bodyIdentifier>,
   original: Awaited<ReturnType<typeof loadTableHandle>>,
   signal: AbortSignal,
-): Promise<Awaited<ReturnType<typeof loadTableHandle>>> {
-  const listTableLocations = catalog.listTableLocations;
-  if (!listTableLocations) {
-    return await loadTableHandle(catalog, identifier, signal);
-  }
-  const locations = await listTableLocations.call(catalog, {
+): Promise<{
+  table: Awaited<ReturnType<typeof loadTableHandle>>;
+  namespaceLocation: string;
+}> {
+  const indexed = await indexedTableLocation(
+    catalog,
     identifier,
     signal,
-  });
-  const current = locations.find((entry) =>
-    entry.identifier.name === identifier.name &&
-    entry.identifier.namespace.length === identifier.namespace.length &&
-    entry.identifier.namespace.every((part, index) =>
-      part === identifier.namespace[index]
-    )
   );
-  if (
-    current?.metadataLocation === original.metadataLocation &&
-    current.location === original.metadata.location
-  ) {
-    return original;
+  const indexedNamespaceLocation = indexed &&
+    namespaceLocationFromIndex(
+      indexed,
+      catalog.warehouse,
+      identifier.namespace,
+    );
+  if (indexed?.metadataLocation === original.metadataLocation) {
+    return {
+      table: original,
+      namespaceLocation: indexedNamespaceLocation ??
+        await loadNamespaceLocation(
+          catalog,
+          catalog.warehouse,
+          identifier.namespace,
+          signal,
+        ),
+    };
   }
-  return await loadTableHandle(catalog, identifier, signal);
+  const [table, namespaceLocation] = await Promise.all([
+    loadTableHandle(catalog, identifier, signal),
+    indexedNamespaceLocation ?? loadNamespaceLocation(
+      catalog,
+      catalog.warehouse,
+      identifier.namespace,
+      signal,
+    ),
+  ]);
+  return { table, namespaceLocation };
+}
+
+async function indexedTableLocation(
+  catalog: NamespaceRouteContext['options']['catalog'],
+  identifier: ReturnType<typeof bodyIdentifier>,
+  signal: AbortSignal,
+): Promise<CatalogTableLocation | undefined> {
+  const listTableLocations = catalog.listTableLocations;
+  if (!listTableLocations) {
+    return undefined;
+  }
+  try {
+    const locations = await listTableLocations.call(catalog, {
+      identifier,
+      signal,
+      includeNamespaceLocation: true,
+      metadataOnly: true,
+    });
+    return locations.find((entry) =>
+      sameIdentifier(entry.identifier, identifier)
+    );
+  } catch (error) {
+    if (signal.aborted) {
+      throw signal.reason ?? error;
+    }
+    return undefined;
+  }
+}
+
+function namespaceLocationFromIndex(
+  indexed: CatalogTableLocation,
+  warehouse: string,
+  namespace: readonly string[],
+): string | undefined {
+  if (!('namespaceLocation' in indexed)) {
+    return undefined;
+  }
+  return indexed.namespaceLocation ??
+    namespaceLocationFor(warehouse, namespace);
 }
 
 async function assertSameNamespaceRename(

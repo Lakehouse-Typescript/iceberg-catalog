@@ -1,5 +1,6 @@
 import { IcebergError } from 'iceberg-typescript';
 import { bearerToken, createOidcJwtAuthenticator } from './auth.js';
+import { booleanSetting, integerSetting } from './cli-env.js';
 import { isValidWarehouseRouteId } from './server/warehouse-routing.js';
 import type {
   IcebergCatalogCliExtension,
@@ -40,42 +41,6 @@ export interface PostgreSQLPoolSettings {
   max: number;
   idleTimeoutMillis: number;
   connectionTimeoutMillis: number;
-}
-
-function integerSetting(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number,
-  minimum: number,
-  maximum: number,
-): number;
-function integerSetting(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: undefined,
-  minimum: number,
-  maximum: number,
-): number | undefined;
-function integerSetting(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number | undefined,
-  minimum: number,
-  maximum: number,
-): number | undefined {
-  const rawSetting = environment[name];
-  if (rawSetting === undefined) {
-    return fallback;
-  }
-  const parsedInteger = Number(rawSetting);
-  if (!/^\d+$/u.test(rawSetting) || !Number.isSafeInteger(parsedInteger) ||
-    parsedInteger < minimum || parsedInteger > maximum) {
-    throw new IcebergError(
-      'INVALID_ARGUMENT',
-      `${name} must be an integer from ${minimum} to ${maximum}`,
-    );
-  }
-  return parsedInteger;
 }
 
 export function readSQLiteBusyTimeoutMs(
@@ -222,14 +187,7 @@ function validateSettings(
     'ICEBERG_SQL_WRITES',
     'ICEBERG_CREDENTIAL_VENDING',
   ]) {
-    const flagValue = environment[key];
-    if (flagValue !== undefined && flagValue !== 'true' &&
-      flagValue !== 'false') {
-      throw new IcebergError(
-        'INVALID_ARGUMENT',
-        `${key} must be true or false`,
-      );
-    }
+    booleanSetting(environment, key, false);
   }
 }
 
