@@ -22,6 +22,7 @@ import type {
 import type {
   CatalogSqlCatalogWithViews,
 } from './sql/catalog-types.js';
+import type { CatalogTableHandle } from './types.js';
 import {
   markBackendTableLocationOverlapValidation,
   markBackendTableMetadataValidation,
@@ -363,7 +364,7 @@ function sqlTable(
 
 function publishedTable(
   table: LocalTableInstance,
-): Awaited<ReturnType<IcebergLocalCatalog['createTable']>> {
+): CatalogTableHandle {
   return {
     metadata: sqlMetadata(table.metadata),
     metadataLocation: String(table.metadataLocation),
@@ -372,7 +373,7 @@ function publishedTable(
 
 function sqlMetadata(
   metadata: LocalTableInstance['metadata'],
-): IcebergSnapshotMetadata {
+): CatalogTableHandle['metadata'] {
   const { statistics: rawStatistics, ...metadataWithoutStatistics } = metadata;
   const statistics = isUnknownArray(rawStatistics)
     ? rawStatistics.filter(isSqlStatisticsFile)

@@ -6,3 +6,4 @@ import './server/05-table-rest.test.mjs';
 import './server/06-table-commits.test.mjs';
 import './server/07-sql.test.mjs';
 import './server/08-lifecycle.test.mjs';
+import './server/request-authorization.test.mjs';

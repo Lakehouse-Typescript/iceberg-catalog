@@ -7,6 +7,8 @@ import type {
   IcebergServerOptions,
   ResourceAuthorizer,
 } from '../types.js';
+import type { CatalogServerRuntimeConfig } from
+  '../server/runtime-config.js';
 import type { HttpResponseWriter } from '../../shared/http-utils.js';
 import { HttpError, readBody } from '../../shared/http-utils.js';
 import { httpRequestBodyLimit } from '../request-limits.js';
@@ -19,6 +21,9 @@ import {
 import {
   warehouseManagementActionReference,
 } from '../server/warehouse-routing.js';
+import {
+  catalogServerRuntimeConfig,
+} from '../server/runtime-config.js';
 
 const readManagementActions = new Set([
   'project.list',
@@ -37,6 +42,7 @@ interface AuthorizationManagementContext {
   response: HttpResponseWriter;
   url: URL;
   options: IcebergServerOptions;
+  runtimeConfig?: CatalogServerRuntimeConfig;
   principal: CatalogPrincipal;
   authorize: ResourceAuthorizer;
   signal: AbortSignal;
@@ -65,7 +71,10 @@ export async function authorizationManagementRoute(
   const body = method === 'POST' || method === 'PUT'
     ? await readBody(
       context.request,
-      httpRequestBodyLimit(context.options),
+      httpRequestBodyLimit(catalogServerRuntimeConfig(
+        context.options,
+        context.runtimeConfig,
+      )),
       context.signal,
     )
     : undefined;
@@ -75,9 +84,10 @@ export async function authorizationManagementRoute(
     grantStore: management.grantStore,
     catalogRoleStore: management.catalogRoleStore,
     auditStore: management.auditStore,
-    ...(context.options.limits?.http?.maxRequestBodyBytes !== undefined && {
-      maxRequestBytes: context.options.limits.http.maxRequestBodyBytes,
-    }),
+    maxRequestBytes: httpRequestBodyLimit(catalogServerRuntimeConfig(
+      context.options,
+      context.runtimeConfig,
+    )),
     authorize: async (authorization) => {
       if (!await authorizeManagementByCatalogAccess(context, authorization)) {
         return false;

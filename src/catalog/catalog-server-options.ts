@@ -34,7 +34,9 @@ export function createCatalogServerOptions<Catalog extends ServerCatalog>(
 ): IcebergServerOptions {
   return {
     ...serverOptions,
-    authorizationManagement: values.authorizationManagement,
+    ...(values.authorizationManagement !== undefined && {
+      authorizationManagement: values.authorizationManagement,
+    }),
     scanPlanning: serverOptions.scanPlanning ?? {},
     catalog: scopedPurgeBackend(values.catalog, values.fileIO),
     delegatedRestCatalog: values.catalog,
