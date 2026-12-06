@@ -42,7 +42,7 @@ import { runWithCatalogChangeEventContext } from './change-event-context.js';
 import { waitForResponseCompletion } from './response-lifecycle.js';
 import {
   AuthenticationFailureLimiter,
-  hasAuthenticationCredential,
+  authenticationCredential,
 } from './authentication-failure-limiter.js';
 import type { RequestContext } from './request-context.js';
 import { handleSqlRoute } from './sql-route.js';
@@ -136,9 +136,13 @@ async function principal(
   authenticationFailures: AuthenticationFailureLimiter,
 ): Promise<CatalogPrincipal> {
   const now = Date.now();
-  const trackedAttempt = hasAuthenticationCredential(request);
-  if (trackedAttempt) {
-    const retryAfter = authenticationFailures.beginAttempt(request, now);
+  const credential = authenticationCredential(request);
+  if (credential !== undefined) {
+    const retryAfter = authenticationFailures.retryAfterSeconds(
+      request,
+      credential,
+      now,
+    );
     if (retryAfter !== undefined) {
       request.pause();
       response.setHeader('retry-after', retryAfter);
@@ -168,9 +172,10 @@ async function principal(
       : authentication;
     signal.throwIfAborted();
   } catch (error) {
-    if (trackedAttempt) {
-      authenticationFailures.finishAttempt(
+    if (credential !== undefined) {
+      authenticationFailures.recordAttempt(
         request,
+        credential,
         Date.now(),
         icebergStatus(error) === 401,
       );
@@ -178,13 +183,15 @@ async function principal(
     throw error;
   }
   if (identity) {
-    if (trackedAttempt) {
-      authenticationFailures.finishAttempt(request, Date.now(), false);
-    }
     return identity;
   }
-  if (trackedAttempt) {
-    authenticationFailures.finishAttempt(request, Date.now(), true);
+  if (credential !== undefined) {
+    authenticationFailures.recordAttempt(
+      request,
+      credential,
+      Date.now(),
+      true,
+    );
   }
   request.pause();
   throw new HttpError(

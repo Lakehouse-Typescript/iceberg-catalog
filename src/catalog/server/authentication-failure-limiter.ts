@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import { createHash } from 'node:crypto';
 
 const authenticationFailureWindowMs = 60_000;
 const maximumAuthenticationFailures = 10;
@@ -6,13 +7,18 @@ const maximumTrackedAuthenticationClients = 4_096;
 
 export class AuthenticationFailureLimiter {
   private readonly failuresByClient = new Map<string, number[]>();
-  private readonly inFlightByClient = new Map<string, number>();
 
-  retryAfterSeconds(request: IncomingMessage, now: number): number | undefined {
-    const address = clientAddress(request);
-    const failures = this.recentFailures(address, now);
-    const inFlight = this.inFlightByClient.get(address) ?? 0;
-    if (failures.length + inFlight < maximumAuthenticationFailures) {
+  retryAfterSeconds(
+    request: IncomingMessage,
+    credential: string,
+    now: number,
+  ): number | undefined {
+    const key = clientKey(request, credential);
+    if (key === undefined) {
+      return;
+    }
+    const failures = this.recentFailures(key, now);
+    if (failures.length < maximumAuthenticationFailures) {
       return;
     }
     const oldestFailure = failures[0];
@@ -27,70 +33,77 @@ export class AuthenticationFailureLimiter {
     );
   }
 
-  beginAttempt(request: IncomingMessage, now: number): number | undefined {
-    const retryAfter = this.retryAfterSeconds(request, now);
-    if (retryAfter !== undefined) {
-      return retryAfter;
-    }
-    const address = clientAddress(request);
-    this.inFlightByClient.set(
-      address,
-      (this.inFlightByClient.get(address) ?? 0) + 1,
-    );
-    return;
-  }
-
-  finishAttempt(
+  recordAttempt(
     request: IncomingMessage,
+    credential: string,
     now: number,
     failed: boolean,
   ): void {
-    const address = clientAddress(request);
-    const inFlight = this.inFlightByClient.get(address) ?? 0;
-    if (inFlight <= 1) {
-      this.inFlightByClient.delete(address);
-    } else {
-      this.inFlightByClient.set(address, inFlight - 1);
-    }
     if (failed) {
-      this.recordFailure(request, now);
+      const key = clientKey(request, credential);
+      if (key !== undefined) {
+        this.recordFailure(key, now);
+      }
     }
   }
 
-  private recordFailure(request: IncomingMessage, now: number): void {
-    const address = clientAddress(request);
-    const failures = this.recentFailures(address, now);
+  private recordFailure(key: string, now: number): void {
+    const failures = this.recentFailures(key, now);
     failures.push(now);
-    this.failuresByClient.delete(address);
-    this.failuresByClient.set(address, failures);
+    this.failuresByClient.delete(key);
+    this.failuresByClient.set(key, failures);
     while (
       this.failuresByClient.size > maximumTrackedAuthenticationClients
     ) {
-      const oldestAddress = this.failuresByClient.keys().next().value;
-      if (oldestAddress === undefined) {
+      const oldestKey = this.failuresByClient.keys().next().value;
+      if (oldestKey === undefined) {
         break;
       }
-      this.failuresByClient.delete(oldestAddress);
+      this.failuresByClient.delete(oldestKey);
     }
   }
 
-  private recentFailures(address: string, now: number): number[] {
-    const failures = (this.failuresByClient.get(address) ?? []).filter(
+  private recentFailures(key: string, now: number): number[] {
+    const failures = (this.failuresByClient.get(key) ?? []).filter(
       (timestamp) => now - timestamp < authenticationFailureWindowMs,
     );
-    this.failuresByClient.delete(address);
+    this.failuresByClient.delete(key);
     if (failures.length > 0) {
-      this.failuresByClient.set(address, failures);
+      this.failuresByClient.set(key, failures);
     }
     return failures;
   }
 }
 
-export function hasAuthenticationCredential(request: IncomingMessage): boolean {
-  const authorization = request.headers.authorization;
-  return typeof authorization === 'string' && authorization.length > 0;
+export function authenticationCredential(
+  request: IncomingMessage,
+): string | undefined {
+  const authorization: unknown = request.headers.authorization;
+  if (typeof authorization === 'string') {
+    return authorization.length > 0 ? authorization : undefined;
+  }
+  if (Array.isArray(authorization)) {
+    const combined = authorization.join(', ');
+    return combined.length > 0 ? combined : undefined;
+  }
+  return;
 }
 
-function clientAddress(request: IncomingMessage): string {
-  return request.socket.remoteAddress ?? 'unknown';
+function clientAddress(request: IncomingMessage): string | undefined {
+  return request.socket.remoteAddress;
+}
+
+function clientKey(
+  request: IncomingMessage,
+  credential: string,
+): string | undefined {
+  const address = clientAddress(request);
+  if (address === undefined) {
+    return;
+  }
+  return createHash('sha256')
+    .update(address)
+    .update('\0')
+    .update(credential)
+    .digest('hex');
 }

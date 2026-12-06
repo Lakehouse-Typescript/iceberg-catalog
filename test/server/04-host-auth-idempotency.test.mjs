@@ -112,6 +112,129 @@ test('requires a bearer token and rejects a rebound Host header', async (t) => {
   assert.match(rawResponse, /MisdirectedRequestException/u);
 });
 
+test('limits repeated failures without blocking another bearer token', async (t) => {
+  const app = await startServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+
+  const badAuthorization = 'Bearer invalid-token-one';
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const response = await fetch(`${app.base}/v1/config`, {
+      headers: { authorization: badAuthorization },
+    });
+    assert.equal(response.status, 401);
+  }
+  const limited = await fetch(`${app.base}/v1/config`, {
+    headers: { authorization: badAuthorization },
+  });
+  assert.equal(limited.status, 429);
+
+  const separateCredential = await fetch(`${app.base}/v1/config`, {
+    headers: { authorization: 'Bearer invalid-token-two' },
+  });
+  assert.equal(separateCredential.status, 401);
+
+  const valid = await fetch(`${app.base}/v1/config`, {
+    headers: app.headers,
+  });
+  assert.equal(valid.status, 200);
+});
+
+test('does not limit requests while authentication is still in flight', async (t) => {
+  let releaseAuthentication;
+  const authenticationGate = new Promise((resolve) => {
+    releaseAuthentication = resolve;
+  });
+  let authenticateCalls = 0;
+  let tenCallsEntered;
+  let eleventhCallEntered;
+  const tenCalls = new Promise((resolve) => {
+    tenCallsEntered = resolve;
+  });
+  const eleventhCall = new Promise((resolve) => {
+    eleventhCallEntered = resolve;
+  });
+  const app = await startServer({
+    authenticate: async () => {
+      authenticateCalls += 1;
+      if (authenticateCalls === 10) {
+        tenCallsEntered();
+      }
+      if (authenticateCalls === 11) {
+        eleventhCallEntered();
+      }
+      await authenticationGate;
+      return undefined;
+    },
+  });
+  t.after(async () => {
+    releaseAuthentication();
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+
+  const badAuthorization = 'Bearer concurrent-invalid-token';
+  const requests = Array.from({ length: 10 }, () => fetch(
+    `${app.base}/v1/config`,
+    { headers: { authorization: badAuthorization } },
+  ));
+  await tenCalls;
+
+  const eleventhResponse = fetch(`${app.base}/v1/config`, {
+    headers: { authorization: badAuthorization },
+  });
+  let timeout;
+  const outcome = await Promise.race([
+    eleventhCall.then(() => 'authenticated'),
+    eleventhResponse.then((response) => `response-${response.status}`),
+    new Promise((resolve) => {
+      timeout = setTimeout(() => resolve('timeout'), 1_000);
+    }),
+  ]);
+  clearTimeout(timeout);
+  releaseAuthentication();
+
+  const responses = await Promise.all([...requests, eleventhResponse]);
+  assert.equal(outcome, 'authenticated');
+  assert.equal(authenticateCalls, 11);
+  assert.ok(responses.every((response) => response.status === 401));
+});
+
+test('scopes Fetch authentication limits only when a client address is known',
+  async (t) => {
+    const app = await startServer();
+    t.after(async () => {
+      await app.server.close();
+      await rm(app.directory, { recursive: true, force: true });
+    });
+
+    const badAuthorization = 'Bearer fetch-invalid-token';
+    const fetchRequest = () => new Request(`${app.base}/v1/config`, {
+      headers: { authorization: badAuthorization },
+    });
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await app.server.fetch(fetchRequest());
+      assert.equal(response.status, 401);
+    }
+
+    const clientAddress = '203.0.113.42';
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const response = await app.server.fetch(fetchRequest(), {
+        clientAddress,
+      });
+      assert.equal(response.status, 401);
+    }
+    const limited = await app.server.fetch(fetchRequest(), { clientAddress });
+    assert.equal(limited.status, 429);
+
+    const separateClient = await app.server.fetch(fetchRequest(), {
+      clientAddress: '203.0.113.43',
+    });
+    assert.equal(separateClient.status, 401);
+  });
+
 test('closes connections for rejected streaming request bodies', async (t) => {
   const app = await startServer();
   t.after(async () => {

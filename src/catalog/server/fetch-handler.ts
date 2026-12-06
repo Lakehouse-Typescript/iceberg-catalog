@@ -220,7 +220,7 @@ class FetchIncomingMessage extends IncomingMessage {
     const url = new URL(request.url);
     const socket = new Socket();
     Object.defineProperties(socket, {
-      remoteAddress: { value: clientAddress ?? 'fetch-handler' },
+      remoteAddress: { value: clientAddress },
       encrypted: { value: url.protocol === 'https:' },
     });
     super(socket);
