@@ -26,6 +26,7 @@ import {
 } from './postgres-location-lock.js';
 import type { PostgreSQLLockScope } from './postgres-location-lock.js';
 import { createCatalogServerOptions } from './catalog-server-options.js';
+import { failSetupAfterCleanup } from './server/setup-failure.js';
 
 export async function createSQLiteCatalogServer(
   options: SQLiteCatalogServerOptions,
@@ -83,25 +84,11 @@ export async function createSQLiteCatalogServer(
       authorizationManagement?.close,
     );
   } catch (error) {
-    const cleanupErrors: unknown[] = [];
-    for (const cleanup of [
+    await failSetupAfterCleanup(error, [
       () => authorizationManagement?.close(),
       () => snapshotValidationCache?.close?.(),
       () => catalog.close(),
-    ]) {
-      try {
-        await cleanup();
-      } catch (cleanupError) {
-        cleanupErrors.push(cleanupError);
-      }
-    }
-    if (cleanupErrors.length > 0) {
-      throw new AggregateError(
-        [error, ...cleanupErrors],
-        'SQLite catalog server setup failed',
-      );
-    }
-    throw error;
+    ], 'SQLite catalog server setup failed');
   }
 }
 
@@ -176,23 +163,9 @@ export async function createPostgreSQLCatalogServer(
       authorizationManagement?.close,
     );
   } catch (error) {
-    const cleanupErrors: unknown[] = [];
-    for (const cleanup of [
+    await failSetupAfterCleanup(error, [
       () => authorizationManagement?.close(),
       () => snapshotValidationCache?.close?.(),
-    ]) {
-      try {
-        await cleanup();
-      } catch (cleanupError) {
-        cleanupErrors.push(cleanupError);
-      }
-    }
-    if (cleanupErrors.length > 0) {
-      throw new AggregateError(
-        [error, ...cleanupErrors],
-        'PostgreSQL catalog server setup failed',
-      );
-    }
-    throw error;
+    ], 'PostgreSQL catalog server setup failed');
   }
 }

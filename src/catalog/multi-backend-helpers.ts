@@ -34,6 +34,7 @@ import { isValidWarehouseRouteId } from './server/warehouse-routing.js';
 import { openSnapshotValidationCacheOrWarn } from
   './validation-cache-logging.js';
 import { createCatalogServerOptions } from './catalog-server-options.js';
+import { failSetupAfterCleanup } from './server/setup-failure.js';
 
 export type WarehouseFileIO = WritableFileIO & CatalogFileIO;
 
@@ -214,8 +215,11 @@ export function createSQLiteWarehouseResolver(options: {
           busyTimeoutMs: options.busyTimeoutMs,
         }),
       });
-      const snapshotValidationCache =
-        await openSnapshotValidationCacheOrWarn(
+      let snapshotValidationCache:
+        Awaited<ReturnType<typeof openSQLiteSnapshotValidationCache>> |
+        undefined;
+      try {
+        snapshotValidationCache = await openSnapshotValidationCacheOrWarn(
           undefined,
           () => openSQLiteSnapshotValidationCache(
             options.database,
@@ -225,13 +229,19 @@ export function createSQLiteWarehouseResolver(options: {
           options.serverOptions.logger,
           'SQLite',
         );
-      return createCatalogServerOptions(options.serverOptions, {
-        authorizationManagement: options.authorizationManagement,
-        catalog,
-        fileIO: options.fileIO,
-        snapshotValidationCache,
-        routeOptions: { closeCatalog: true },
-      });
+        return createCatalogServerOptions(options.serverOptions, {
+          authorizationManagement: options.authorizationManagement,
+          catalog,
+          fileIO: options.fileIO,
+          snapshotValidationCache,
+          routeOptions: { closeCatalog: true },
+        });
+      } catch (error) {
+        await failSetupAfterCleanup(error, [
+          () => snapshotValidationCache?.close?.(),
+          () => catalog.close(),
+        ], 'SQLite warehouse setup failed');
+      }
     },
   );
 }
@@ -260,8 +270,11 @@ export function createPostgreSQLWarehouseResolver(options: {
         fileIO: options.fileIO,
         name: warehouse.catalogName,
       });
-      const snapshotValidationCache =
-        await openSnapshotValidationCacheOrWarn(
+      let snapshotValidationCache:
+        Awaited<ReturnType<typeof openPostgreSQLSnapshotValidationCache>> |
+        undefined;
+      try {
+        snapshotValidationCache = await openSnapshotValidationCacheOrWarn(
           undefined,
           () => openPostgreSQLSnapshotValidationCache(
             catalogPool,
@@ -270,29 +283,34 @@ export function createPostgreSQLWarehouseResolver(options: {
           options.serverOptions.logger,
           'PostgreSQL',
         );
-      const { catalogLocationLock, catalogLocationLockSet } =
-        createPostgreSQLCatalogLocationLocks(
-          options.pool,
-          options.lockScope,
-          warehouse.catalogName,
-          options.serverOptions,
-        );
-      return createCatalogServerOptions(options.serverOptions, {
-        authorizationManagement: options.authorizationManagement,
-        catalog,
-        fileIO: options.fileIO,
-        snapshotValidationCache,
-        routeOptions: {
-          locking: {
-            ...options.serverOptions.locking,
-            catalogLocation: catalogLocationLock,
-            catalogLocationSet: catalogLocationLockSet,
+        const { catalogLocationLock, catalogLocationLockSet } =
+          createPostgreSQLCatalogLocationLocks(
+            options.pool,
+            options.lockScope,
+            warehouse.catalogName,
+            options.serverOptions,
+          );
+        return createCatalogServerOptions(options.serverOptions, {
+          authorizationManagement: options.authorizationManagement,
+          catalog,
+          fileIO: options.fileIO,
+          snapshotValidationCache,
+          routeOptions: {
+            locking: {
+              ...options.serverOptions.locking,
+              catalogLocation: catalogLocationLock,
+              catalogLocationSet: catalogLocationLockSet,
+            },
+            catalogLocationLock,
+            catalogLocationLockSet,
+            closeCatalog: false,
           },
-          catalogLocationLock,
-          catalogLocationLockSet,
-          closeCatalog: false,
-        },
-      });
+        });
+      } catch (error) {
+        await failSetupAfterCleanup(error, [
+          () => snapshotValidationCache?.close?.(),
+        ], 'PostgreSQL warehouse setup failed');
+      }
     },
   );
 }

@@ -49,6 +49,7 @@ import {
   openSQLiteCatalogAuthorizationManagement,
   type OpenedCatalogAuthorizationManagement,
 } from './authorization-management.js';
+import { failSetupAfterCleanup } from './server/setup-failure.js';
 
 interface OpenedWarehouse<Catalog> {
   catalog: Catalog;
@@ -313,17 +314,16 @@ export async function createSQLiteMultiWarehouseServer(
       authorizationManagement?.close,
     );
   } catch (error) {
-    await Promise.allSettled([
-      ...(authorizationManagement ? [authorizationManagement.close()] : []),
-      ...openedWarehouses.map(async (warehouse) => {
+    await failSetupAfterCleanup(error, [
+      () => authorizationManagement?.close(),
+      ...openedWarehouses.map((warehouse) => async () => {
         try {
           await warehouse.snapshotValidationCache?.close?.();
         } finally {
           warehouse.catalog.close();
         }
       }),
-    ]);
-    throw error;
+    ], 'SQLite multi-warehouse setup failed');
   }
 }
 
@@ -403,11 +403,10 @@ export async function createPostgreSQLMultiWarehouseServer(
       authorizationManagement?.close,
     );
   } catch (error) {
-    await Promise.allSettled([
-      ...(authorizationManagement ? [authorizationManagement.close()] : []),
-      ...openedWarehouses.map(async (warehouse) =>
+    await failSetupAfterCleanup(error, [
+      () => authorizationManagement?.close(),
+      ...openedWarehouses.map((warehouse) => async () =>
         await warehouse.snapshotValidationCache?.close?.()),
-    ]);
-    throw error;
+    ], 'PostgreSQL multi-warehouse setup failed');
   }
 }
