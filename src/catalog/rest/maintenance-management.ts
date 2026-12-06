@@ -12,7 +12,12 @@ import type {
 } from '../types.js';
 import type { CatalogServerRuntimeConfig } from
   '../server/runtime-config.js';
-import { decodeSegment, empty } from './route-utils.js';
+import {
+  decodeSegment,
+  empty,
+  nextPageTokenProperty,
+  readManagementPageSize,
+} from './route-utils.js';
 import {
   HttpError,
   readJsonObject,
@@ -24,10 +29,6 @@ import { authorizeManagementAction } from './management-authorization.js';
 import {
   catalogServerRuntimeConfig,
 } from '../server/runtime-config.js';
-import {
-  nextPageTokenProperty,
-  readManagementPageSize,
-} from './route-utils.js';
 
 interface MaintenanceManagementContext {
   request: IncomingMessage;

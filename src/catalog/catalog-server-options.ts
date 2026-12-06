@@ -45,6 +45,6 @@ export function createCatalogServerOptions<Catalog extends ServerCatalog>(
       snapshotValidationCache: values.snapshotValidationCache,
     }),
     sqlCatalog: sqlCatalogAdapter(values.catalog, values.fileIO),
-    ...(values.routeOptions ?? {}),
+    ...values.routeOptions,
   };
 }

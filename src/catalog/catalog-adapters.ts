@@ -18,11 +18,11 @@ import type {
 } from 'iceberg-sql';
 import type {
   IcebergCatalogBackend,
+  CatalogTableHandle,
 } from './types.js';
 import type {
   CatalogSqlCatalogWithViews,
 } from './sql/catalog-types.js';
-import type { CatalogTableHandle } from './types.js';
 import {
   markBackendTableLocationOverlapValidation,
   markBackendTableMetadataValidation,
