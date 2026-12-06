@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — 2026-12-05
+## 0.3.0 — 2026-12-06
 
 - Add an [upgrade guide](docs/upgrade-0.3.md) for callback, OIDC subject, and
   table-deletion changes.
@@ -10,7 +10,8 @@
 - Validate custom authorization store contracts when the server starts.
 - Bound metadata reads during REST table registration.
 - Map verified OIDC role claims to catalog roles and namespace subjects by issuer.
-- Check deleted table locations before registration and restoration.
+- Check deleted table locations before registration and restoration, and allow
+  tables to be safely re-registered after unregistration.
 - Recheck metadata whenever its content changes so cache hits match the
   exact metadata version being validated.
 - Improve request cancellation, streaming, authorization, and metadata commit handling.

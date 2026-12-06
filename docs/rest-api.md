@@ -88,6 +88,8 @@ Backends that support unregistration advertise
 `POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/unregister`. This
 removes the table name from the catalog and returns its metadata and location;
 the metadata and data files remain in storage.
+To register the table again, use its original name and the returned
+`metadata-location` with `POST /v1/{prefix}/namespaces/{namespace}/register`.
 
 ## Recover deleted tables and views
 
