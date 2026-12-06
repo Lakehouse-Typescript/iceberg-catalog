@@ -11,6 +11,8 @@
 - Bound metadata reads during REST table registration.
 - Map verified OIDC role claims to catalog roles and namespace subjects by issuer.
 - Check deleted table locations before registration and restoration.
+- Recheck metadata whenever its content changes so cache hits match the
+  exact metadata version being validated.
 - Improve request cancellation, streaming, authorization, and metadata commit handling.
 - Expand server, authorization, SQL, and operations documentation and scenarios.
 
