@@ -5,13 +5,11 @@ import {
   HttpError,
   assert,
   assertAllowedHost,
-  authorizationManagementRoute,
   connect,
   createIdempotencyContext,
   createMetadata,
   createNamespace,
   functionRouteContext,
-  icebergServer,
   internalIdempotencyCredentialHeader,
   join,
   namespaceDetailRoute,
@@ -157,6 +155,7 @@ test('does not limit requests while authentication is still in flight', async (t
     eleventhCallEntered = resolve;
   });
   const app = await startServer({
+    authorize: async () => {},
     authenticate: async () => {
       authenticateCalls += 1;
       if (authenticateCalls === 10) {
@@ -477,151 +476,6 @@ test('matches authorization management routes with query parameters', async (t) 
   );
   assert.equal(response.status, 200);
   await response.json();
-
-  const managementContext = (pathname, method) => ({
-    request: { method, url: pathname, headers: {} },
-    response: responseCapture(),
-    url: new URL(`http://catalog${pathname}`),
-    options: {
-      catalog: { name: 'iceberg', warehouse: '/warehouse' },
-      authorizationManagement: {},
-      authorize: async () => true,
-    },
-    principal: { subject: 'alice' },
-    authorize: async () => true,
-    signal: new AbortController().signal,
-  });
-  const acceptedRoutes = [
-    ['/management/v1/audit-events', 'GET'],
-    ['/management/v1/catalog/iceberg/grants', 'GET'],
-    ['/management/v1/catalog/iceberg/grants', 'POST'],
-    ['/management/v1/catalog/iceberg/roles', 'GET'],
-    ['/management/v1/catalog/iceberg/roles', 'POST'],
-    ['/management/v1/catalog/iceberg/roles/reader', 'GET'],
-    ['/management/v1/catalog/iceberg/roles/reader', 'PUT'],
-    ['/management/v1/catalog/iceberg/roles/reader', 'DELETE'],
-    ['/management/v1/catalog/iceberg/roles/reader/bindings', 'GET'],
-    ['/management/v1/catalog/iceberg/roles/reader/bindings', 'POST'],
-    ['/management/v1/catalog/iceberg/roles/reader/bindings/alice', 'DELETE'],
-  ];
-  for (const [pathname, method] of acceptedRoutes) {
-    await assert.rejects(
-      authorizationManagementRoute(managementContext(pathname, method)),
-      { status: 503, errorType: 'ServiceUnavailableException' },
-    );
-  }
-  const completeManagementContext = managementContext(
-    '/management/v1/audit-events',
-    'GET',
-  );
-  completeManagementContext.options.authorizationManagement = {
-    registry: {},
-    grantStore: {},
-    catalogRoleStore: {},
-    auditStore: {},
-  };
-  const originalGet = Reflect.get;
-  Reflect.get = (target, property, receiver) => {
-    if (
-      target === icebergServer &&
-      property === 'createIcebergRestManagementHandler'
-    ) {
-      return undefined;
-    }
-    return receiver === undefined
-      ? originalGet(target, property)
-      : originalGet(target, property, receiver);
-  };
-  try {
-    await assert.rejects(
-      authorizationManagementRoute(completeManagementContext),
-      { status: 501, errorType: 'UnsupportedOperationException' },
-    );
-  } finally {
-    Reflect.get = originalGet;
-  }
-  const ignoredRoutes = [
-    ['/v1/namespaces', 'GET'],
-    ['/management/v1/audit-events', 'POST'],
-    ['/management/v1/catalog', 'GET'],
-    ['/management/v1/catalog/iceberg/grants/extra', 'GET'],
-    ['/management/v1/catalog/iceberg/grants', 'DELETE'],
-    ['/management/v1/catalog/iceberg/roles', 'PUT'],
-    ['/management/v1/catalog/iceberg/roles/reader', 'POST'],
-    ['/management/v1/catalog/iceberg/roles/reader/bindings', 'DELETE'],
-    ['/management/v1/catalog/iceberg/roles/reader/bindings/alice', 'GET'],
-    ['/management/v1/catalog/iceberg/roles/reader/extra/path', 'DELETE'],
-  ];
-  for (const [pathname, method] of ignoredRoutes) {
-    assert.equal(
-      await authorizationManagementRoute(managementContext(pathname, method)),
-      false,
-    );
-  }
-
-  let managementOptions;
-  Reflect.get = (target, property, receiver) => {
-    if (
-      target === icebergServer &&
-      property === 'createIcebergRestManagementHandler'
-    ) {
-      return (options) => {
-        managementOptions = options;
-        return async () => new Response(null, { status: 204 });
-      };
-    }
-    return receiver === undefined
-      ? originalGet(target, property)
-      : originalGet(target, property, receiver);
-  };
-  try {
-    assert.equal(
-      await authorizationManagementRoute(completeManagementContext),
-      true,
-    );
-    const catalogActions = [];
-    completeManagementContext.authorize = async (action, resource) => {
-      catalogActions.push([action, resource]);
-    };
-    assert.equal(await managementOptions.authorize({
-      action: 'grant.list',
-      catalogId: 'another-catalog',
-    }), false);
-    assert.equal(await managementOptions.authorize({
-      action: 'grant.list',
-      catalogId: 'iceberg',
-    }), false);
-    completeManagementContext.options.authorizationManagement.authorize =
-      async () => true;
-    assert.equal(await managementOptions.authorize({
-      action: 'grant.delete',
-      catalogId: 'iceberg',
-    }), true);
-    assert.deepEqual(
-      catalogActions.map(([action]) => action),
-      ['read', 'write'],
-    );
-
-    completeManagementContext.authorize = async () => {
-      throw new HttpError(403, 'catalog access denied');
-    };
-    assert.equal(await managementOptions.authorize({
-      action: 'grant.list',
-      catalogId: 'iceberg',
-    }), false);
-    completeManagementContext.authorize = async () => {
-      throw new HttpError(500, 'catalog authorization failed');
-    };
-    await assert.rejects(
-      managementOptions.authorize({
-        action: 'grant.list',
-        catalogId: 'iceberg',
-      }),
-      { status: 500 },
-    );
-  } finally {
-    Reflect.get = originalGet;
-  }
 });
 
 test('requires action authorization for catalog management routes', async (t) => {

@@ -580,7 +580,7 @@ test('authorizes SQL table transactions for missing and existing tables', async 
       schema,
       async (transaction) => workCalls.push(transaction),
     );
-    assert.equal(published, table);
+    assert.deepEqual(published, table);
     assert.deepEqual(workCalls, [{ active: true }]);
     assert.equal(transactions.length, 1);
     assert.equal(

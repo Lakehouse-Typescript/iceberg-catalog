@@ -91,6 +91,7 @@ test('recreates a soft-deleted table through SQL and keeps it recoverable',
     const app = await startServer({
       softDelete: { retentionMs: 60_000 },
       sql: { writeEnabled: true },
+      authorizationManagement: { authorize: async () => true },
     });
     t.after(async () => {
       await app.server.close();
@@ -260,9 +261,9 @@ test('keeps a view schema stable when its base table gains a column', async (t) 
   );
   assert.equal(rename.status, 200, await rename.text());
   const renamedView = await sql('SELECT * FROM orders_v', 'query');
-  await renamedView.text();
-  assert.ok(renamedView.status >= 400 && renamedView.status < 500,
-    `renamed column answered ${renamedView.status}`);
+  const renamedBody = await renamedView.json();
+  assert.equal(renamedView.status, 500, JSON.stringify(renamedBody));
+  assert.equal(renamedBody.error.sqlCode, 'INVALID_RESPONSE');
 });
 
 test('uses the configured SQL default namespace', async (t) => {

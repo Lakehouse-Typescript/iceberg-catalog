@@ -191,10 +191,12 @@ import {
   assertViewStorageLocations,
   loadViewHandle,
   namespaceLocation as viewNamespaceLocation,
-  sameIdentifier,
-  sameNamespace,
   validatePublishedView,
 } from '../../dist/catalog/rest/view-security.js';
+import {
+  sameIdentifier,
+  sameNamespace,
+} from '../../dist/catalog/identifier-utils.js';
 
 
 
@@ -483,6 +485,7 @@ export function functionRouteContext(catalog, path, options = {}) {
       idempotency: undefined,
       idempotencyRequest: undefined,
       serverRestHandler: undefined,
+      trackWork: (work) => work,
       onError: () => {},
     },
   };
