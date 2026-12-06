@@ -10,6 +10,7 @@ import type {
   CatalogIdempotencyContext,
   PreparedIdempotencyRequest,
 } from './idempotency.js';
+import type { CatalogServerRuntimeConfig } from '../server/runtime-config.js';
 
 export type CatalogServerRestHandler = (
   request: Request,
@@ -21,6 +22,7 @@ export interface NamespaceRouteContext {
   request: IncomingMessage;
   response: HttpResponseWriter;
   options: IcebergServerOptions;
+  runtimeConfig?: CatalogServerRuntimeConfig;
   pageSnapshots: PageSnapshotCache;
   url: URL;
   path: string[];

@@ -1,10 +1,7 @@
-import type { IcebergServerOptions } from './types.js';
-
-const defaultHttpRequestBodyBytes = 4 * 1024 * 1024;
+import type { CatalogServerRuntimeConfig } from './server/runtime-config.js';
 
 export function httpRequestBodyLimit(
-  options: Pick<IcebergServerOptions, 'limits'>,
+  runtimeConfig: CatalogServerRuntimeConfig,
 ): number {
-  return options.limits?.http?.maxRequestBodyBytes ??
-    defaultHttpRequestBodyBytes;
+  return runtimeConfig.http.maxRequestBodyBytes;
 }

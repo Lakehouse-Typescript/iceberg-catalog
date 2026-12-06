@@ -226,7 +226,9 @@ class FetchIncomingMessage extends IncomingMessage {
     super(socket);
     this.method = request.method;
     this.url = `${url.pathname}${url.search}`;
-    this.headers = Object.fromEntries(request.headers);
+    const headers = Object.fromEntries(request.headers);
+    headers.host ??= url.host;
+    this.headers = headers;
     this.complete = request.body === null;
     this.bodyReader = request.body?.getReader();
     if (this.bodyReader === undefined) {

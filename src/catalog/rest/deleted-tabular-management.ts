@@ -1,5 +1,7 @@
 import type { DeletedCatalogTabular } from 'iceberg-typescript/sql';
 import type { CatalogPrincipal } from '../types.js';
+import type { CatalogServerRuntimeConfig } from
+  '../server/runtime-config.js';
 import type { NamespaceRouteContext } from './context.js';
 import { localFileIO } from 'iceberg-typescript/storage';
 import {
@@ -26,6 +28,9 @@ import {
   readManagementPageSize,
 } from './route-utils.js';
 import { authorizeManagementAction } from './management-authorization.js';
+import {
+  catalogServerRuntimeConfig,
+} from '../server/runtime-config.js';
 
 const maximumPurgeBatchSize = 1000;
 const maximumRestoreLookupPages = 100_000;
@@ -33,7 +38,10 @@ const maximumRestoreLookupPages = 100_000;
 type DeletedTabularManagementContext = Pick<
   NamespaceRouteContext,
   'request' | 'response' | 'url' | 'options' | 'authorize' | 'signal'
-> & { principal: CatalogPrincipal };
+> & {
+  principal: CatalogPrincipal;
+  runtimeConfig?: CatalogServerRuntimeConfig;
+};
 
 export async function deletedTabularManagementRoute(
   context: DeletedTabularManagementContext,
@@ -116,7 +124,10 @@ async function purgeExpiredDeletedTabulars(
   }
   const body = await readJsonObject(
     context.request,
-    httpRequestBodyLimit(context.options),
+    httpRequestBodyLimit(catalogServerRuntimeConfig(
+      context.options,
+      context.runtimeConfig,
+    )),
     'Expected a purge request object',
     false,
     context.signal,

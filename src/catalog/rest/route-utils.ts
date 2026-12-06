@@ -14,6 +14,11 @@ import { isRecord, isStringArray } from '../../shared/value-utils.js';
 import { assertSafeIdentifier } from '../locations.js';
 import { catalogFunctions } from '../function-capability.js';
 import { catalogViews } from '../view-capability.js';
+import type { CatalogServerRuntimeConfig } from
+  '../server/runtime-config.js';
+import {
+  catalogServerRuntimeConfig,
+} from '../server/runtime-config.js';
 export { sameIdentifier, sameNamespace } from '../identifier-utils.js';
 
 export const defaultNamespaceSeparator = '\x1f';
@@ -356,9 +361,15 @@ export function empty(response: HttpResponseWriter, status = 204): void {
 export function sendConfig(
   response: HttpResponseWriter,
   options: IcebergServerOptions,
+  resolvedConfig?: CatalogServerRuntimeConfig,
 ): void {
+  const runtimeConfig = catalogServerRuntimeConfig(options, resolvedConfig);
   let cached = cachedConfigResponses.get(options);
-  if (!cached || !matchesConfigResponseSignature(cached.signature, options)) {
+  if (!cached || !matchesConfigResponseSignature(
+    cached.signature,
+    options,
+    runtimeConfig,
+  )) {
     const payload = {
       overrides: options.prefix ? { prefix: options.prefix } : {},
       ...(options.idempotency && {
@@ -368,8 +379,8 @@ export function sendConfig(
       defaults: {
         'namespace-separator': encodeURIComponent(defaultNamespaceSeparator),
         'rest-page-size': String(Math.min(
-          options.limits?.rest?.defaultPageSize ?? 100,
-          options.limits?.rest?.maxPageSize ?? 1000,
+          runtimeConfig.rest.defaultPageSize,
+          runtimeConfig.rest.maxPageSize,
         )),
         ...(options.scanPlanning && {
           'rest-scan-planning.start-snapshot-inclusive': String(
@@ -383,7 +394,7 @@ export function sendConfig(
       endpoints: restEndpoints(options),
     };
     cached = {
-      signature: configResponseSignature(options),
+      signature: configResponseSignature(options, runtimeConfig),
       body: Buffer.from(JSON.stringify(payload)),
     };
     cachedConfigResponses.set(options, cached);
@@ -397,6 +408,7 @@ export function sendConfig(
 
 function configResponseSignature(
   options: IcebergServerOptions,
+  runtimeConfig: CatalogServerRuntimeConfig,
 ): ConfigResponseSignature {
   const scanPlanning = options.scanPlanning || undefined;
   return {
@@ -404,8 +416,8 @@ function configResponseSignature(
     hasIdempotency: options.idempotency !== undefined,
     idempotencyLifetime: options.idempotency?.keyLifetime ?? 'PT30M',
     pageSize: Math.min(
-      options.limits?.rest?.defaultPageSize ?? 100,
-      options.limits?.rest?.maxPageSize ?? 1000,
+      runtimeConfig.rest.defaultPageSize,
+      runtimeConfig.rest.maxPageSize,
     ),
     hasScanPlanning: scanPlanning !== undefined,
     startSnapshotInclusive: scanPlanning?.startSnapshotInclusive ?? true,
@@ -425,9 +437,14 @@ function configResponseSignature(
 function matchesConfigResponseSignature(
   signature: ConfigResponseSignature,
   options: IcebergServerOptions,
+  runtimeConfig: CatalogServerRuntimeConfig,
 ): boolean {
   const scanPlanning = options.scanPlanning || undefined;
   return matchesConfigRequestSettings(signature, options, scanPlanning) &&
+    signature.pageSize === Math.min(
+      runtimeConfig.rest.defaultPageSize,
+      runtimeConfig.rest.maxPageSize,
+    ) &&
     matchesConfigServiceFeatures(signature, options) &&
     matchesConfigCatalogCapabilities(signature, options);
 }
@@ -444,10 +461,6 @@ function matchesConfigRequestSettings(
     signature.hasIdempotency === (options.idempotency !== undefined) &&
     signature.idempotencyLifetime ===
       (options.idempotency?.keyLifetime ?? 'PT30M') &&
-    signature.pageSize === Math.min(
-      options.limits?.rest?.defaultPageSize ?? 100,
-      options.limits?.rest?.maxPageSize ?? 1000,
-    ) &&
     signature.hasScanPlanning === (scanPlanning !== undefined) &&
     signature.startSnapshotInclusive ===
       (scanPlanning?.startSnapshotInclusive ?? true) &&

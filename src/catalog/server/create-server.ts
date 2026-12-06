@@ -15,6 +15,9 @@ import type {
 } from '../types.js';
 import { resourceGrantOperations } from '../access-control.js';
 import { httpRequestBodyLimit } from '../request-limits.js';
+import {
+  resolveCatalogServerRuntimeConfig,
+} from './runtime-config.js';
 import type { IcebergMultiWarehouseServerOptions } from
   '../multi-warehouse-types.js';
 import { validateServerOptions } from './config.js';
@@ -51,6 +54,7 @@ export type { ResourceAuthorizer } from '../types.js';
 
 function createCatalogRestHandler(
   options: IcebergServerOptions,
+  runtimeConfig: ReturnType<typeof resolveCatalogServerRuntimeConfig>,
   restCatalog: IcebergRestServerCatalog | undefined,
   scanPlanning: IcebergServerOptions['scanPlanning'],
 ): CatalogServerRestHandler | undefined {
@@ -67,7 +71,7 @@ function createCatalogRestHandler(
     );
     const restOptions: IcebergRestServerOptions = {
       ...(options.prefix && { prefix: options.prefix }),
-      maxRequestBytes: httpRequestBodyLimit(options),
+      maxRequestBytes: httpRequestBodyLimit(runtimeConfig),
       authorize: restAuthorizer,
       resolvePrincipal: () => ({
         id: authorize.principal?.subject ?? 'anonymous',
@@ -129,6 +133,7 @@ function prepareCatalogRuntime(
   ],
 ): PreparedCatalogRuntime {
   validateServerOptions(suppliedOptions);
+  const runtimeConfig = resolveCatalogServerRuntimeConfig(suppliedOptions);
   const catalogLocationLock = suppliedOptions.locking?.catalogLocation ??
     suppliedOptions.catalogLocationLock;
   const catalogLocationLockSet = suppliedOptions.locking?.catalogLocationSet ??
@@ -138,13 +143,12 @@ function prepareCatalogRuntime(
     ...(catalogLocationLock && { catalogLocationLock }),
     ...(catalogLocationLockSet && { catalogLocationLockSet }),
   };
-  const requestTimeoutMs = options.limits?.http?.requestTimeoutMs ??
-    120_000;
-  const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 30_000;
+  const requestTimeoutMs = runtimeConfig.http.requestTimeoutMs;
+  const shutdownTimeoutMs = runtimeConfig.shutdownTimeoutMs;
   const validateTable = createTableMetadataValidator(
     options.catalog.warehouse,
     options.fileIO ?? localFileIO,
-    options.limits?.metadata?.maxValidatedSnapshots,
+    runtimeConfig.metadata.maxValidatedSnapshots,
     options.snapshotValidationCache,
     options.catalog,
   );
@@ -160,11 +164,13 @@ function prepareCatalogRuntime(
     : undefined;
   const serverRestHandler = createCatalogRestHandler(
     options,
+    runtimeConfig,
     restCatalog,
     scanPlanning,
   );
   const requestContext = createRequestContext(
     options,
+    runtimeConfig,
     state,
     requestTimeoutMs,
     validateTable,
@@ -315,7 +321,8 @@ function prepareMultiWarehouseRuntimes(
     serverOptions.catalog);
   const maximumSqlRequests = Math.min(
     ...entries.map(([, serverOptions]) =>
-      serverOptions.limits?.sql?.maxConcurrentRequests ?? 8),
+      resolveCatalogServerRuntimeConfig(serverOptions)
+        .sql.maxConcurrentRequests),
   );
   const sqlAdmission = createSqlAdmissionCoordinator(maximumSqlRequests);
   for (const [id, serverOptions] of entries) {

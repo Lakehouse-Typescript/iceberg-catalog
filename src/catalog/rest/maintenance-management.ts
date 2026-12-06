@@ -10,6 +10,8 @@ import type {
   IcebergServerOptions,
   ResourceAuthorizer,
 } from '../types.js';
+import type { CatalogServerRuntimeConfig } from
+  '../server/runtime-config.js';
 import { decodeSegment, empty } from './route-utils.js';
 import {
   HttpError,
@@ -20,6 +22,9 @@ import { isRecord, isStringArray } from '../../shared/value-utils.js';
 import { httpRequestBodyLimit } from '../request-limits.js';
 import { authorizeManagementAction } from './management-authorization.js';
 import {
+  catalogServerRuntimeConfig,
+} from '../server/runtime-config.js';
+import {
   nextPageTokenProperty,
   readManagementPageSize,
 } from './route-utils.js';
@@ -29,6 +34,7 @@ interface MaintenanceManagementContext {
   response: HttpResponseWriter;
   url: URL;
   options: IcebergServerOptions;
+  runtimeConfig?: CatalogServerRuntimeConfig;
   principal: CatalogPrincipal;
   authorize: ResourceAuthorizer;
   signal: AbortSignal;
@@ -43,7 +49,10 @@ async function readMaintenancePolicyTarget(
 }> {
   const body = await readJsonObject(
     context.request,
-    httpRequestBodyLimit(context.options),
+    httpRequestBodyLimit(catalogServerRuntimeConfig(
+      context.options,
+      context.runtimeConfig,
+    )),
     'Expected a maintenance policy object',
     false,
     context.signal,
@@ -198,7 +207,10 @@ async function resolveMaintenancePolicies(
 ): Promise<void> {
   const body = await readJsonObject(
     context.request,
-    httpRequestBodyLimit(context.options),
+    httpRequestBodyLimit(catalogServerRuntimeConfig(
+      context.options,
+      context.runtimeConfig,
+    )),
     'Expected a policy resolution object',
     false,
     context.signal,
@@ -228,6 +240,7 @@ async function maintenanceTaskStats(
   context.signal.throwIfAborted();
   sendManagementJson(context, taskQueueStatsJson(await getStats.call(
     context.options.catalog,
+    { signal: context.signal },
   )));
 }
 

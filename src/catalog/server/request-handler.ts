@@ -257,7 +257,11 @@ async function dispatchRequest(
       request.method === 'GET' && url.pathname === '/v1/config' &&
       !hasResourceAuthorization(activeOptions)
     ) {
-      sendConfig(response, activeOptions);
+      sendConfig(
+        response,
+        activeOptions,
+        activeContext.runtimeConfig,
+      );
       return;
     }
     const authorize = !hasResourceAuthorization(activeOptions) &&

@@ -13,6 +13,10 @@ import { canonicalStorageLocation } from '../locations.js';
 import { HttpError } from '../../shared/http-utils.js';
 import { isRecord, isStringArray } from '../../shared/value-utils.js';
 import {
+  defaultMaximumRestPageSize,
+  defaultRestPageSize,
+} from '../server/runtime-config.js';
+import {
   backendPageToken,
   createPageTokenKey,
   pageToken,
@@ -25,9 +29,6 @@ const maximumPageSnapshots = 64;
 const maximumCachedPageEntries = 100_000;
 const maximumCachedPageBytes = 16 * 1024 * 1024;
 const pageSnapshotLifetimeMs = 5 * 60_000;
-const defaultPageSize = 100;
-const maximumPageSize = 1000;
-
 interface PageSnapshot {
   context: string;
   values: readonly unknown[];
@@ -158,9 +159,9 @@ function pageSize(
   rawPageSize: string | null,
   limits: CatalogRestLimits | undefined,
 ): number {
-  const maximum = limits?.maxPageSize ?? maximumPageSize;
+  const maximum = limits?.maxPageSize ?? defaultMaximumRestPageSize;
   if (rawPageSize === null) {
-    return Math.min(limits?.defaultPageSize ?? defaultPageSize, maximum);
+    return Math.min(limits?.defaultPageSize ?? defaultRestPageSize, maximum);
   }
   const parsedPageSize = Number(rawPageSize);
   if (!Number.isSafeInteger(parsedPageSize) || parsedPageSize < 1) {

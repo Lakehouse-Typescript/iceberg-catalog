@@ -35,6 +35,7 @@ export async function dispatchRestRoute(
   const activeOptions = activeContext.options;
   const handled = await handleRestRequest(request, response, {
     options: activeOptions,
+    runtimeConfig: activeContext.runtimeConfig,
     url,
     pageSnapshots: activeContext.pageSnapshots,
     signal,
@@ -46,7 +47,7 @@ export async function dispatchRestRoute(
     idempotencyRequest: await prepareIdempotencyRequest(
       request,
       activeContext.idempotency,
-      httpRequestBodyLimit(activeOptions),
+      httpRequestBodyLimit(activeContext.runtimeConfig),
       signal,
       identity.subject,
     ),

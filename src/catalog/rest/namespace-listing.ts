@@ -9,6 +9,9 @@ import type {
 import type { NamespaceRouteContext } from './context.js';
 import { identifierKey, noSuchResource } from './route-utils.js';
 import {
+  catalogServerRuntimeConfig,
+} from '../server/runtime-config.js';
+import {
   catalogPageContext,
   isTableIdentifier,
   paginated,
@@ -20,11 +23,11 @@ interface NamespaceResourceListing {
   context: NamespaceRouteContext;
   namespace: Namespace;
   listing: 'tables' | 'views' | 'functions';
-  resourceKind?: NamespaceResourceKind;
+  resourceKind?: NamespaceResourceKind | undefined;
   loadValues: () => CatalogAwaitable<readonly TableIdentifier[]>;
-  loadPage?: (
+  loadPage?: ((
     request: CatalogPageRequest,
-  ) => CatalogAwaitable<CatalogPage<TableIdentifier>>;
+  ) => CatalogAwaitable<CatalogPage<TableIdentifier>>) | undefined;
 }
 
 interface NamespaceResourcePage {
@@ -63,7 +66,7 @@ export function namespaceResourcePage({
     loadPage
       ? (request) => loadNamespaceResources(() => loadPage(request))
       : undefined,
-    options.limits?.rest,
+    catalogServerRuntimeConfig(options, context.runtimeConfig).rest,
   );
 }
 

@@ -10,9 +10,11 @@ import { createIdempotencyContext } from '../rest/idempotency.js';
 import type { CatalogIdempotencyContext } from '../rest/idempotency.js';
 import type { ServerRuntimeState } from './state.js';
 import type { WarehouseRouteContext } from './warehouse-routing.js';
+import type { CatalogServerRuntimeConfig } from './runtime-config.js';
 
 export interface RequestContext {
   options: IcebergServerOptions;
+  runtimeConfig: CatalogServerRuntimeConfig;
   healthCatalogs: readonly IcebergServerOptions['catalog'][];
   state: ServerRuntimeState;
   validateTable: TableMetadataValidator;
@@ -36,6 +38,7 @@ export interface RequestContext {
 
 export function createRequestContext(
   options: IcebergServerOptions,
+  runtimeConfig: CatalogServerRuntimeConfig,
   state: ServerRuntimeState,
   requestTimeoutMs: number,
   validateTable: TableMetadataValidator,
@@ -48,6 +51,7 @@ export function createRequestContext(
 ): RequestContext {
   return {
     options,
+    runtimeConfig,
     healthCatalogs,
     state,
     requestTimeoutMs,

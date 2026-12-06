@@ -7,7 +7,6 @@ import {
   tableLocationLockKey,
 } from '../locations.js';
 import {
-  HttpError,
   readJsonObject,
   sendJson,
   stringMap,
@@ -23,6 +22,9 @@ import {
   paginated,
 } from './pagination.js';
 import { runIdempotentMutation } from './idempotency.js';
+import {
+  catalogServerRuntimeConfig,
+} from '../server/runtime-config.js';
 import {
   nextPageTokenProperty,
   namespaceBody,
@@ -103,7 +105,7 @@ async function listNamespaces(context: NamespaceRouteContext): Promise<void> {
           }
         }
       : undefined,
-    options.limits?.rest,
+    catalogServerRuntimeConfig(options, context.runtimeConfig).rest,
   );
   sendJson(response, 200, {
     namespaces: page.values,

@@ -99,14 +99,12 @@ function sqlRouteConfiguration(context: RequestContext): SqlRouteConfiguration {
       'ServiceUnavailableException',
     );
   }
-  const sqlLimits = options.limits?.sql;
-  const inheritedRequestLimit = sqlLimits?.maxRequestBodyBytes ??
-    options.limits?.http?.maxRequestBodyBytes;
+  const runtimeSql = context.runtimeConfig.sql;
   return {
     catalog: options.sqlCatalog,
-    maximumSqlRequests: sqlLimits?.maxConcurrentRequests ?? 8,
-    maximumQueuedSqlRequests: sqlLimits?.maxQueuedRequests ?? 32,
-    maximumRequestBytes: inheritedRequestLimit ?? 1024 * 1024,
+    maximumSqlRequests: runtimeSql.maxConcurrentRequests,
+    maximumQueuedSqlRequests: runtimeSql.maxQueuedRequests,
+    maximumRequestBytes: runtimeSql.maxRequestBodyBytes,
     settings: {
       ...(options.sql?.writeEnabled !== undefined && {
         writeEnabled: options.sql.writeEnabled,
@@ -114,10 +112,10 @@ function sqlRouteConfiguration(context: RequestContext): SqlRouteConfiguration {
       ...(options.sql?.defaultNamespace !== undefined && {
         defaultNamespace: options.sql.defaultNamespace,
       }),
-      ...(sqlLimits?.query && { limits: sqlLimits.query }),
-      timeoutMs: sqlLimits?.timeoutMs ?? 30_000,
-      ...(inheritedRequestLimit !== undefined && {
-        maxRequestBytes: inheritedRequestLimit,
+      ...(runtimeSql.query && { limits: runtimeSql.query }),
+      timeoutMs: runtimeSql.timeoutMs,
+      ...(runtimeSql.maxRequestBytes !== undefined && {
+        maxRequestBytes: runtimeSql.maxRequestBytes,
       }),
     },
   };

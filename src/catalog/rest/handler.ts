@@ -38,6 +38,7 @@ export type { PageSnapshotCache };
 
 export interface RestRequestContext {
   options: IcebergServerOptions;
+  runtimeConfig: NonNullable<NamespaceRouteContext['runtimeConfig']>;
   url: URL;
   pageSnapshots: PageSnapshotCache;
   signal: AbortSignal;
@@ -62,7 +63,7 @@ export async function handleRestRequest(
       if (hasResourceAuthorization(context.options)) {
         await context.authorize('read', { kind: 'catalog' });
       }
-      sendConfig(response, context.options);
+      sendConfig(response, context.options, context.runtimeConfig);
       return true;
     }
     if (context.options.authorizationManagement) {
@@ -71,6 +72,7 @@ export async function handleRestRequest(
         response,
         url: context.url,
         options: context.options,
+        runtimeConfig: context.runtimeConfig,
         principal: context.principal,
         authorize: context.authorize,
         signal: context.signal,
@@ -87,6 +89,7 @@ export async function handleRestRequest(
         response,
         url: context.url,
         options: context.options,
+        runtimeConfig: context.runtimeConfig,
         principal: context.principal,
         authorize: context.authorize,
         signal: context.signal,
@@ -122,7 +125,7 @@ async function handleParsedRoute(
 ): Promise<boolean> {
   const { options } = context;
   const path = withPrefix(unprefixedPath, options.prefix);
-  const maximumBytes = httpRequestBodyLimit(options);
+  const maximumBytes = httpRequestBodyLimit(context.runtimeConfig);
   if (path[0] === 'sql' && request.method === 'POST') {
     return false;
   }
@@ -130,6 +133,7 @@ async function handleParsedRoute(
     request,
     response,
     options,
+    runtimeConfig: context.runtimeConfig,
     pageSnapshots: context.pageSnapshots,
     url,
     path,

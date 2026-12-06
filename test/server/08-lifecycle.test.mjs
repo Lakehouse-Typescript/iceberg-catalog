@@ -56,6 +56,21 @@ test('supports idempotent close and request metrics', async (t) => {
   failedMetrics(500, 2, true);
 });
 
+test('serves catalog requests through the Fetch handler', async (t) => {
+  const app = await startServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+
+  const response = await app.server.fetch(
+    new Request(`${app.base}/v1/namespaces`, { headers: app.headers }),
+  );
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { namespaces: [] });
+});
+
 test('aggregates shutdown resource failures and runs additional cleanup once', async () => {
   const catalogFailure = new Error('catalog close failed');
   const cacheFailure = new Error('cache close failed');
