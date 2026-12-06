@@ -5,13 +5,11 @@ import {
 } from 'iceberg-typescript/sql';
 import { IcebergError } from 'iceberg-typescript';
 import type { PostgreSQLPool } from 'iceberg-typescript/sql';
-import {
-  runCatalogMaintenanceWorker as runIcebergCatalogMaintenanceWorker,
-  runDeletedTabularPurgeWorker as runIcebergDeletedTabularPurgeWorker,
-} from 'iceberg-typescript/maintenance';
+import * as icebergMaintenance from 'iceberg-typescript/maintenance';
 import type {
   CatalogMaintenanceWorkerCatalog,
   CatalogMaintenanceWorkerOptions as IcebergCatalogMaintenanceWorkerOptions,
+  CatalogTaskWorkerOptions as IcebergTaskWorkerOptions,
   DeletedTabularPurgeWorkerCatalog,
 } from 'iceberg-typescript/maintenance';
 import { localFileIO } from 'iceberg-typescript/storage';
@@ -24,21 +22,58 @@ import type { LocationChecker } from './locations.js';
 export type CatalogMaintenanceWorkerOptions =
   IcebergCatalogMaintenanceWorkerOptions;
 
+type CatalogMaintenanceRunner<Catalog, Options> = (
+  catalog: Catalog,
+  options?: Options,
+) => Promise<void>;
+
+function isCatalogMaintenanceRunner<Catalog, Options>(
+  value: unknown,
+): value is CatalogMaintenanceRunner<Catalog, Options> {
+  return typeof value === 'function';
+}
+
 async function runMaintenanceWorker(
   catalog: CatalogMaintenanceWorkerCatalog & { readonly warehouse: string },
   options: CatalogMaintenanceWorkerOptions | undefined,
 ): Promise<void> {
+  const runWorker: unknown = Reflect.get(
+    icebergMaintenance,
+    'runCatalogMaintenanceWorker',
+  );
+  if (
+    !isCatalogMaintenanceRunner<
+      CatalogMaintenanceWorkerCatalog,
+      CatalogMaintenanceWorkerOptions
+    >(runWorker)
+  ) {
+    throw new IcebergError(
+      'UNSUPPORTED_FEATURE',
+      'Catalog maintenance workers require a newer ' +
+        'iceberg-typescript dependency',
+    );
+  }
+  const runDeletedTabularPurgeWorker: unknown = Reflect.get(
+    icebergMaintenance,
+    'runDeletedTabularPurgeWorker',
+  );
   const controller = new AbortController();
   const signal = options?.signal
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
   const workerOptions = { ...options, signal };
   const runners: (() => Promise<void>)[] = [
-    () => runIcebergCatalogMaintenanceWorker(catalog, workerOptions),
+    () => runWorker(catalog, workerOptions),
   ];
-  if (hasDeletedTabularPurge(catalog)) {
+  if (
+    isCatalogMaintenanceRunner<
+      DeletedTabularPurgeWorkerCatalog,
+      IcebergTaskWorkerOptions
+    >(runDeletedTabularPurgeWorker) &&
+    hasDeletedTabularPurge(catalog)
+  ) {
     runners.push(() =>
-      runIcebergDeletedTabularPurgeWorker(catalog, workerOptions)
+      runDeletedTabularPurgeWorker(catalog, workerOptions)
     );
   }
   try {
