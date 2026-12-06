@@ -84,9 +84,9 @@ Configure SQL engine query limits through `limits.sql.query` in TypeScript.
 Set `limits.rest.maxTransactionTables` to choose the maximum table count in
 one atomic transaction; it defaults to 100.
 
-Snapshot validation dependencies stay warm for five minutes on local storage
-and 30 seconds on remote storage. Repeated table loads during those windows
-reuse the validated manifest versions.
+Snapshot validation dependencies stay warm for five minutes on local and
+remote storage. Repeated table loads during those windows reuse the validated
+manifest versions.
 
 ## PostgreSQL and cloud storage
 
@@ -136,7 +136,10 @@ docker compose -f iceberg-catalog/compose.yaml up --build
 ```
 
 The example serves the catalog on port `8181`, MinIO's S3 API on `9000`, and
-Prometheus metrics on `9090`.
+Prometheus metrics on `9090`. Published ports bind to `127.0.0.1` by default,
+and containers on the Compose network can reach the catalog at
+`http://catalog:8181`. Set `ICEBERG_COMPOSE_BIND_ADDRESS` before starting
+Compose to publish the ports on another host address.
 
 ## Multiple warehouses
 

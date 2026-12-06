@@ -4,6 +4,7 @@ x-catalog-environment: &catalog-environment
   ICEBERG_DATABASE: postgres://iceberg:iceberg@postgres:5432/iceberg
   ICEBERG_WAREHOUSE: s3://warehouse/
   ICEBERG_HOST: 0.0.0.0
+  ICEBERG_ALLOWED_HOSTS: catalog,localhost,127.0.0.1
   ICEBERG_BEARER_TOKEN: ${ICEBERG_BEARER_TOKEN:?Set a random 32-byte ICEBERG_BEARER_TOKEN}
   ICEBERG_S3_ENDPOINT: http://minio:9000
   ICEBERG_S3_PATH_STYLE: "true"
@@ -21,7 +22,7 @@ services:
       POSTGRES_USER: iceberg
       POSTGRES_PASSWORD: iceberg
     ports:
-      - "5432:5432"
+      - "${ICEBERG_COMPOSE_BIND_ADDRESS:-127.0.0.1}:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -37,8 +38,8 @@ services:
       MINIO_ROOT_PASSWORD: iceberg-secret
       MINIO_DEFAULT_BUCKETS: warehouse
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${ICEBERG_COMPOSE_BIND_ADDRESS:-127.0.0.1}:9000:9000"
+      - "${ICEBERG_COMPOSE_BIND_ADDRESS:-127.0.0.1}:9001:9001"
     volumes:
       - minio-data:/bitnami/minio/data
     healthcheck:
@@ -60,8 +61,8 @@ services:
       minio:
         condition: service_healthy
     ports:
-      - "8181:8181"
-      - "9090:9090"
+      - "${ICEBERG_COMPOSE_BIND_ADDRESS:-127.0.0.1}:8181:8181"
+      - "${ICEBERG_COMPOSE_BIND_ADDRESS:-127.0.0.1}:9090:9090"
     healthcheck:
       test:
         - CMD
