@@ -5,7 +5,15 @@ import {
 } from 'iceberg-typescript/sql';
 import { IcebergError } from 'iceberg-typescript';
 import type { PostgreSQLPool } from 'iceberg-typescript/sql';
-import * as maintenance from 'iceberg-typescript/maintenance';
+import {
+  runCatalogMaintenanceWorker as runIcebergCatalogMaintenanceWorker,
+  runDeletedTabularPurgeWorker as runIcebergDeletedTabularPurgeWorker,
+} from 'iceberg-typescript/maintenance';
+import type {
+  CatalogMaintenanceWorkerCatalog,
+  CatalogMaintenanceWorkerOptions as IcebergCatalogMaintenanceWorkerOptions,
+  DeletedTabularPurgeWorkerCatalog,
+} from 'iceberg-typescript/maintenance';
 import { localFileIO } from 'iceberg-typescript/storage';
 import type { WritableFileIO } from 'iceberg-typescript/storage';
 import {
@@ -13,83 +21,29 @@ import {
 } from './locations.js';
 import type { LocationChecker } from './locations.js';
 
-interface CatalogMaintenanceTask {
-  id: string;
-  catalogName: string;
-  type: string;
-  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-  payload: unknown;
-  result?: unknown;
-  error?: string;
-  attempts: number;
-  maxAttempts: number;
-  availableAt: number;
-  createdAt: number;
-  updatedAt: number;
-  workerId?: string;
-  leaseExpiresAt?: number;
-}
-
-export interface CatalogMaintenanceWorkerOptions {
-  workerId?: string;
-  leaseMs?: number;
-  pollIntervalMs?: number;
-  idleTimeoutMs?: number;
-  signal?: AbortSignal;
-  taskTypes?: readonly string[];
-  onTaskError?: (
-    task: CatalogMaintenanceTask,
-    error: unknown,
-  ) => void | Promise<void>;
-  scheduleCheckIntervalMs?: number;
-  fullReconcileIntervalMs?: number;
-}
-
-type CatalogMaintenanceRunner = (
-  catalog: object,
-  options?: CatalogMaintenanceWorkerOptions,
-) => unknown;
-
-function isCatalogMaintenanceRunner(
-  value: unknown,
-): value is CatalogMaintenanceRunner {
-  return typeof value === 'function';
-}
+export type CatalogMaintenanceWorkerOptions =
+  IcebergCatalogMaintenanceWorkerOptions;
 
 async function runMaintenanceWorker(
-  catalog: object,
+  catalog: CatalogMaintenanceWorkerCatalog & { readonly warehouse: string },
   options: CatalogMaintenanceWorkerOptions | undefined,
 ): Promise<void> {
-  const runWorker: unknown = Reflect.get(
-    maintenance,
-    'runCatalogMaintenanceWorker',
-  );
-  if (!isCatalogMaintenanceRunner(runWorker)) {
-    throw new IcebergError(
-      'UNSUPPORTED_FEATURE',
-      'Catalog maintenance workers require a newer ' +
-        'iceberg-typescript dependency',
-    );
-  }
-  const runDeletedTabularPurgeWorker: unknown = Reflect.get(
-    maintenance,
-    'runDeletedTabularPurgeWorker',
-  );
-  const runners: CatalogMaintenanceRunner[] = [runWorker];
-  if (
-    isCatalogMaintenanceRunner(runDeletedTabularPurgeWorker) &&
-    typeof Reflect.get(catalog, 'purgeExpiredDeletedTabulars') === 'function'
-  ) {
-    runners.push(runDeletedTabularPurgeWorker);
-  }
   const controller = new AbortController();
   const signal = options?.signal
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
   const workerOptions = { ...options, signal };
+  const runners: (() => Promise<void>)[] = [
+    () => runIcebergCatalogMaintenanceWorker(catalog, workerOptions),
+  ];
+  if (hasDeletedTabularPurge(catalog)) {
+    runners.push(() =>
+      runIcebergDeletedTabularPurgeWorker(catalog, workerOptions)
+    );
+  }
   try {
     const results = await Promise.allSettled(runners.map((runner) =>
-      Promise.resolve().then(() => runner(catalog, workerOptions)).catch(
+      Promise.resolve().then(runner).catch(
         (error: unknown) => {
           controller.abort(error);
           throw error;
@@ -103,6 +57,14 @@ async function runMaintenanceWorker(
   } finally {
     controller.abort();
   }
+}
+
+function hasDeletedTabularPurge(
+  catalog: CatalogMaintenanceWorkerCatalog,
+): catalog is CatalogMaintenanceWorkerCatalog &
+  DeletedTabularPurgeWorkerCatalog {
+  return 'purgeExpiredDeletedTabulars' in catalog &&
+    typeof catalog.purgeExpiredDeletedTabulars === 'function';
 }
 
 function isAsyncIterable(
