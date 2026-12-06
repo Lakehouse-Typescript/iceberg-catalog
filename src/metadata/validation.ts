@@ -1,4 +1,5 @@
 import type { FSWatcher } from 'node:fs';
+import { createHash } from 'node:crypto';
 import type { FileIO } from 'iceberg-typescript/storage';
 import { localFileIO } from 'iceberg-typescript/storage';
 import {
@@ -175,16 +176,25 @@ async function validateTableMetadata(
   signal: AbortSignal | undefined,
   allowMissing: MissingSnapshotPolicy,
 ): Promise<void> {
-  const tableMetadata = assertMetadataValidationInput(
+  const inputMetadata = assertMetadataValidationInput(
     context,
     identifier,
     table,
     signal,
   );
+  const serializedMetadata = stringifyIcebergJson(inputMetadata);
+  const metadataFingerprint = createHash('sha256')
+    .update(serializedMetadata)
+    .digest('base64url');
+  const stableTable: CatalogTableHandle = {
+    metadata: parseMetadata(serializedMetadata),
+    metadataLocation: table.metadataLocation,
+  };
+  const tableMetadata = stableTable.metadata;
   const metadataCacheKey = createMetadataCacheKey(
-    table.metadataLocation,
+    stableTable.metadataLocation,
     tableMetadata.location,
-  );
+  ) + `\0${metadataFingerprint}`;
   const flightKey = JSON.stringify([
     identifier.namespace,
     identifier.name,
@@ -199,9 +209,10 @@ async function validateTableMetadata(
     (validationSignal) => validateTableMetadataUnshared(
       context,
       identifier,
-      table,
+      stableTable,
       tableMetadata,
       metadataCacheKey,
+      serializedMetadata,
       validationSignal,
       allowMissing,
     ),
@@ -215,6 +226,7 @@ async function validateTableMetadataUnshared(
   table: CatalogTableHandle,
   tableMetadata: CatalogTableHandle['metadata'],
   metadataCacheKey: string,
+  serializedMetadata: string,
   signal: AbortSignal | undefined,
   allowMissing: MissingSnapshotPolicy,
 ): Promise<void> {
@@ -282,7 +294,6 @@ async function validateTableMetadataUnshared(
     context.dirtyDependencies.delete(path);
   }
   signal?.throwIfAborted();
-  const serializedMetadata = stringifyIcebergJson(tableMetadata);
   await validateSnapshotMetadata(
     context,
     serializedMetadata,
