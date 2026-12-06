@@ -6,7 +6,11 @@ import {
   parseMetadata,
   stringifyIcebergJson,
 } from 'iceberg-typescript/metadata';
-import type { MetastoreTableMetadataChange } from 'iceberg-typescript/sql';
+import type {
+  MetastoreTableMetadataChange,
+  MetastoreTableMetadataCheck,
+  MetastoreTableMetadataTransactionEntry,
+} from 'iceberg-typescript/sql';
 import {
   validateAndResolveWritePathProperties,
 } from '../../metadata/guard.js';
@@ -30,6 +34,9 @@ import {
   identifierKey,
   loadValidatedTable,
 } from './route-utils.js';
+import {
+  catalogServerRuntimeConfig,
+} from '../server/runtime-config.js';
 import {
   parseCommitRequirements,
   parseTableUpdates,
@@ -121,7 +128,10 @@ async function commitTransaction(
     true,
     signal,
   );
-  const maximumTables = options.limits?.rest?.maxTransactionTables ?? 100;
+  const maximumTables = catalogServerRuntimeConfig(
+    options,
+    context.runtimeConfig,
+  ).rest.maxTransactionTables;
   const tableChanges = parseTableChanges(body, maximumTables);
   for (const { identifier } of tableChanges) {
     await authorize('read', { kind: 'table', identifier });
@@ -129,75 +139,71 @@ async function commitTransaction(
   }
   await runIdempotentMutation(context, async (mutationContext) => {
     const { signal, validateTable, response } = mutationContext;
-    const preparedChanges = await mapBounded(
-      tableChanges,
-      maximumConcurrentTransactionTableLoads,
-      async (change) => {
-        const table = await loadValidatedTable(
-          catalog,
-          change.identifier,
-          signal,
-          validateTable,
-        );
-        assertExpectedMetadataLocation(change.body, table.metadataLocation);
-        const base = parseMetadata(stringifyIcebergJson(table.metadata));
-        let metadata: ReturnType<typeof applyTableCommit>;
-        try {
-          metadata = applyTableCommit(
-            base,
-            change.requirements,
-            change.updates,
+    const preparedChanges: MetastoreTableMetadataTransactionEntry[] =
+      await mapBounded(
+        tableChanges,
+        maximumConcurrentTransactionTableLoads,
+        async (change) => {
+          const table = await loadValidatedTable(
+            catalog,
+            change.identifier,
+            signal,
+            validateTable,
           );
+          assertExpectedMetadataLocation(change.body, table.metadataLocation);
+          const base = parseMetadata(stringifyIcebergJson(table.metadata));
+          let metadata: ReturnType<typeof applyTableCommit>;
+          try {
+            metadata = applyTableCommit(
+              base,
+              change.requirements,
+              change.updates,
+            );
+          } catch (error) {
+            throw clientMetadataValidationFailure(error);
+          }
+          if (!change.updates.length) {
+            return {
+              identifier: change.identifier,
+              expectedMetadataLocation: table.metadataLocation,
+            } satisfies MetastoreTableMetadataCheck;
+          }
           assertNoRequiredFieldTightening(base, metadata);
-        } catch (error) {
-          throw clientMetadataValidationFailure(error);
-        }
-        if (metadata.location !== base.location) {
-          throw new HttpError(
-            406,
-            'Changing table locations is not supported by this catalog',
-            'UnsupportedOperationException',
+          if (metadata.location !== base.location) {
+            throw new HttpError(
+              406,
+              'Changing table locations is not supported by this catalog',
+              'UnsupportedOperationException',
+            );
+          }
+          const properties = await validateAndResolveWritePathProperties(
+            metadata.location,
+            metadata.properties,
           );
-        }
-        const properties = await validateAndResolveWritePathProperties(
-          metadata.location,
-          metadata.properties,
-        );
-        if (properties !== undefined) {
-          metadata.properties = properties;
-        }
-        try {
-          await validateTableUpdate(validateTable, change.identifier, {
+          if (properties !== undefined) {
+            metadata.properties = properties;
+          }
+          try {
+            await validateTableUpdate(validateTable, change.identifier, {
+              metadata,
+              metadataLocation: table.metadataLocation,
+            }, base, signal);
+          } catch (error) {
+            throw clientMetadataValidationFailure(error);
+          }
+          const result: MetastoreTableMetadataChange = {
+            identifier: change.identifier,
+            expectedMetadataLocation: table.metadataLocation,
             metadata,
-            metadataLocation: table.metadataLocation,
-          }, base, signal);
-        } catch (error) {
-          throw clientMetadataValidationFailure(error);
-        }
-        if (!change.updates.length) {
-          return undefined;
-        }
-        const result: MetastoreTableMetadataChange = {
-          identifier: change.identifier,
-          expectedMetadataLocation: table.metadataLocation,
-          metadata,
-        };
-        return result;
-      },
-    );
-    const changes = preparedChanges.filter(
-      (change): change is MetastoreTableMetadataChange =>
-        change !== undefined,
-    );
-    if (!changes.length) {
-      empty(response);
-      return;
-    }
+          };
+          return result;
+        },
+      );
     try {
       await mutationContext.trackWork(Promise.resolve(
         commitTableMetadataTransaction.call(
           catalog,
-          changes,
+          preparedChanges,
           { signal },
         ),
       ));

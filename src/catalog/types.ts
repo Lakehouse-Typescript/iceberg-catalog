@@ -8,7 +8,7 @@ import type {
   Namespace,
   NamespacePropertyResult,
   NamespacePropertyUpdate,
-  MetastoreTableMetadataChange,
+  MetastoreTableMetadataTransactionEntry,
   MetastoreViewMetadataChange,
   TableDropOptions,
   TableIdentifier,
@@ -504,7 +504,7 @@ export interface IcebergCatalogBackend
     options?: TableMetadataCommitOptions,
   ): CatalogAwaitable<TableMetadataCommitResult>;
   commitTableMetadataTransaction?(
-    changes: readonly MetastoreTableMetadataChange[],
+    changes: readonly MetastoreTableMetadataTransactionEntry[],
     options?: CatalogRequestOptions,
   ): CatalogAwaitable<void>;
   reserveTableLocation?(

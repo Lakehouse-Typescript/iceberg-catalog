@@ -128,4 +128,85 @@ test('serves REST and SQL requests from PostgreSQL', {
   });
   assert.equal(query.status, 200);
   assert.deepEqual((await query.json()).rows, []);
+
+  const beforeCheck = await fetch(
+    `${base}/v1/namespaces/analytics/tables/events`,
+    { headers },
+  ).then((response) => response.json());
+  const checkOnlyTransaction = await fetch(
+    `${base}/v1/transactions/commit`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        'table-changes': [{
+          identifier: { namespace: ['analytics'], name: 'events' },
+          requirements: [{
+            type: 'assert-table-uuid',
+            uuid: events.metadata['table-uuid'],
+          }],
+          updates: [],
+        }],
+      }),
+    },
+  );
+  assert.equal(checkOnlyTransaction.status, 204);
+  const afterCheck = await fetch(
+    `${base}/v1/namespaces/analytics/tables/events`,
+    { headers },
+  ).then((response) => response.json());
+  assert.equal(
+    afterCheck['metadata-location'],
+    beforeCheck['metadata-location'],
+  );
+
+  await t.test('keeps unregistered table storage reserved until registration',
+    async () => {
+      const unregister = await fetch(
+        `${base}/v1/namespaces/analytics/tables/events/unregister`,
+        { method: 'POST', headers },
+      );
+      assert.equal(unregister.status, 200);
+
+      const competingStage = await fetch(
+        `${base}/v1/namespaces/analytics/tables`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            name: 'competing',
+            location: afterCheck.metadata.location,
+            'stage-create': true,
+            schema: {
+              type: 'struct',
+              'schema-id': 0,
+              fields: [{
+                id: 1,
+                name: 'id',
+                required: false,
+                type: 'long',
+              }],
+            },
+          }),
+        },
+      );
+      assert.equal(competingStage.status, 409);
+
+      const registered = await fetch(
+        `${base}/v1/namespaces/analytics/register`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            name: 'events',
+            'metadata-location': afterCheck['metadata-location'],
+          }),
+        },
+      );
+      assert.equal(registered.status, 200);
+      assert.equal(
+        (await registered.json()).metadata['table-uuid'],
+        afterCheck.metadata['table-uuid'],
+      );
+    });
 });

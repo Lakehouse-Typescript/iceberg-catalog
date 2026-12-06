@@ -720,6 +720,14 @@ test('commits REST table transactions atomically', async (t) => {
   };
   const eventsUuid = await create('events');
   const metricsUuid = await create('metrics');
+  const loadProperties = async (name) => {
+    const response = await fetch(
+      `${app.base}/v1/namespaces/analytics/tables/${name}`,
+      { headers: app.headers },
+    );
+    assert.equal(response.status, 200);
+    return parseIcebergJson(await response.text()).metadata.properties;
+  };
   const config = await fetch(`${app.base}/v1/config`, { headers: app.headers })
     .then((response) => response.json());
   assert.ok(config.endpoints.includes('POST /v1/{prefix}/transactions/commit'));
@@ -757,10 +765,12 @@ test('commits REST table transactions atomically', async (t) => {
     { headers: app.headers },
   ).then((response) => response.text()));
   let noOpBackendCalls = 0;
+  let noOpBackendEntries;
   const originalTransactionCommit =
     app.catalog.commitTableMetadataTransaction.bind(app.catalog);
   app.catalog.commitTableMetadataTransaction = async (...args) => {
     noOpBackendCalls += 1;
+    noOpBackendEntries = args[0];
     return await originalTransactionCommit(...args);
   };
   const noOpTransaction = await fetch(`${app.base}/v1/transactions/commit`, {
@@ -776,7 +786,11 @@ test('commits REST table transactions atomically', async (t) => {
   });
   app.catalog.commitTableMetadataTransaction = originalTransactionCommit;
   assert.equal(noOpTransaction.status, 204);
-  assert.equal(noOpBackendCalls, 0);
+  assert.equal(noOpBackendCalls, 1);
+  assert.deepEqual(noOpBackendEntries, [{
+    identifier: { namespace: ['analytics'], name: 'events' },
+    expectedMetadataLocation: beforeNoOp['metadata-location'],
+  }]);
   const afterNoOp = parseIcebergJson(await fetch(
     `${app.base}/v1/namespaces/analytics/tables/events`,
     { headers: app.headers },
@@ -785,6 +799,66 @@ test('commits REST table transactions atomically', async (t) => {
     afterNoOp['metadata-location'],
     beforeNoOp['metadata-location'],
   );
+
+  const metricsIdentifier = {
+    namespace: ['analytics'],
+    name: 'metrics',
+  };
+  const currentMetrics = await app.catalog.loadTable(metricsIdentifier);
+  const nextSchema = structuredClone(currentMetrics.metadata.schemas[0]);
+  nextSchema['schema-id'] = 1;
+  const nextMetricsMetadata = structuredClone(currentMetrics.metadata);
+  nextMetricsMetadata.schemas = [
+    ...currentMetrics.metadata.schemas,
+    nextSchema,
+  ];
+  nextMetricsMetadata['current-schema-id'] = 1;
+  const commitTableMetadata = app.catalog.commitTableMetadata.bind(
+    app.catalog,
+  );
+  const beforeAtomicEvents = await loadProperties('events');
+  app.catalog.commitTableMetadataTransaction = async (entries, options) => {
+    await commitTableMetadata(
+      metricsIdentifier,
+      currentMetrics.metadataLocation,
+      nextMetricsMetadata,
+    );
+    return await originalTransactionCommit(entries, options);
+  };
+  const racedRequirements = await fetch(
+    `${app.base}/v1/transactions/commit`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        'table-changes': [{
+          identifier: { namespace: ['analytics'], name: 'events' },
+          requirements: [{
+            type: 'assert-table-uuid',
+            uuid: eventsUuid,
+          }],
+          updates: [{
+            action: 'set-properties',
+            updates: { 'transaction.marker': 'must-not-commit' },
+          }],
+        }, {
+          identifier: metricsIdentifier,
+          requirements: [{
+            type: 'assert-current-schema-id',
+            'current-schema-id': 0,
+          }],
+          updates: [],
+        }],
+      }),
+    },
+  );
+  app.catalog.commitTableMetadataTransaction = originalTransactionCommit;
+  assert.equal(racedRequirements.status, 409);
+  assert.equal((await loadProperties('events'))['transaction.marker'],
+    beforeAtomicEvents['transaction.marker']);
+  assert.equal((await app.catalog.loadTable(metricsIdentifier)).metadata[
+    'current-schema-id'
+  ], 1);
 
   const rejected = await fetch(`${app.base}/v1/transactions/commit`, {
     method: 'POST',
@@ -829,14 +903,6 @@ test('commits REST table transactions atomically', async (t) => {
     (await unknownCommit.json()).error.type,
     'CommitStateUnknownException',
   );
-  const loadProperties = async (name) => {
-    const response = await fetch(
-      `${app.base}/v1/namespaces/analytics/tables/${name}`,
-      { headers: app.headers },
-    );
-    assert.equal(response.status, 200);
-    return parseIcebergJson(await response.text()).metadata.properties;
-  };
   const eventsProperties = await loadProperties('events');
   const metricsProperties = await loadProperties('metrics');
   assert.equal(eventsProperties['transaction.marker'], 'events');
