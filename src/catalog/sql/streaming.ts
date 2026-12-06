@@ -1,4 +1,5 @@
 import type { HttpStreamingResponse } from '../../shared/http-utils.js';
+import { awaitWithSignal } from '../../shared/async-utils.js';
 import type { SqlRow, SqlSession } from 'iceberg-sql';
 import { encodeSqlValue } from './codec.js';
 import { HttpError } from '../../shared/http-utils.js';
@@ -135,27 +136,7 @@ function nextRow(
 ): Promise<IteratorResult<SqlRow, unknown>> {
   signal.throwIfAborted();
   const pending = trackWork(Promise.resolve().then(() => iterator.next()));
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      cleanup();
-      reject(signal.reason);
-    };
-    const cleanup = () => signal.removeEventListener('abort', onAbort);
-    signal.addEventListener('abort', onAbort, { once: true });
-    pending.then(
-      (nextResult) => {
-        cleanup();
-        resolve(nextResult);
-      },
-      (error: unknown) => {
-        cleanup();
-        reject(error);
-      },
-    );
-    if (signal.aborted) {
-      onAbort();
-    }
-  });
+  return awaitWithSignal(pending, signal);
 }
 
 interface StreamRowsResult {

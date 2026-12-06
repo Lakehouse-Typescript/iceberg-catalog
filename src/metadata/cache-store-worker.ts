@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 import { IcebergError } from 'iceberg-typescript';
 import { isRecord } from '../shared/value-utils.js';
+import { splitIntoChunks } from '../shared/array-utils.js';
 import type { SnapshotValidationCacheEntry } from '../catalog/types.js';
 import type {
   SQLiteCacheWorkerData,
@@ -48,14 +49,6 @@ function decodeWorkerData(input: unknown): SQLiteCacheWorkerData {
   };
 }
 
-function groups<Value>(values: readonly Value[], maximum: number): Value[][] {
-  const result: Value[][] = [];
-  for (let index = 0; index < values.length; index += maximum) {
-    result.push(values.slice(index, index + maximum));
-  }
-  return result;
-}
-
 function activeDatabase(): DatabaseSync {
   if (!database) {
     throw new IcebergError(
@@ -96,7 +89,7 @@ function load(
   const entries: (readonly [string, unknown])[] = [];
   const now = Date.now();
   const touchBefore = now - options.touchInterval;
-  for (const group of groups(keys, options.loadBatchSize)) {
+  for (const group of splitIntoChunks(keys, options.loadBatchSize)) {
     const placeholders = group.map(() => '?').join(', ');
     const rows = active.prepare(
       'SELECT cache_key, dependencies, accessed_at FROM ' + options.table +
@@ -113,7 +106,10 @@ function load(
       }
       entries.push([key, row.dependencies]);
     }
-    for (const staleGroup of groups(staleKeys, options.loadBatchSize)) {
+    for (const staleGroup of splitIntoChunks(
+      staleKeys,
+      options.loadBatchSize,
+    )) {
       if (!staleGroup.length) {
         continue;
       }

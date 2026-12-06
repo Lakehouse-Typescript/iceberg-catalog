@@ -2,6 +2,7 @@ export {
   assertTableFilesWithin,
   assertWritePathsWithin,
   resolveWritePathProperties,
+  validateAndResolveWritePathProperties,
   scopedPurgeFileIO,
   scopedTableReadFileIO,
   validateIndexedTableStorageLocation,

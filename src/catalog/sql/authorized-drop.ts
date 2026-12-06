@@ -58,6 +58,8 @@ async function loadValidatedSqlTable(
   return table;
 }
 
+type ValidatedSqlTable = Awaited<ReturnType<typeof loadValidatedSqlTable>>;
+
 function dropTableSignal(
   options: DropTableOptions,
   fallback: AbortSignal,
@@ -73,9 +75,11 @@ function purgeRequested(options: DropTableOptions): boolean {
     : options?.purge ?? false;
 }
 
-async function purgeSqlTable(
+async function withStableSqlTableLocation<T>(
   context: AuthorizedSqlDropContext,
-): Promise<boolean> {
+  operation: 'purge' | 'deletion',
+  action: (table: ValidatedSqlTable) => Promise<T>,
+): Promise<T> {
   const {
     catalog,
     backend,
@@ -85,14 +89,6 @@ async function purgeSqlTable(
     signal,
     identifier,
   } = context;
-  const purgeTable = backend.purgeTableScoped;
-  if (!purgeTable) {
-    throw new HttpError(
-      406,
-      'This catalog backend does not provide scoped table purge',
-      'UnsupportedOperationException',
-    );
-  }
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const table = await loadValidatedSqlTable(
       catalog,
@@ -108,9 +104,7 @@ async function purgeSqlTable(
     const outcome = await withCatalogLocationLockRequests(
       backend,
       signal,
-      async (): Promise<
-        { retry: true } | { retry: false; dropped: boolean }
-      > => {
+      async (): Promise<{ retry: true } | { retry: false; value: T }> => {
         const current = await loadValidatedSqlTable(
           catalog,
           identifier,
@@ -120,40 +114,56 @@ async function purgeSqlTable(
         if (current.metadata.location !== location) {
           return { retry: true };
         }
-        return {
-          retry: false,
-          dropped: await purgeTable.call(
-            backend,
-            identifier,
-            location,
-            {
-              signal,
-              expectedMetadataLocation: current.metadataLocation,
-            },
-          ),
-        };
+        return { retry: false, value: await action(current) };
       },
       catalogLocationLock,
       catalogLocationLockSet,
       lockRequests,
     );
-    if (outcome.retry) {
-      continue;
+    if (!outcome.retry) {
+      return outcome.value;
     }
-    if (outcome.dropped) {
-      await context.authorize.removeResourceGrants?.({
-        type: 'table',
-        identifier,
-      });
-    }
-    signal.throwIfAborted();
-    return outcome.dropped;
   }
   throw new HttpError(
     409,
-    'Table storage location changed during purge',
+    `Table storage location changed during ${operation}`,
     'ConflictException',
   );
+}
+
+async function purgeSqlTable(
+  context: AuthorizedSqlDropContext,
+): Promise<boolean> {
+  const { backend, signal, identifier } = context;
+  const purgeTable = backend.purgeTableScoped;
+  if (!purgeTable) {
+    throw new HttpError(
+      406,
+      'This catalog backend does not provide scoped table purge',
+      'UnsupportedOperationException',
+    );
+  }
+  const dropped = await withStableSqlTableLocation(
+    context,
+    'purge',
+    async (table) => await purgeTable.call(
+      backend,
+      identifier,
+      table.metadata.location,
+      {
+        signal,
+        expectedMetadataLocation: table.metadataLocation,
+      },
+    ),
+  );
+  if (dropped) {
+    await context.authorize.removeResourceGrants?.({
+      type: 'table',
+      identifier,
+    });
+  }
+  signal.throwIfAborted();
+  return dropped;
 }
 
 async function softDeleteSqlTable(
@@ -182,75 +192,27 @@ async function softDeleteSqlTable(
   if (!Number.isSafeInteger(expiresAt)) {
     throw new HttpError(400, 'Invalid deletion expiry');
   }
-  const {
-    catalog,
-    backend,
-    validateTable,
-    catalogLocationLock,
-    catalogLocationLockSet,
-    signal,
-    identifier,
-  } = context;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const table = await loadValidatedSqlTable(
-      catalog,
-      identifier,
-      signal,
-      validateTable,
-    );
-    const location = table.metadata.location;
-    const lockRequests = await tableLocationLockRequests(
-      backend.warehouse,
-      location,
-    );
-    const outcome = await withCatalogLocationLockRequests(
+  const { signal, identifier, backend } = context;
+  const deleted = await withStableSqlTableLocation(
+    context,
+    'deletion',
+    async (table) => (await softDeleteTabular.call(
       backend,
-      signal,
-      async (): Promise<
-        { retry: true } | { retry: false; deleted: boolean }
-      > => {
-        const current = await loadValidatedSqlTable(
-          catalog,
-          identifier,
-          signal,
-          validateTable,
-        );
-        if (current.metadata.location !== location) {
-          return { retry: true };
-        }
-        return {
-          retry: false,
-          deleted: (await softDeleteTabular.call(
-            backend,
-            identifier,
-            'table',
-            expiresAt,
-            undefined,
-            location,
-          )) !== undefined,
-        };
-      },
-      catalogLocationLock,
-      catalogLocationLockSet,
-      lockRequests,
-    );
-    if (outcome.retry) {
-      continue;
-    }
-    if (outcome.deleted) {
-      await context.authorize.removeResourceGrants?.({
-        type: 'table',
-        identifier,
-      });
-    }
-    signal.throwIfAborted();
-    return outcome.deleted;
-  }
-  throw new HttpError(
-    409,
-    'Table storage location changed during deletion',
-    'ConflictException',
+      identifier,
+      'table',
+      expiresAt,
+      undefined,
+      table.metadata.location,
+    )) !== undefined,
   );
+  if (deleted) {
+    await context.authorize.removeResourceGrants?.({
+      type: 'table',
+      identifier,
+    });
+  }
+  signal.throwIfAborted();
+  return deleted;
 }
 
 export async function dropAuthorizedSqlTable(

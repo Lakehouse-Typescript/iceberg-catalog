@@ -173,15 +173,12 @@ async function validateTableMetadata(
   signal: AbortSignal | undefined,
   allowMissing: MissingSnapshotPolicy,
 ): Promise<void> {
-  assertSafeIdentifier(identifier);
-  signal?.throwIfAborted();
-  if ((table.metadata.snapshots?.length ?? 0) > context.maximumSnapshots) {
-    throw new HttpError(
-      413,
-      'Table snapshot count exceeds the validation limit',
-      'PayloadTooLargeException',
-    );
-  }
+  const tableMetadata = assertMetadataValidationInput(
+    context,
+    identifier,
+    table,
+    signal,
+  );
   const flightKey = JSON.stringify([
     identifier.namespace,
     identifier.name,
@@ -190,8 +187,8 @@ async function validateTableMetadata(
       : [...allowMissing].map(String).sort(),
     createMetadataCacheKey(
       table.metadataLocation,
-      table.metadata.location,
-      stringifyIcebergJson(table.metadata),
+      tableMetadata.location,
+      stringifyIcebergJson(tableMetadata),
     ),
   ]);
   await coalesceMetadataValidation(
@@ -215,36 +212,43 @@ async function validateTableMetadataUnshared(
   signal: AbortSignal | undefined,
   allowMissing: MissingSnapshotPolicy,
 ): Promise<void> {
-  assertSafeIdentifier(identifier);
-  signal?.throwIfAborted();
-  const tableMetadata = table.metadata;
-  if ((tableMetadata.snapshots?.length ?? 0) > context.maximumSnapshots) {
-    throw new HttpError(
-      413,
-      'Table snapshot count exceeds the validation limit',
-      'PayloadTooLargeException',
-    );
-  }
+  const tableMetadata = assertMetadataValidationInput(
+    context,
+    identifier,
+    table,
+    signal,
+  );
   const root = tableMetadata.location;
-  const namespaceLocation = context.catalog
-    ? await loadNamespaceLocation(
-      context.catalog,
-      context.warehouse,
-      identifier.namespace,
-      signal,
-    )
-    : undefined;
+  const [namespaceLocationResult, indexedTableLocationResult] =
+    await Promise.allSettled([
+      context.catalog
+        ? loadNamespaceLocation(
+          context.catalog,
+          context.warehouse,
+          identifier.namespace,
+          signal,
+        )
+        : Promise.resolve(undefined),
+      validatedIndexedTableLocation(
+        context.catalog,
+        identifier,
+        root,
+        signal,
+      ),
+    ]);
+  if (namespaceLocationResult.status === 'rejected') {
+    throw namespaceLocationResult.reason;
+  }
+  const namespaceLocation = namespaceLocationResult.value;
   const baseWithinRoot = await validateTableStorageLocations(
     context.warehouse,
     table,
     namespaceLocation,
   );
-  const indexedTableLocation = await validatedIndexedTableLocation(
-    context.catalog,
-    identifier,
-    root,
-    signal,
-  );
+  if (indexedTableLocationResult.status === 'rejected') {
+    throw indexedTableLocationResult.reason;
+  }
+  const indexedTableLocation = indexedTableLocationResult.value;
   const withinRoot = indexedTableLocation === undefined
     ? baseWithinRoot
     : await validateTableStorageLocations(
@@ -290,6 +294,25 @@ async function validateTableMetadataUnshared(
     guardedPaths,
     allowMissing,
   );
+}
+
+function assertMetadataValidationInput(
+  context: ValidationContext,
+  identifier: TableIdentifier,
+  table: CatalogTableHandle,
+  signal: AbortSignal | undefined,
+): CatalogTableHandle['metadata'] {
+  assertSafeIdentifier(identifier);
+  signal?.throwIfAborted();
+  const metadata = table.metadata;
+  if ((metadata.snapshots?.length ?? 0) > context.maximumSnapshots) {
+    throw new HttpError(
+      413,
+      'Table snapshot count exceeds the validation limit',
+      'PayloadTooLargeException',
+    );
+  }
+  return metadata;
 }
 
 async function validateSnapshotMetadata(

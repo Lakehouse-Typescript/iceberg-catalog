@@ -54,7 +54,7 @@ import {
   linkAbortSignals,
 } from '../../shared/async-utils.js';
 import { parseSqlPropertyUpdate } from './property-update.js';
-import type { CatalogGrantResource } from '../management-types.js';
+import { resourceGrantOperations } from '../access-control.js';
 
 const defaultLimits = {
   maxResultRows: 10_000,
@@ -367,8 +367,6 @@ export async function handleSqlRequest(
     ? undefined
     : linkAbortSignals(signal, timeoutController.signal);
   const operationSignal = linkedSignal?.signal ?? signal;
-  const removeResourceGrants = context.authorize.removeResourceGrants;
-  const renameResourceGrants = context.authorize.renameResourceGrants;
   const authorize: ResourceAuthorizer = Object.assign(
     (
       action: Parameters<ResourceAuthorizer>[0],
@@ -379,18 +377,7 @@ export async function handleSqlRequest(
         context.authorize(action, resource, grantAction),
         operationSignal,
       ),
-    {
-      ...(removeResourceGrants && {
-        removeResourceGrants: (resource: CatalogGrantResource) =>
-          removeResourceGrants(resource),
-      }),
-      ...(renameResourceGrants && {
-        renameResourceGrants: (
-          from: CatalogGrantResource,
-          to: CatalogGrantResource,
-        ) => renameResourceGrants(from, to),
-      }),
-    },
+    resourceGrantOperations(context.authorize),
   );
   try {
     const statement = await parseSqlStatement(

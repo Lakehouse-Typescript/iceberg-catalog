@@ -11,6 +11,7 @@ import {
 import type {
   CatalogLocationLock,
   CatalogLocationLockSet,
+  CatalogNamespaceLocation,
   IcebergCatalogBackend,
 } from './types.js';
 import { compareKeyParts } from '../shared/key-order.js';
@@ -18,6 +19,7 @@ import { backendValidatesTableLocationOverlaps } from './backend-validation.js';
 import {
   assertNoOverlappingTable,
   maximumLocationScanNamespaces,
+  visitCatalogNamespaceTree,
   withCatalogLocationLockRequests,
 } from './location-security.js';
 export {
@@ -71,6 +73,36 @@ async function assertOtherNamespaceLocationAvailable(
   }
 }
 
+async function assertOtherNamespaceLocationsAvailable(
+  catalog: IcebergCatalogBackend,
+  warehouseRoot: string,
+  namespace: readonly string[],
+  location: string,
+  isDefaultLocation: boolean,
+  signal: AbortSignal,
+  others: readonly CatalogNamespaceLocation[],
+): Promise<void> {
+  if (others.length > maximumLocationScanNamespaces) {
+    throw new HttpError(
+      503,
+      'Catalog namespace limit exceeded',
+      'ServiceUnavailableException',
+    );
+  }
+  for (const other of others) {
+    signal.throwIfAborted();
+    await assertOtherNamespaceLocationAvailable(
+      catalog,
+      warehouseRoot,
+      namespace,
+      location,
+      isDefaultLocation,
+      other.namespace,
+      other.location,
+    );
+  }
+}
+
 export async function assertNamespaceLocationAvailable(
   catalog: IcebergCatalogBackend,
   namespace: readonly string[],
@@ -84,20 +116,15 @@ export async function assertNamespaceLocationAvailable(
       signal,
       limit: maximumLocationScanNamespaces + 1,
     });
-    if (namespaces.length > maximumLocationScanNamespaces) {
-      throw new HttpError(
-        503,
-        'Catalog namespace limit exceeded',
-        'ServiceUnavailableException',
-      );
-    }
-    for (const other of namespaces) {
-      signal.throwIfAborted();
-      await assertOtherNamespaceLocationAvailable(
-        catalog, warehouseRoot, namespace, location, isDefaultLocation,
-        other.namespace, other.location,
-      );
-    }
+    await assertOtherNamespaceLocationsAvailable(
+      catalog,
+      warehouseRoot,
+      namespace,
+      location,
+      isDefaultLocation,
+      signal,
+      namespaces,
+    );
     return;
   }
 
@@ -106,26 +133,18 @@ export async function assertNamespaceLocationAvailable(
       signal,
       limit: maximumLocationScanNamespaces + 1,
     });
-    if (namespaces.length > maximumLocationScanNamespaces) {
-      throw new HttpError(
-        503,
-        'Catalog namespace limit exceeded',
-        'ServiceUnavailableException',
-      );
-    }
-    for (const other of namespaces) {
-      signal.throwIfAborted();
-      await assertOtherNamespaceLocationAvailable(
-        catalog, warehouseRoot, namespace, location, isDefaultLocation,
-        other.namespace, other.location,
-      );
-    }
+    await assertOtherNamespaceLocationsAvailable(
+      catalog,
+      warehouseRoot,
+      namespace,
+      location,
+      isDefaultLocation,
+      signal,
+      namespaces,
+    );
     return;
   }
 
-  const pending: string[][] = [[]];
-  const seen = new Set<string>();
-  let parentIndex = 0;
   if (typeof catalog.listNamespaces !== 'function') {
     throw new HttpError(
       501,
@@ -133,40 +152,18 @@ export async function assertNamespaceLocationAvailable(
       'UnsupportedOperationException',
     );
   }
-  while (parentIndex < pending.length) {
-    signal.throwIfAborted();
-    const parent = pending[parentIndex++];
-    if (!parent) {
-      continue;
+  await visitCatalogNamespaceTree(catalog, signal, async (otherNamespace) => {
+    if (compareKeyParts(otherNamespace, namespace) === 0) {
+      return;
     }
-    for (const otherNamespace of await catalog.listNamespaces(parent, {
+    const properties = await catalog.loadNamespace(otherNamespace, {
       signal,
-    })) {
-      const key = JSON.stringify(otherNamespace);
-      if (seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      if (seen.size > maximumLocationScanNamespaces) {
-        throw new HttpError(
-          503,
-          'Catalog namespace limit exceeded',
-          'ServiceUnavailableException',
-        );
-      }
-      pending.push([...otherNamespace]);
-      if (compareKeyParts(otherNamespace, namespace) === 0) {
-        continue;
-      }
-      const properties = await catalog.loadNamespace(otherNamespace, {
-        signal,
-      });
-      await assertOtherNamespaceLocationAvailable(
-        catalog, warehouseRoot, namespace, location, isDefaultLocation,
-        otherNamespace, properties.location,
-      );
-    }
-  }
+    });
+    await assertOtherNamespaceLocationAvailable(
+      catalog, warehouseRoot, namespace, location, isDefaultLocation,
+      otherNamespace, properties.location,
+    );
+  });
 }
 
 function isNamespacePathPrefix(
@@ -197,6 +194,42 @@ export async function failInvalidPublication(
   throw error;
 }
 
+export async function validateOrRollbackPublication(
+  catalog: IcebergCatalogBackend,
+  identifier: TableIdentifier,
+  metadataLocation: string | undefined,
+  validate: () => Promise<void>,
+  mapError?: (error: unknown) => unknown,
+): Promise<void> {
+  try {
+    await validate();
+  } catch (error) {
+    return await failInvalidPublication(
+      catalog,
+      identifier,
+      metadataLocation,
+      mapError ? mapError(error) : error,
+    );
+  }
+}
+
+export async function validateWithRollback(
+  validate: () => Promise<void>,
+  rollback: () => Promise<void> | void,
+  failureMessage: string,
+): Promise<void> {
+  try {
+    await validate();
+  } catch (error) {
+    try {
+      await rollback();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], failureMessage);
+    }
+    throw error;
+  }
+}
+
 export async function withUniqueTableLocation<T>(
   catalog: IcebergCatalogBackend,
   identifier: TableIdentifier,
@@ -208,32 +241,35 @@ export async function withUniqueTableLocation<T>(
   lockScopeLocation = location,
   lockSet?: CatalogLocationLockSet,
 ): Promise<T> {
-  const locks = [
-    ...await tableLocationLockRequests(catalog.warehouse, location),
-    ...(lockScopeLocation === location
-      ? []
-      : await tableLocationLockRequests(
+  const [locationLocks, lockScopeLocks] = await Promise.all([
+    tableLocationLockRequests(catalog.warehouse, location),
+    lockScopeLocation === location
+      ? Promise.resolve([])
+      : tableLocationLockRequests(
         catalog.warehouse,
         lockScopeLocation,
         'shared',
-      )),
-  ];
+      ),
+  ]);
+  const locks = [...locationLocks, ...lockScopeLocks];
+  const assertLocationDoesNotOverlap = (candidateLocation: string) =>
+    assertNoOverlappingTable(
+      catalog,
+      identifier,
+      candidateLocation,
+      signal,
+      {
+        skipActiveTableOverlapScan:
+          backendValidatesTableLocationOverlaps(catalog),
+      },
+    );
   return withCatalogLocationLockRequests(
     catalog,
     signal,
     async () => {
       let selectedLocation = location;
       try {
-        await assertNoOverlappingTable(
-          catalog,
-          identifier,
-          selectedLocation,
-          signal,
-          {
-            skipActiveTableOverlapScan:
-              backendValidatesTableLocationOverlaps(catalog),
-          },
-        );
+        await assertLocationDoesNotOverlap(selectedLocation);
       } catch (error) {
         if (
           !allowAlternateLocation || !(error instanceof HttpError) ||
@@ -243,16 +279,7 @@ export async function withUniqueTableLocation<T>(
           throw error;
         }
         selectedLocation = `${location.replace(/\/+$/u, '')}-${randomUUID()}`;
-        await assertNoOverlappingTable(
-          catalog,
-          identifier,
-          selectedLocation,
-          signal,
-          {
-            skipActiveTableOverlapScan:
-              backendValidatesTableLocationOverlaps(catalog),
-          },
-        );
+        await assertLocationDoesNotOverlap(selectedLocation);
       }
       for (let attempt = 0; ; attempt += 1) {
         try {
@@ -266,16 +293,7 @@ export async function withUniqueTableLocation<T>(
           }
           selectedLocation =
             `${location.replace(/\/+$/u, '')}-${randomUUID()}`;
-          await assertNoOverlappingTable(
-            catalog,
-            identifier,
-            selectedLocation,
-            signal,
-            {
-              skipActiveTableOverlapScan:
-                backendValidatesTableLocationOverlaps(catalog),
-            },
-          );
+          await assertLocationDoesNotOverlap(selectedLocation);
         }
       }
     },

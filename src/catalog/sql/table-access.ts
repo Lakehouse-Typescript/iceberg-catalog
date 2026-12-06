@@ -7,6 +7,7 @@ import { HttpError } from '../../shared/http-utils.js';
 import { isRecord, isUnknownArray } from '../../shared/value-utils.js';
 import type { TableMetadataValidator } from '../../metadata/guard.js';
 import { validateTableUpdate } from '../../metadata/validation.js';
+import { sameNamespace } from '../identifier-utils.js';
 
 type SqlCatalogTable = Awaited<ReturnType<IcebergLocalCatalog['loadTable']>>;
 export type MetadataSqlCatalogTable = SqlCatalogTable & {
@@ -64,10 +65,7 @@ function metadataTableBase(
     return;
   }
   const namespace = identifier.namespace;
-  if (
-    defaultNamespace && namespace.length === defaultNamespace.length &&
-    namespace.every((level, index) => level === defaultNamespace[index])
-  ) {
+  if (defaultNamespace && sameNamespace(namespace, defaultNamespace)) {
     return;
   }
   const tableName = namespace.at(-1);

@@ -7,6 +7,7 @@ import type {
 import {
   assertNoOverlappingTable,
   cacheCatalogViewStorageLocations,
+  validateWithRollback,
   withCatalogLocationLock,
 } from '../security.js';
 import {
@@ -189,27 +190,21 @@ export async function createAuthorizedSqlView(
         { ...definition, location },
         options,
       );
-      try {
-        await validateSqlViewStorage(backend, identifier, view, signal);
-        await assertNoOverlappingTable(
-          backend,
-          identifier,
-          view.metadata.location,
-          signal,
-          { allowSameView: true },
-        );
-        cacheCatalogViewStorageLocations(backend, identifier, view);
-      } catch (error) {
-        try {
-          await backend.dropView?.(identifier);
-        } catch (cleanupError) {
-          throw new AggregateError(
-            [error, cleanupError],
-            'View validation failed and its catalog entry could not be removed',
+      await validateWithRollback(
+        async () => {
+          await validateSqlViewStorage(backend, identifier, view, signal);
+          await assertNoOverlappingTable(
+            backend,
+            identifier,
+            view.metadata.location,
+            signal,
+            { allowSameView: true },
           );
-        }
-        throw error;
-      }
+          cacheCatalogViewStorageLocations(backend, identifier, view);
+        },
+        async () => await backend.dropView?.(identifier),
+        'View validation failed and its catalog entry could not be removed',
+      );
       return view;
     },
     catalogLocationLock,

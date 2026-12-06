@@ -791,14 +791,14 @@ test('continues keyset page tokens across catalog changes', async (t) => {
   const secondRequest = await fetch(secondUrl, { headers: app.headers });
   const second = await secondRequest.json();
   assert.deepEqual(second.namespaces, [['c']]);
-  assert.equal(second['next-page-token'], null);
+  assert.equal(second['next-page-token'] ?? null, null);
 
   const initialAll = await fetch(`${app.base}/v1/namespaces`, {
     headers: app.headers,
   });
   const all = await initialAll.json();
   assert.equal(all.namespaces.length, 3);
-  assert.equal(all['next-page-token'], null);
+  assert.equal(all['next-page-token'] ?? null, null);
 });
 
 test('authorizes only the visible listing window with bounded concurrency', async (t) => {

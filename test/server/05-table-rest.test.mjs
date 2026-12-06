@@ -1221,14 +1221,28 @@ test('renames a table and keeps its storage root', async (t) => {
     app.catalog,
   );
   let reportChangedTableLocation = false;
+  let reportChangedNamespaceLocation = false;
   app.catalog.listTableLocations = async (...args) => {
     const locations = await originalListTableLocations(...args);
-    if (!reportChangedTableLocation) {
+    if (!reportChangedTableLocation && !reportChangedNamespaceLocation) {
       return locations;
     }
-    return locations.map((entry) => entry.identifier.name === 'events'
-      ? { ...entry, metadataLocation: `${entry.metadataLocation}-changed` }
-      : entry);
+    return locations.map((entry) => {
+      if (entry.identifier.name !== 'events') {
+        return entry;
+      }
+      return {
+        ...entry,
+        ...(reportChangedTableLocation && {
+          metadataLocation: `${entry.metadataLocation}-changed`,
+        }),
+        ...(reportChangedNamespaceLocation && {
+          namespaceLocation: pathToFileURL(
+            join(app.warehouse, 'analytics-moved'),
+          ).href,
+        }),
+      };
+    });
   };
   let tableLoads = 0;
   app.catalog.loadTable = async (...args) => {
@@ -1271,22 +1285,9 @@ test('renames a table and keeps its storage root', async (t) => {
   app.catalog.loadTable = originalLoadTable;
   assert.equal(changedLocation.status, 409);
 
-  const originalLoadNamespace = app.catalog.loadNamespace.bind(app.catalog);
-  let namespaceLoads = 0;
-  app.catalog.loadNamespace = async (...args) => {
-    const properties = await originalLoadNamespace(...args);
-    namespaceLoads += 1;
-    return namespaceLoads === 2
-      ? {
-          ...properties,
-          location: pathToFileURL(
-            join(app.warehouse, 'analytics-moved'),
-          ).href,
-        }
-      : properties;
-  };
+  reportChangedNamespaceLocation = true;
   const changedDestination = await renameEvents('changed-namespace');
-  app.catalog.loadNamespace = originalLoadNamespace;
+  reportChangedNamespaceLocation = false;
   assert.equal(changedDestination.status, 409);
   assert.equal(
     (await changedDestination.json()).error.type,

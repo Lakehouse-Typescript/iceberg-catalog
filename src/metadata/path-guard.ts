@@ -77,6 +77,37 @@ export async function assertWritePathsWithin(
   }
 }
 
+export async function validateAndResolveWritePathProperties(
+  tableRoot: string,
+  properties: Readonly<Record<string, string>> | undefined,
+): Promise<Record<string, string> | undefined> {
+  await assertWritePathsWithin(tableRoot, properties);
+  return resolveWritePathProperties(tableRoot, properties);
+}
+
+async function assertNamespaceContainsTableLocation(
+  warehouse: string,
+  tableLocation: string,
+  namespaceLocation: string | undefined,
+): Promise<void> {
+  if (namespaceLocation === undefined) {
+    return;
+  }
+  assertNoUrlQueryOrFragment(namespaceLocation);
+  await assertLocationWithin(
+    warehouse,
+    namespaceLocation,
+    false,
+    'Namespace location must be inside the configured warehouse',
+  );
+  await assertLocationWithin(
+    namespaceLocation,
+    tableLocation,
+    true,
+    'Table locations must be inside their namespace location',
+  );
+}
+
 export async function validateTableStorageLocations(
   warehouse: string,
   table: CatalogTableHandle,
@@ -99,21 +130,11 @@ export async function validateTableStorageLocations(
     throw denied();
   }
   await assertLocationWithin(warehouse, root, true);
-  if (namespaceLocation !== undefined) {
-    assertNoUrlQueryOrFragment(namespaceLocation);
-    await assertLocationWithin(
-      warehouse,
-      namespaceLocation,
-      false,
-      'Namespace location must be inside the configured warehouse',
-    );
-    await assertLocationWithin(
-      namespaceLocation,
-      root,
-      true,
-      'Table locations must be inside their namespace location',
-    );
-  }
+  await assertNamespaceContainsTableLocation(
+    warehouse,
+    root,
+    namespaceLocation,
+  );
   const withinRoot = createLocationChecker(root);
   await assertLocationWithin(root, table.metadataLocation, true);
   await assertWritePathsWithin(root, metadata.properties, withinRoot);
@@ -136,21 +157,11 @@ export async function validateIndexedTableStorageLocation(
   assertNoUrlQueryOrFragment(root);
   assertNoUrlQueryOrFragment(table.metadataLocation);
   await assertLocationWithin(warehouse, root, true);
-  if (namespaceLocation !== undefined) {
-    assertNoUrlQueryOrFragment(namespaceLocation);
-    await assertLocationWithin(
-      warehouse,
-      namespaceLocation,
-      false,
-      'Namespace location must be inside the configured warehouse',
-    );
-    await assertLocationWithin(
-      namespaceLocation,
-      root,
-      true,
-      'Table locations must be inside their namespace location',
-    );
-  }
+  await assertNamespaceContainsTableLocation(
+    warehouse,
+    root,
+    namespaceLocation,
+  );
   await assertLocationWithin(root, table.metadataLocation, true);
 }
 

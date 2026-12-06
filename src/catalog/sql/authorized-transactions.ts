@@ -9,22 +9,11 @@ import type {
 } from '../types.js';
 import { assertWritePathsWithin, type TableMetadataValidator } from
   '../../metadata/guard.js';
-import { failInvalidPublication, withUniqueTableLocation } from
-  '../security.js';
-import {
-  assertTableLocationWithinNamespace,
-  assertSafeIdentifier,
-  loadNamespaceLocation,
-  resolveTableLocation,
-  tableLocationForNamespace,
-} from '../locations.js';
+import { assertSafeIdentifier } from '../locations.js';
 import { getIcebergErrorCode, HttpError } from '../../shared/http-utils.js';
-import { backendValidatesTableMetadata } from '../backend-validation.js';
-import { ensureSelectedLocation } from './authorized-locations.js';
-import { assertNoDeletedTableLocationOverlap } from
-  '../rest/deleted-table-location-security.js';
-import { isTableMetadata, tableResource, validatePublishedTable } from
-  './table-access.js';
+import { resolveNamespaceTableLocation } from './authorized-locations.js';
+import { isTableMetadata, tableResource } from './table-access.js';
+import { publishAuthorizedTable } from './authorized-table-publication.js';
 
 type TransactionCreator = NonNullable<
   IcebergLocalCatalog['createTransaction']
@@ -78,71 +67,31 @@ async function publishTransactionTable(
   signal: AbortSignal,
   location: string,
 ) {
-  return withUniqueTableLocation(
+  return publishAuthorizedTable({
+    catalog,
     backend,
+    fileIO,
     identifier,
     location,
+    properties: definition?.properties,
     signal,
-    async (selectedLocation) => {
-      const currentNamespaceLocation = await loadNamespaceLocation(
-        backend,
-        backend.warehouse,
-        identifier.namespace,
-        signal,
-      );
-      await assertTableLocationWithinNamespace(
-        backend.warehouse,
-        currentNamespaceLocation,
-        selectedLocation,
-      );
-      await ensureSelectedLocation(
-        backend,
-        currentNamespaceLocation,
-        selectedLocation,
-        location,
-        definition?.properties,
-      );
-      await assertNoDeletedTableLocationOverlap(
-        backend,
-        fileIO,
-        selectedLocation,
-        undefined,
-        signal,
-      );
-      const published = await createTransaction.call(
-        catalog,
-        identifier,
-        schema,
-        async (transaction) => {
-          await authorize('write', tableResource(identifier));
-          await work(transaction);
-        },
-        { ...definition, location: selectedLocation },
-        options,
-      );
-      try {
-        await validatePublishedTable(
-          identifier,
-          published,
-          signal,
-          validateTable,
-          backendValidatesTableMetadata(catalog),
-        );
-      } catch (error) {
-        return await failInvalidPublication(
-          backend,
-          identifier,
-          published.metadataLocation,
-          error,
-        );
-      }
-      return published;
-    },
+    validationSignal: signal,
+    validateTable,
     catalogLocationLock,
-    definition?.location === undefined,
-    location,
     catalogLocationLockSet,
-  );
+    allowAlternateLocation: definition?.location === undefined,
+    publish: (selectedLocation) => createTransaction.call(
+      catalog,
+      identifier,
+      schema,
+      async (transaction) => {
+        await authorize('write', tableResource(identifier));
+        await work(transaction);
+      },
+      { ...definition, location: selectedLocation },
+      options,
+    ),
+  });
 }
 
 export async function createAuthorizedTransaction(
@@ -168,26 +117,11 @@ export async function createAuthorizedTransaction(
   });
   await authorize('write', tableResource(identifier));
   const signal = options?.signal ?? defaultSignal;
-  const namespaceLocation = await loadNamespaceLocation(
+  const location = await resolveNamespaceTableLocation(
     backend,
-    backend.warehouse,
-    identifier.namespace,
+    identifier,
+    definition?.location,
     signal,
-  );
-  const location = resolveTableLocation(
-    backend.warehouse,
-    definition?.location ??
-      tableLocationForNamespace(
-        backend.warehouse,
-        identifier.namespace,
-        namespaceLocation,
-        identifier.name,
-      ),
-  );
-  await assertTableLocationWithinNamespace(
-    backend.warehouse,
-    namespaceLocation,
-    location,
   );
   await assertWritePathsWithin(location, definition?.properties);
   await validateExistingTransactionTable(

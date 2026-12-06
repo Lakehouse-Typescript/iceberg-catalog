@@ -2,6 +2,7 @@ import { Worker } from 'node:worker_threads';
 import { IcebergError } from 'iceberg-typescript';
 import type { PostgreSQLPool } from 'iceberg-typescript/sql';
 import { isRecord, isUnknownArray } from '../shared/value-utils.js';
+import { splitIntoChunks } from '../shared/array-utils.js';
 import type {
   SnapshotValidationCacheEntry,
   SnapshotValidationCache,
@@ -62,14 +63,6 @@ function decodeDependencies(
     });
   }
   return dependencies;
-}
-
-function chunks<T>(values: readonly T[], maximum: number): T[][] {
-  const groups: T[][] = [];
-  for (let index = 0; index < values.length; index += maximum) {
-    groups.push(values.slice(index, index + maximum));
-  }
-  return groups;
 }
 
 function decodeCacheRows(
@@ -181,7 +174,7 @@ class SQLiteSnapshotCacheWorker {
       string,
       readonly SnapshotValidationDependency[]
     >();
-    for (const group of chunks(keys, sqliteLoadBatchSize)) {
+    for (const group of splitIntoChunks(keys, sqliteLoadBatchSize)) {
       const rows = decodeCacheRows(await this.#request({
         operation: 'load',
         catalogName,
@@ -202,7 +195,7 @@ class SQLiteSnapshotCacheWorker {
     entries: readonly SnapshotValidationCacheEntry[],
     maximumEntries: number,
   ): Promise<void> {
-    for (const group of chunks(entries, 500)) {
+    for (const group of splitIntoChunks(entries, 500)) {
       await this.#request({
         operation: 'save',
         catalogName,
@@ -337,7 +330,7 @@ export async function openPostgreSQLSnapshotValidationCache(
       >();
       const now = Date.now();
       const touchBefore = now - cacheTouchIntervalMs;
-      for (const group of chunks(keys, 2_000)) {
+      for (const group of splitIntoChunks(keys, 2_000)) {
         const result = await pool.query(
           `SELECT cache_key, dependencies, accessed_at FROM ${cacheTable} ` +
             'WHERE catalog_name = $1 AND cache_key = ANY($2::text[])',
@@ -372,7 +365,7 @@ export async function openPostgreSQLSnapshotValidationCache(
       if (!entries.length) {
         return;
       }
-      for (const group of chunks(entries, 500)) {
+      for (const group of splitIntoChunks(entries, 500)) {
         const values: unknown[] = [];
         const rows = group.map((entry, index) => {
           const offset = index * 4;

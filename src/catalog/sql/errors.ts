@@ -2,8 +2,8 @@ import { getSqlErrorCode } from 'iceberg-sql';
 import type { SqlErrorCode } from 'iceberg-sql';
 import {
   getIcebergErrorCode,
+  filesystemErrorStatus,
   HttpError,
-  isFilesystemNameTooLong,
   isFilesystemNotFound,
   isSQLiteBusy,
   sendJson,
@@ -14,7 +14,7 @@ export function sqlStatus(error: unknown): number {
   if (error instanceof HttpError) {
     return error.status;
   }
-  const fileStatus = sqlFileSystemStatus(error);
+  const fileStatus = filesystemErrorStatus(error);
   if (fileStatus !== undefined) {
     return fileStatus;
   }
@@ -58,18 +58,6 @@ export function sqlStatus(error: unknown): number {
       return 501;
     default:
       return 500;
-  }
-}
-
-function sqlFileSystemStatus(error: unknown): number | undefined {
-  if (isSQLiteBusy(error)) {
-    return 503;
-  }
-  if (isFilesystemNameTooLong(error)) {
-    return 400;
-  }
-  if (isFilesystemNotFound(error)) {
-    return 404;
   }
 }
 

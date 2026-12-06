@@ -1,5 +1,6 @@
 import { IcebergError } from 'iceberg-typescript';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
+import { sameIdentifier } from '../catalog/identifier-utils.js';
 import type { CatalogTableLocation } from '../catalog/types.js';
 import { locationsOverlap } from '../catalog/locations.js';
 import { getIcebergErrorCode, HttpError } from '../shared/http-utils.js';
@@ -42,7 +43,7 @@ export async function validatedIndexedTableLocation(
   }
   let indexedTableLocation: string | undefined;
   for (const location of locations) {
-    if (isSameTable(location.identifier, identifier)) {
+    if (sameIdentifier(location.identifier, identifier)) {
       indexedTableLocation = location.location;
       continue;
     }
@@ -54,15 +55,6 @@ export async function validatedIndexedTableLocation(
     }
   }
   return indexedTableLocation;
-}
-
-function isSameTable(
-  left: TableIdentifier,
-  right: TableIdentifier,
-): boolean {
-  return left.name === right.name &&
-    left.namespace.length === right.namespace.length &&
-    left.namespace.every((part, index) => part === right.namespace[index]);
 }
 
 async function assertNoOverlappingTableInNamespace(
@@ -78,7 +70,7 @@ async function assertNoOverlappingTableInNamespace(
   let checked = 0;
   for (const table of tables) {
     signal?.throwIfAborted();
-    if (isSameTable(table, identifier)) {
+    if (sameIdentifier(table, identifier)) {
       continue;
     }
     checked += 1;
