@@ -50,12 +50,12 @@ import type {
   SnapshotValidationBatch,
   SnapshotValidationRecord,
 } from './validation-support.js';
-import { HttpError } from '../shared/http-utils.js';
 import { isMissingFileError } from './latest-validation.js';
 import {
   validatedIndexedTableLocation,
 } from './validation-location-fallback.js';
 import { localFileVersion } from './local-file-version.js';
+import { assertMetadataSnapshotLimit } from './snapshot-limits.js';
 import { coalesceMetadataValidation } from './validation-flight.js';
 import { validatePendingBatches } from './validation-pending.js';
 import {
@@ -183,6 +183,7 @@ async function validateTableMetadata(
     signal,
   );
   const serializedMetadata = stringifyIcebergJson(inputMetadata);
+  assertMetadataSnapshotLimit(context.maximumSnapshots, inputMetadata);
   const metadataFingerprint = createHash('sha256')
     .update(serializedMetadata)
     .digest('base64url');
@@ -191,6 +192,7 @@ async function validateTableMetadata(
     metadataLocation: table.metadataLocation,
   };
   const tableMetadata = stableTable.metadata;
+  assertMetadataSnapshotLimit(context.maximumSnapshots, tableMetadata);
   const metadataCacheKey = createMetadataCacheKey(
     stableTable.metadataLocation,
     tableMetadata.location,
@@ -316,13 +318,7 @@ function assertMetadataValidationInput(
   assertSafeIdentifier(identifier);
   signal?.throwIfAborted();
   const metadata = table.metadata;
-  if ((metadata.snapshots?.length ?? 0) > context.maximumSnapshots) {
-    throw new HttpError(
-      413,
-      'Table snapshot count exceeds the validation limit',
-      'PayloadTooLargeException',
-    );
-  }
+  assertMetadataSnapshotLimit(context.maximumSnapshots, metadata);
   return metadata;
 }
 
