@@ -12,13 +12,17 @@ import {
   validateOrRollbackPublication,
   withUniqueTableLocation,
 } from '../security.js';
+import { HttpError } from '../../shared/http-utils.js';
 import { backendValidatesTableMetadata } from '../backend-validation.js';
 import { ensureSelectedLocation } from './authorized-locations.js';
-import { validatePublishedTable } from './table-access.js';
+import { isTableMetadata, validatePublishedTable } from './table-access.js';
 
-interface AuthorizedTablePublicationOptions<
-  Published extends CatalogTableHandle,
-> {
+interface PublishedTableValue {
+  metadata?: unknown;
+  metadataLocation?: string;
+}
+
+interface AuthorizedTablePublicationOptions {
   catalog: IcebergLocalCatalog;
   backend: IcebergCatalogBackend;
   fileIO: CatalogFileIO | undefined;
@@ -31,12 +35,12 @@ interface AuthorizedTablePublicationOptions<
   catalogLocationLock: CatalogLocationLock | undefined;
   catalogLocationLockSet: CatalogLocationLockSet | undefined;
   allowAlternateLocation: boolean;
-  publish: (location: string) => Promise<Published>;
+  publish: (location: string) => Promise<PublishedTableValue>;
 }
 
-export async function publishAuthorizedTable<
-  Published extends CatalogTableHandle,
->(options: AuthorizedTablePublicationOptions<Published>): Promise<Published> {
+export async function publishAuthorizedTable(
+  options: AuthorizedTablePublicationOptions,
+): Promise<CatalogTableHandle> {
   const {
     catalog,
     backend,
@@ -72,19 +76,41 @@ export async function publishAuthorizedTable<
         backend,
         identifier,
         published.metadataLocation,
-        () => validatePublishedTable(
-          identifier,
-          published,
-          validationSignal,
-          validateTable,
-          backendValidatesTableMetadata(catalog),
-        ),
+        async () => {
+          const table = requirePublishedTable(published);
+          await validatePublishedTable(
+            identifier,
+            table,
+            validationSignal,
+            validateTable,
+            backendValidatesTableMetadata(catalog),
+          );
+        },
       );
-      return published;
+      return requirePublishedTable(published);
     },
     catalogLocationLock,
     allowAlternateLocation,
     location,
     catalogLocationLockSet,
   );
+}
+
+function requirePublishedTable(
+  published: PublishedTableValue,
+): CatalogTableHandle {
+  if (
+    !isTableMetadata(published.metadata) ||
+    typeof published.metadataLocation !== 'string'
+  ) {
+    throw new HttpError(
+      503,
+      'The SQL catalog must return complete table metadata',
+      'ServiceUnavailableException',
+    );
+  }
+  return {
+    metadata: published.metadata,
+    metadataLocation: published.metadataLocation,
+  };
 }
