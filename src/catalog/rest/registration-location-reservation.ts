@@ -23,28 +23,32 @@ export async function registerWithReservationRecovery(
   overwrite: boolean,
 ): Promise<CatalogTableHandle> {
   const { catalog } = context.options;
+  const register = () => registerAndValidateTable(
+    catalog, id, metadataLocation, context.signal, context.validateTable,
+    overwrite,
+  );
+  let registrationConflict: unknown;
+  try {
+    return await register();
+  } catch (error) {
+    if (
+      getIcebergErrorCode(error) !== 'CATALOG_ALREADY_EXISTS' ||
+      !(error instanceof Error) ||
+      (error.message !== 'Table locations must not overlap' &&
+        error.message !== 'A staged table creation is already active')
+    ) {
+      throw error;
+    }
+    registrationConflict = error;
+  }
   const stagedMetadata = await catalog.loadStagedTableMetadata?.(id, {
     signal: context.signal,
   });
-  if (!sameReservedTableLocation(stagedMetadata, metadata)) {
-    return await registerAndValidateTable(
-      catalog,
-      id,
-      metadataLocation,
-      context.signal,
-      context.validateTable,
-      overwrite,
-    );
-  }
-  if (await registeredTableExists(catalog, id, context.signal)) {
-    return await registerAndValidateTable(
-      catalog,
-      id,
-      metadataLocation,
-      context.signal,
-      context.validateTable,
-      overwrite,
-    );
+  if (
+    !sameReservedTableLocation(stagedMetadata, metadata) ||
+    await registeredTableExists(catalog, id, context.signal)
+  ) {
+    throw registrationConflict;
   }
   const releaseReservation = catalog.releaseTableLocationReservation;
   const reserveLocation = catalog.reserveTableLocation;
@@ -59,14 +63,7 @@ export async function registerWithReservationRecovery(
     await releaseReservation.call(catalog, id, stagedMetadata.location, {
       signal: context.signal,
     });
-    return await registerAndValidateTable(
-      catalog,
-      id,
-      metadataLocation,
-      context.signal,
-      context.validateTable,
-      overwrite,
-    );
+    return await register();
   } catch (error) {
     const registered = await loadMatchingRegisteredTable(
       catalog,

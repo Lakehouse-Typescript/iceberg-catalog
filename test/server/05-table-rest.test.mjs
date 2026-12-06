@@ -2227,6 +2227,11 @@ test('maps table registration failures from namespace and response handling', as
       reservation = restoredMetadata;
     },
     async registerTable() {
+      if (reservation) {
+        throw new IcebergError(
+          'CATALOG_ALREADY_EXISTS', 'Table locations must not overlap',
+        );
+      }
       throw new Error('registration validation failed');
     },
   });
@@ -2237,6 +2242,22 @@ test('maps table registration failures from namespace and response handling', as
   assert.equal(reservationReleases, 1);
   assert.equal(reservationRestores, 1);
   assert.equal(reservation, metadata);
+
+  const atomicRegistration = makeContext({
+    async loadStagedTableMetadata() {
+      return reservation;
+    },
+    async releaseTableLocationReservation() {
+      assert.fail('Registration validation must leave the reservation intact');
+    },
+    async registerTable() {
+      throw new Error('registration validation failed');
+    },
+  });
+  await assert.rejects(
+    namespaceRegisterRoute(atomicRegistration, ['analytics']),
+    /registration validation failed/u,
+  );
 
   const publicationResponse = makeContext({
     async registerTable() {
