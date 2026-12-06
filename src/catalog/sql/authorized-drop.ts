@@ -192,7 +192,7 @@ async function softDeleteSqlTable(
   if (!Number.isSafeInteger(expiresAt)) {
     throw new HttpError(400, 'Invalid deletion expiry');
   }
-  const { signal, identifier, backend } = context;
+  const { identifier, backend } = context;
   const deleted = await withStableSqlTableLocation(
     context,
     'deletion',

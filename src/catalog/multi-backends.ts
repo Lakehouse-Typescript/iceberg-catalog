@@ -314,7 +314,7 @@ export async function createSQLiteMultiWarehouseServer(
       authorizationManagement?.close,
     );
   } catch (error) {
-    await failSetupAfterCleanup(error, [
+    return await failSetupAfterCleanup(error, [
       () => authorizationManagement?.close(),
       ...openedWarehouses.map((warehouse) => async () => {
         try {
@@ -403,7 +403,7 @@ export async function createPostgreSQLMultiWarehouseServer(
       authorizationManagement?.close,
     );
   } catch (error) {
-    await failSetupAfterCleanup(error, [
+    return await failSetupAfterCleanup(error, [
       () => authorizationManagement?.close(),
       ...openedWarehouses.map((warehouse) => async () =>
         await warehouse.snapshotValidationCache?.close?.()),

@@ -237,7 +237,7 @@ export function createSQLiteWarehouseResolver(options: {
           routeOptions: { closeCatalog: true },
         });
       } catch (error) {
-        await failSetupAfterCleanup(error, [
+        return await failSetupAfterCleanup(error, [
           () => snapshotValidationCache?.close?.(),
           () => catalog.close(),
         ], 'SQLite warehouse setup failed');
@@ -307,7 +307,7 @@ export function createPostgreSQLWarehouseResolver(options: {
           },
         });
       } catch (error) {
-        await failSetupAfterCleanup(error, [
+        return await failSetupAfterCleanup(error, [
           () => snapshotValidationCache?.close?.(),
         ], 'PostgreSQL warehouse setup failed');
       }

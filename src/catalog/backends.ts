@@ -84,7 +84,7 @@ export async function createSQLiteCatalogServer(
       authorizationManagement?.close,
     );
   } catch (error) {
-    await failSetupAfterCleanup(error, [
+    return await failSetupAfterCleanup(error, [
       () => authorizationManagement?.close(),
       () => snapshotValidationCache?.close?.(),
       () => catalog.close(),
@@ -163,7 +163,7 @@ export async function createPostgreSQLCatalogServer(
       authorizationManagement?.close,
     );
   } catch (error) {
-    await failSetupAfterCleanup(error, [
+    return await failSetupAfterCleanup(error, [
       () => authorizationManagement?.close(),
       () => snapshotValidationCache?.close?.(),
     ], 'PostgreSQL catalog server setup failed');
