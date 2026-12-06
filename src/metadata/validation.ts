@@ -179,17 +179,19 @@ async function validateTableMetadata(
     table,
     signal,
   );
+  const serializedMetadata = stringifyIcebergJson(tableMetadata);
+  const metadataCacheKey = createMetadataCacheKey(
+    table.metadataLocation,
+    tableMetadata.location,
+    serializedMetadata,
+  );
   const flightKey = JSON.stringify([
     identifier.namespace,
     identifier.name,
     typeof allowMissing === 'boolean'
       ? allowMissing
       : [...allowMissing].map(String).sort(),
-    createMetadataCacheKey(
-      table.metadataLocation,
-      tableMetadata.location,
-      stringifyIcebergJson(tableMetadata),
-    ),
+    metadataCacheKey,
   ]);
   await coalesceMetadataValidation(
     context.inFlight,
@@ -198,6 +200,9 @@ async function validateTableMetadata(
       context,
       identifier,
       table,
+      tableMetadata,
+      serializedMetadata,
+      metadataCacheKey,
       validationSignal,
       allowMissing,
     ),
@@ -209,15 +214,13 @@ async function validateTableMetadataUnshared(
   context: ValidationContext,
   identifier: TableIdentifier,
   table: CatalogTableHandle,
+  tableMetadata: CatalogTableHandle['metadata'],
+  serializedMetadata: string,
+  metadataCacheKey: string,
   signal: AbortSignal | undefined,
   allowMissing: MissingSnapshotPolicy,
 ): Promise<void> {
-  const tableMetadata = assertMetadataValidationInput(
-    context,
-    identifier,
-    table,
-    signal,
-  );
+  signal?.throwIfAborted();
   const root = tableMetadata.location;
   const [namespaceLocationResult, indexedTableLocationResult] =
     await Promise.allSettled([
@@ -260,12 +263,6 @@ async function validateTableMetadataUnshared(
   const referencedPaths = referencedMetadataPaths(tableMetadata);
   const guardedPaths = [...referencedPaths].map((path) =>
     canonicalStoragePath(resolveTableLocation(root, path))
-  );
-  const serializedMetadata = stringifyIcebergJson(tableMetadata);
-  const metadataCacheKey = createMetadataCacheKey(
-    table.metadataLocation,
-    root,
-    serializedMetadata,
   );
   const metadataDirectory = parentStoragePath(table.metadataLocation);
   const directDirectories = new Set(
