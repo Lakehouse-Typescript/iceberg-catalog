@@ -8,6 +8,7 @@ import type {
 } from '../types.js';
 import type { NamespaceRouteContext } from './context.js';
 import { identifierKey, noSuchResource } from './route-utils.js';
+import { HttpError } from '../../shared/http-utils.js';
 import {
   catalogServerRuntimeConfig,
 } from '../server/runtime-config.js';
@@ -83,7 +84,12 @@ function namespaceResource(
       return { kind, identifier };
     default: {
       const exhaustive: never = kind;
-      throw new Error(`Unsupported namespace resource kind: ${exhaustive}`);
+      throw new HttpError(
+        500,
+        `Unsupported namespace resource kind: ${exhaustive}`,
+        'InternalServerError',
+        'INTERNAL_ERROR',
+      );
     }
   }
 }
