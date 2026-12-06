@@ -69,7 +69,7 @@ test('confines and separates table locations', async (t) => {
   assert.equal((await overlapping.json()).error.type, 'BadRequestException');
 });
 
-test('reserves dropped table and namespace locations until recovery', async (t) => {
+test('reuses dropped table names without reusing their storage locations', async (t) => {
   const app = await startServer({ sql: { writeEnabled: true } });
   t.after(async () => {
     await app.server.close();
@@ -99,12 +99,14 @@ test('reserves dropped table and namespace locations until recovery', async (t) 
   assert.equal(created.status, 200);
   const originalLocation = (await created.json()).config['table-location'];
   assert.equal((await dropTable()).status, 204);
-  const reservedName = await createTable();
+  const recreated = await createTable();
   assert.equal(
-    reservedName.status,
-    409,
-    JSON.stringify(await reservedName.clone().json()),
+    recreated.status,
+    200,
+    JSON.stringify(await recreated.clone().json()),
   );
+  const recreatedLocation = (await recreated.json()).config['table-location'];
+  assert.notEqual(recreatedLocation, originalLocation);
   const reservedLocation = await createTable('events-copy', originalLocation);
   assert.equal(reservedLocation.status, 400);
   const dropNamespace = await fetch(`${app.base}/v1/namespaces/analytics`, {
@@ -2154,6 +2156,9 @@ test('maps table registration failures from namespace and response handling', as
       async loadNamespace() {
         return {};
       },
+      async loadTable() {
+        throw new IcebergError('CATALOG_NOT_FOUND', 'table not found');
+      },
       async registerTable() {
         throw new IcebergError('CATALOG_NOT_FOUND', 'namespace disappeared');
       },
@@ -2204,6 +2209,34 @@ test('maps table registration failures from namespace and response handling', as
     namespaceRegisterRoute(movedNamespace, ['analytics']),
     { status: 404, errorType: 'NoSuchNamespaceException' },
   );
+
+  let reservation = metadata;
+  let reservationReleases = 0;
+  let reservationRestores = 0;
+  const failedRegistration = makeContext({
+    async loadStagedTableMetadata() {
+      return reservation;
+    },
+    async releaseTableLocationReservation(_id, location) {
+      assert.equal(location, metadata.location);
+      reservationReleases += 1;
+      reservation = undefined;
+    },
+    async reserveTableLocation(_id, restoredMetadata) {
+      reservationRestores += 1;
+      reservation = restoredMetadata;
+    },
+    async registerTable() {
+      throw new Error('registration validation failed');
+    },
+  });
+  await assert.rejects(
+    namespaceRegisterRoute(failedRegistration, ['analytics']),
+    /registration validation failed/u,
+  );
+  assert.equal(reservationReleases, 1);
+  assert.equal(reservationRestores, 1);
+  assert.equal(reservation, metadata);
 
   const publicationResponse = makeContext({
     async registerTable() {

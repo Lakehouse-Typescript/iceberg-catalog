@@ -23,11 +23,12 @@ import {
   requiredString,
 } from '../../shared/http-utils.js';
 import {
-  clientMetadataValidationFailure,
   identifier,
   noSuchResource,
 } from './route-utils.js';
 import type { NamespaceRouteContext } from './context.js';
+import { registerWithReservationRecovery } from
+  './registration-location-reservation.js';
 import { runIdempotentMutation } from './idempotency.js';
 import {
   commitStateUnknownError,
@@ -36,7 +37,6 @@ import {
 import {
   assertNoDeletedTableLocationOverlap,
 } from './deleted-table-location-security.js';
-import { backendValidatesTableMetadata } from '../backend-validation.js';
 
 const maximumRegistrationMetadataBytes = 64 * 1024 * 1024;
 
@@ -151,18 +151,17 @@ async function registerTable(
             throw result.reason;
           }
         }
-        const registered = await registerAndValidateTable(
-          mutationCatalog,
+        const registered = await registerWithReservationRecovery(
+          mutationContext,
           id,
+          metadata,
           metadataLocation,
-          mutationContext.signal,
-          mutationContext.validateTable,
           overwrite,
         );
         await releaseExistingTableLocationReservation(
           mutationCatalog,
           id,
-          registered.metadata.location,
+          registered,
           mutationContext.onError,
         );
         return registered;
@@ -179,15 +178,16 @@ async function registerTable(
 async function releaseExistingTableLocationReservation(
   catalog: NamespaceRouteContext['options']['catalog'],
   id: ReturnType<typeof identifier>,
-  registeredLocation: string,
+  registered: CatalogTableHandle,
   reportError: (error: unknown) => void,
 ): Promise<void> {
   try {
     const metadata = await catalog.loadStagedTableMetadata?.(id);
     if (
       !metadata || !catalog.releaseTableLocationReservation ||
+      metadata['table-uuid'] !== registered.metadata['table-uuid'] ||
       canonicalStorageLocation(metadata.location) !==
-        canonicalStorageLocation(registeredLocation)
+        canonicalStorageLocation(registered.metadata.location)
     ) {
       return;
     }
@@ -367,41 +367,4 @@ async function readRegistrationMetadata(
     }
     noSuchResource(error, 'NoSuchTableException', 'Table metadata');
   }
-}
-
-async function registerAndValidateTable(
-  catalog: NamespaceRouteContext['options']['catalog'],
-  id: ReturnType<typeof identifier>,
-  metadataLocation: string,
-  signal: AbortSignal,
-  validateTable: NamespaceRouteContext['validateTable'],
-  overwrite: boolean,
-): Promise<CatalogTableHandle> {
-  let registered: CatalogTableHandle;
-  try {
-    const options = {
-      signal,
-      overwrite,
-      ...(!backendValidatesTableMetadata(catalog) && {
-        validate: async (
-          metadata: TableMetadata,
-          publishedLocation: string,
-        ) => {
-          try {
-            await validateTable(
-              id,
-              { metadata, metadataLocation: publishedLocation },
-              { signal },
-            );
-          } catch (error) {
-            throw clientMetadataValidationFailure(error);
-          }
-        },
-      }),
-    };
-    registered = await catalog.registerTable(id, metadataLocation, options);
-  } catch (error) {
-    noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
-  }
-  return registered;
 }
