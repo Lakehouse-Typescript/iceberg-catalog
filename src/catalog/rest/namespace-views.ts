@@ -24,7 +24,6 @@ import {
   identifier,
   identifierFromPath,
   nextPageTokenProperty,
-  noSuchResource,
   sameIdentifier,
   sameNamespace,
 } from './route-utils.js';
@@ -392,7 +391,6 @@ async function dropView(
         type: 'view',
         identifier: id,
       });
-      signal.throwIfAborted();
       forgetCatalogViewStorageLocations(options.catalog, id);
       empty(response);
       return;

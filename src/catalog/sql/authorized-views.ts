@@ -202,7 +202,9 @@ export async function createAuthorizedSqlView(
           );
           cacheCatalogViewStorageLocations(backend, identifier, view);
         },
-        async () => await backend.dropView?.(identifier),
+        async () => {
+          await backend.dropView?.(identifier);
+        },
         'View validation failed and its catalog entry could not be removed',
       );
       return view;

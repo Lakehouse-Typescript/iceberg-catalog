@@ -109,6 +109,7 @@ async function renameTableWithinMutation(
     options.catalogLocationLock,
     options.catalogLocationLockSet,
     lockRequests,
+    { finishStartedAction: true },
   );
   empty(response);
 }

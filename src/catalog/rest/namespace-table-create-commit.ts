@@ -103,12 +103,13 @@ export async function commitCreatedTable(
         undefined,
         signal,
       );
+      signal.throwIfAborted();
       await context.trackWork(Promise.resolve(commitTransaction.call(
         catalog,
         [{ identifier: id, metadata }],
         { signal },
       )));
-      const published = await catalog.loadTable(id, { signal });
+      const published = await catalog.loadTable(id);
       const backendValidatedSameMetadata =
         backendValidatesTableMetadata(catalog) &&
         stringifyIcebergJson(published.metadata) ===
@@ -118,7 +119,7 @@ export async function commitCreatedTable(
           catalog,
           id,
           published.metadataLocation,
-          () => validateTable(id, published, { signal }),
+          () => validateTable(id, published),
           clientMetadataValidationFailure,
         );
       }

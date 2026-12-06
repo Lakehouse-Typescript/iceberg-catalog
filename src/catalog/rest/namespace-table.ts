@@ -95,7 +95,7 @@ export async function namespaceTableRoute(
 
 async function unregisterTable(
   context: NamespaceRouteContext,
-  id: ReturnType<typeof identifier>,
+  id: ReturnType<typeof identifierFromPath>,
 ): Promise<void> {
   const { authorize, options } = context;
   await authorize('write', { kind: 'table', identifier: id });
@@ -111,9 +111,11 @@ async function unregisterTable(
   await runIdempotentMutation(context, async (mutationContext) => {
     let result: TableMetadataCommitResult;
     try {
-      result = await unregister.call(options.catalog, id, {
-        signal: mutationContext.signal,
-      });
+      result = await mutationContext.trackWork(Promise.resolve(
+        unregister.call(options.catalog, id, {
+          signal: mutationContext.signal,
+        }),
+      ));
     } catch (error) {
       noSuchResource(error, 'NoSuchTableException', 'Table');
     }
@@ -121,7 +123,6 @@ async function unregisterTable(
       type: 'table',
       identifier: id,
     });
-    mutationContext.signal.throwIfAborted();
     sendJson(mutationContext.response, 200, {
       metadata: result.metadata,
       'metadata-location': result.metadataLocation,
@@ -131,7 +132,7 @@ async function unregisterTable(
 
 async function getTable(
   context: NamespaceRouteContext,
-  id: ReturnType<typeof identifier>,
+  id: ReturnType<typeof identifierFromPath>,
 ): Promise<void> {
   const { request, response, options, url, signal, authorize, validateTable } =
     context;
@@ -182,7 +183,7 @@ async function getTable(
 
 async function headTable(
   context: NamespaceRouteContext,
-  id: ReturnType<typeof identifier>,
+  id: ReturnType<typeof identifierFromPath>,
 ): Promise<void> {
   const { response, options, signal, authorize } = context;
   await authorize('read', { kind: 'table', identifier: id });
@@ -210,7 +211,7 @@ export { assertExpectedMetadataLocation } from './namespace-table-commit.js';
 
 async function deleteTable(
   context: NamespaceRouteContext,
-  id: ReturnType<typeof identifier>,
+  id: ReturnType<typeof identifierFromPath>,
 ): Promise<void> {
   const { authorize } = context;
   await authorize('write', { kind: 'table', identifier: id });
@@ -260,7 +261,6 @@ async function deleteTable(
         type: 'table',
         identifier: id,
       });
-      signal.throwIfAborted();
       empty(response);
       return;
     }
@@ -283,7 +283,7 @@ async function deleteTable(
 
 async function assertTableExistsBeforeDrop(
   catalog: NamespaceRouteContext['options']['catalog'],
-  id: ReturnType<typeof identifier>,
+  id: ReturnType<typeof identifierFromPath>,
   signal: AbortSignal,
 ): Promise<void> {
   if (!catalog.tableExists) {
@@ -302,7 +302,7 @@ async function assertTableExistsBeforeDrop(
 
 async function softDeleteTableWithLocationLock(
   context: NamespaceRouteContext,
-  id: ReturnType<typeof identifier>,
+  id: ReturnType<typeof identifierFromPath>,
   expiresAt: number,
   softDelete: NonNullable<
     NamespaceRouteContext['options']['catalog']['softDeleteTabular']
@@ -349,6 +349,7 @@ async function softDeleteTableWithLocationLock(
       options.catalogLocationLock,
       options.catalogLocationLockSet,
       lockRequests,
+      { finishStartedAction: true },
     );
     if (!outcome.retry) {
       return outcome.deleted;
@@ -363,7 +364,7 @@ async function softDeleteTableWithLocationLock(
 
 async function loadTableStorageLocation(
   catalog: NamespaceRouteContext['options']['catalog'],
-  id: ReturnType<typeof identifier>,
+  id: ReturnType<typeof identifierFromPath>,
   signal: AbortSignal,
 ): Promise<string> {
   if (catalog.listTableLocations) {
@@ -397,7 +398,7 @@ interface PurgeDetails {
 
 async function preparePurge(
   context: NamespaceRouteContext,
-  id: ReturnType<typeof identifier>,
+  id: ReturnType<typeof identifierFromPath>,
 ): Promise<PurgeDetails> {
   const { options, signal, validateTable } = context;
   const catalog = options.catalog;
@@ -459,7 +460,7 @@ async function preparePurge(
 
 async function purgeWithLocationLock(
   context: NamespaceRouteContext,
-  id: ReturnType<typeof identifier>,
+  id: ReturnType<typeof identifierFromPath>,
   details: PurgeDetails,
 ): Promise<boolean> {
   const { options, signal } = context;
@@ -478,5 +479,6 @@ async function purgeWithLocationLock(
     options.catalogLocationLock,
     options.catalogLocationLockSet,
     details.lockRequests,
+    { finishStartedAction: true },
   );
 }

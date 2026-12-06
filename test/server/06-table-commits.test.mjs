@@ -761,6 +761,240 @@ test('replays a successful idempotent commit after client disconnect', async (t)
   assert.equal(entries.size, 1);
 });
 
+test('replays assert-create after the commit finishes during disconnect',
+  async (t) => {
+    const entries = new Map();
+    let resolveExecutionFinished;
+    const executionFinished = new Promise((resolve) => {
+      resolveExecutionFinished = resolve;
+    });
+    const store = {
+      async run(request, execute) {
+        const key = `${request.scope}:${request.key}`;
+        const existing = entries.get(key);
+        if (existing) {
+          return existing.clone();
+        }
+        try {
+          const response = await execute();
+          if (response.status < 500) {
+            entries.set(key, response.clone());
+          }
+          return response;
+        } finally {
+          resolveExecutionFinished();
+        }
+      },
+    };
+    const app = await startBackendServer({ idempotency: { store } });
+    t.after(async () => {
+      await app.server.close();
+      await rm(app.directory, { recursive: true, force: true });
+    });
+    await createNamespace(app.base, app.headers, ['analytics']);
+
+    const stagedResponse = await fetch(
+      `${app.base}/v1/namespaces/analytics/tables`,
+      {
+        method: 'POST',
+        headers: app.headers,
+        body: JSON.stringify({
+          name: 'staged',
+          schema: {
+            type: 'struct',
+            'schema-id': 0,
+            fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+          },
+          'stage-create': true,
+        }),
+      },
+    );
+    assert.equal(stagedResponse.status, 200);
+    const staged = await stagedResponse.json();
+    const metadata = staged.metadata;
+    const updates = [
+      { action: 'assign-uuid', uuid: metadata['table-uuid'] },
+      { action: 'add-schema', schema: metadata.schemas[0] },
+      { action: 'set-current-schema', 'schema-id': -1 },
+      { action: 'add-spec', spec: metadata['partition-specs'][0] },
+      { action: 'set-default-spec', 'spec-id': -1 },
+      {
+        action: 'add-sort-order',
+        'sort-order': metadata['sort-orders'][0],
+      },
+      { action: 'set-default-sort-order', 'sort-order-id': -1 },
+      { action: 'set-location', location: metadata.location },
+      { action: 'set-properties', updates: metadata.properties },
+    ];
+
+    let resolveCommitFinished;
+    const commitFinished = new Promise((resolve) => {
+      resolveCommitFinished = resolve;
+    });
+    let resolveRequestAborted;
+    const requestAborted = new Promise((resolve) => {
+      resolveRequestAborted = resolve;
+    });
+    const originalCommitTransaction =
+      app.catalog.commitTableMetadataTransaction;
+    app.catalog.commitTableMetadataTransaction = async (
+      changes,
+      options,
+    ) => {
+      await originalCommitTransaction.call(app.catalog, changes, options);
+      const signal = options?.signal;
+      if (signal) {
+        if (signal.aborted) {
+          resolveRequestAborted();
+        } else {
+          signal.addEventListener('abort', resolveRequestAborted, {
+            once: true,
+          });
+        }
+      }
+      resolveCommitFinished();
+      await requestAborted;
+    };
+
+    const key = '0195f866-1234-7abc-8abc-123456789ac1';
+    const path = '/v1/namespaces/analytics/tables/staged';
+    const body = stringifyIcebergJson({
+      requirements: [{ type: 'assert-create' }],
+      updates,
+    });
+    const port = Number(new URL(app.base).port);
+    const request = httpRequest(app.base + path, {
+      method: 'POST',
+      headers: {
+        ...app.headers,
+        'idempotency-key': key,
+        'content-length': Buffer.byteLength(body),
+      },
+    }, (response) => response.resume());
+    request.on('error', () => {});
+    request.end(body);
+
+    await commitFinished;
+    request.destroy();
+    await requestAborted;
+    await executionFinished;
+    app.catalog.commitTableMetadataTransaction = originalCommitTransaction;
+    assert.equal(entries.size, 1);
+
+    const replay = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: 'POST',
+      headers: { ...app.headers, 'idempotency-key': key },
+      body,
+    });
+    assert.equal(replay.status, 200);
+    assert.equal(
+      (await replay.json()).metadata['table-uuid'],
+      metadata['table-uuid'],
+    );
+  });
+
+test('replays a successful idempotent drop after client disconnect',
+  async (t) => {
+    const entries = new Map();
+    let releaseExecution;
+    const executionFinished = new Promise((resolve) => {
+      releaseExecution = resolve;
+    });
+    const store = {
+      async run(request, execute) {
+        const key = `${request.scope}:${request.key}`;
+        const existing = entries.get(key);
+        if (existing) {
+          return existing.clone();
+        }
+        try {
+          const response = await execute();
+          if (response.status < 500) {
+            entries.set(key, response.clone());
+          }
+          return response;
+        } finally {
+          releaseExecution();
+        }
+      },
+    };
+    const app = await startBackendServer({ idempotency: { store } });
+    t.after(async () => {
+      await app.server.close();
+      await rm(app.directory, { recursive: true, force: true });
+    });
+    await createNamespace(app.base, app.headers, ['analytics']);
+    const created = await fetch(`${app.base}/v1/namespaces/analytics/tables`, {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({
+        name: 'events',
+        schema: {
+          type: 'struct',
+          'schema-id': 0,
+          fields: [{ id: 1, name: 'id', required: false, type: 'long' }],
+        },
+      }),
+    });
+    assert.equal(created.status, 200);
+    const originalListTableLocations = app.catalog.listTableLocations.bind(
+      app.catalog,
+    );
+    let resolveRequestAborted;
+    const requestAborted = new Promise((resolve) => {
+      resolveRequestAborted = resolve;
+    });
+    app.catalog.listTableLocations = async (options) => {
+      options?.signal?.addEventListener(
+        'abort',
+        resolveRequestAborted,
+        { once: true },
+      );
+      return await originalListTableLocations(options);
+    };
+    let releaseDrop;
+    const dropGate = new Promise((resolve) => {
+      releaseDrop = resolve;
+    });
+    let resolveDropStarted;
+    const dropStarted = new Promise((resolve) => {
+      resolveDropStarted = resolve;
+    });
+    const originalSoftDelete = app.catalog.softDeleteTabular.bind(
+      app.catalog,
+    );
+    app.catalog.softDeleteTabular = async (...args) => {
+      resolveDropStarted();
+      await dropGate;
+      return await originalSoftDelete(...args);
+    };
+
+    const key = '0195f866-1234-7abc-8abc-123456789ab2';
+    const path = '/v1/namespaces/analytics/tables/events';
+    const port = Number(new URL(app.base).port);
+    const request = httpRequest(app.base + path, {
+      method: 'DELETE',
+      headers: { ...app.headers, 'idempotency-key': key },
+    }, (response) => response.resume());
+    request.on('error', () => {});
+    request.end();
+    await dropStarted;
+    request.destroy();
+    await requestAborted;
+    releaseDrop();
+    await executionFinished;
+    app.catalog.listTableLocations = originalListTableLocations;
+    app.catalog.softDeleteTabular = originalSoftDelete;
+    assert.equal(entries.size, 1);
+
+    const replay = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: 'DELETE',
+      headers: { ...app.headers, 'idempotency-key': key },
+    });
+    assert.equal(replay.status, 204);
+    assert.equal(entries.size, 1);
+  });
+
 test('continues keyset page tokens across catalog changes', async (t) => {
   const app = await startServer();
   t.after(async () => {

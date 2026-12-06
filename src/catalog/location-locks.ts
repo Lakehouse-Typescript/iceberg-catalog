@@ -172,6 +172,14 @@ export async function withCatalogLocationLock<T>(
 ): Promise<T> {
   if (mode === 'shared' && sharedLock) {
     signal.throwIfAborted();
+    if (options.finishStartedAction) {
+      return await runStartedAction(
+        signal,
+        (guardedAction) =>
+          sharedLock(signal, guardedAction, lockKey ?? 'catalog', 'shared'),
+        action,
+      );
+    }
     return await awaitWithSignal(
       sharedLock(signal, action, lockKey ?? 'catalog', 'shared'),
       signal,
@@ -189,6 +197,39 @@ export async function withCatalogLocationLock<T>(
     signal,
     mode,
   );
+  const guardedAction = async (): Promise<T> => {
+    signal.throwIfAborted();
+    return await action();
+  };
+  const work = (async () => {
+    try {
+      if (options.finishStartedAction) {
+        return await runStartedAction(
+          signal,
+          (guardedAction) => sharedLock
+            ? sharedLock(signal, guardedAction, key, mode)
+            : guardedAction(),
+          action,
+        );
+      }
+      return await (sharedLock
+        ? sharedLock(signal, guardedAction, key, mode)
+        : guardedAction());
+    } finally {
+      releaseLocalLock();
+    }
+  })();
+  if (!options.finishStartedAction) {
+    return await awaitWithSignal(work, signal);
+  }
+  return await work;
+}
+
+async function runStartedAction<T>(
+  signal: AbortSignal,
+  run: (action: () => Promise<T>) => Promise<T>,
+  action: () => Promise<T>,
+): Promise<T> {
   let actionStarted = false;
   let resolveActionStarted = () => {};
   const actionStartedPromise = new Promise<void>((resolve) => {
@@ -200,18 +241,7 @@ export async function withCatalogLocationLock<T>(
     resolveActionStarted();
     return await action();
   };
-  const work = (async () => {
-    try {
-      return await (sharedLock
-        ? sharedLock(signal, guardedAction, key, mode)
-        : guardedAction());
-    } finally {
-      releaseLocalLock();
-    }
-  })();
-  if (!options.finishStartedAction) {
-    return await awaitWithSignal(work, signal);
-  }
+  const work = (async () => await run(guardedAction))();
   const startOrFinish = Promise.race([
     actionStartedPromise.then(() => true),
     work.then(() => false),
@@ -296,6 +326,7 @@ export async function withCatalogLocationLockRequests<T>(
   sharedLock: CatalogLocationLock | undefined,
   lockSet: CatalogLocationLockSet | undefined,
   lockRequests: readonly CatalogLocationLockRequest[],
+  options: { finishStartedAction?: boolean } = {},
 ): Promise<T> {
   const requests = new Map<string, CatalogLocationLockRequest['mode']>();
   for (const request of lockRequests) {
@@ -310,6 +341,13 @@ export async function withCatalogLocationLockRequests<T>(
   const ordered = [...requests].map(([key, mode]) => ({ key, mode }))
     .sort((left, right) => compareLockKeys(left.key, right.key));
   if (lockSet) {
+    if (options.finishStartedAction) {
+      return await runStartedAction(
+        signal,
+        (guardedAction) => lockSet(signal, guardedAction, ordered),
+        action,
+      );
+    }
     return await awaitWithSignal(lockSet(signal, action, ordered), signal);
   }
   const acquire = (index: number): Promise<T> => {
@@ -324,6 +362,7 @@ export async function withCatalogLocationLockRequests<T>(
       sharedLock,
       request.key,
       request.mode,
+      options,
     );
   };
   return await acquire(0);

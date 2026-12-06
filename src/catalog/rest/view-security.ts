@@ -140,7 +140,9 @@ export async function validatePublishedView(
         { allowSameView: true },
       );
     },
-    () => catalog.dropView(id, { signal: context.signal }),
+    async () => {
+      await catalog.dropView(id, { signal: context.signal });
+    },
     'View validation failed and its catalog entry could not be removed',
   );
 }

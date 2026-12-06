@@ -119,6 +119,7 @@ async function withStableSqlTableLocation<T>(
       catalogLocationLock,
       catalogLocationLockSet,
       lockRequests,
+      { finishStartedAction: true },
     );
     if (!outcome.retry) {
       return outcome.value;
@@ -162,7 +163,6 @@ async function purgeSqlTable(
       identifier,
     });
   }
-  signal.throwIfAborted();
   return dropped;
 }
 
@@ -211,7 +211,6 @@ async function softDeleteSqlTable(
       identifier,
     });
   }
-  signal.throwIfAborted();
   return deleted;
 }
 
@@ -257,6 +256,5 @@ export async function dropAuthorizedSqlTable(
       identifier,
     });
   }
-  context.signal.throwIfAborted();
   return dropped;
 }

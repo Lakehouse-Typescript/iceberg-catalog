@@ -300,6 +300,7 @@ export async function withUniqueTableLocation<T>(
     sharedLock,
     lockSet,
     locks,
+    { finishStartedAction: true },
   );
 }
 
