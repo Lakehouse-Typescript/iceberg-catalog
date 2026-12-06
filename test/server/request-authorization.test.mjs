@@ -276,7 +276,8 @@ test('supports legacy grants and resource grant cleanup decorations', async () =
 
 test('detects promise-like values', () => {
   assert.equal(isPromiseLike(Promise.resolve()), true);
-  assert.equal(isPromiseLike({ then() {} }), true);
+  const thenable = new Proxy({}, { get: () => () => undefined });
+  assert.equal(isPromiseLike(thenable), true);
   assert.equal(isPromiseLike(null), false);
   assert.equal(isPromiseLike('value'), false);
 });
