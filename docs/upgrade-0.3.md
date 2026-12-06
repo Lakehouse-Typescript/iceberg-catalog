@@ -3,7 +3,7 @@
 Install the matching client libraries with the catalog:
 
 ```sh
-npm install iceberg-catalog@0.3.0 iceberg-typescript@^0.4.0 iceberg-sql@^0.4.0
+npm install iceberg-catalog@0.3.0 iceberg-typescript@^0.5.0 iceberg-sql@^0.4.1
 ```
 
 ## Update authentication callbacks

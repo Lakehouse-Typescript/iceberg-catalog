@@ -4,7 +4,7 @@
 
 - Add an [upgrade guide](docs/upgrade-0.3.md) for callback, OIDC subject, and
   table-deletion changes.
-- Pair with `iceberg-sql` and `iceberg-typescript` 0.4.x.
+- Pair with `iceberg-sql` 0.4.x and `iceberg-typescript` 0.5.x.
 - Add a Fetch request handler for applications that embed the catalog server.
 - Strengthen bearer authentication and throttle repeated failed attempts.
 - Validate custom authorization store contracts when the server starts.
