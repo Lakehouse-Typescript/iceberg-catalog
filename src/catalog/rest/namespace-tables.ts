@@ -455,14 +455,16 @@ async function publishCreatedTable(
     request.options,
     selectedLocation,
   );
+  signal.throwIfAborted();
   await releaseStagedTableLocationReservation(catalog, request.id);
   let created: CatalogTableHandle;
   try {
-    created = await catalog.createTable(request.id, request.schema, {
-      ...createOptions,
-      location: selectedLocation,
-      signal,
-    });
+    created = await context.trackWork(Promise.resolve(
+      catalog.createTable(request.id, request.schema, {
+        ...createOptions,
+        location: selectedLocation,
+      }),
+    ));
   } catch (error) {
     noSuchResource(error, 'NoSuchNamespaceException', 'Namespace');
   }
@@ -471,7 +473,7 @@ async function publishCreatedTable(
       catalog,
       request.id,
       created.metadataLocation,
-      () => validateTable(request.id, created, { signal }),
+      () => validateTable(request.id, created),
     );
   }
   return created;
