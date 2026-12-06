@@ -16,6 +16,9 @@ permissions:
 
 jobs:
   check:
+    strategy:
+      matrix:
+        node-version: ['22.15.0', '24']
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -48,7 +51,7 @@ jobs:
           path: iceberg-sql
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node-version }}
           cache: npm
           cache-dependency-path: |
             iceberg-catalog/package-lock.json
@@ -254,7 +257,7 @@ jobs:
       - name: Run REST Compatibility Kit
         working-directory: apache-iceberg
         env:
-          ICEBERG_BEARER_TOKEN: iceberg-rck-ci-token
+          ICEBERG_BEARER_TOKEN: iceberg-rck-ci-token-0123456789abcdef
           ICEBERG_DATABASE: ${{ runner.temp }}/iceberg-rck-catalog.sqlite
           ICEBERG_WAREHOUSE: ${{ runner.temp }}/iceberg-rck-warehouse
           ICEBERG_HOST: 127.0.0.1
@@ -262,7 +265,7 @@ jobs:
           CATALOG_URI: http://127.0.0.1:8181
           CATALOG_WAREHOUSE: file://${{ runner.temp }}/iceberg-rck-warehouse
           CATALOG_REST_AUTH_TYPE: oauth2
-          CATALOG_TOKEN: iceberg-rck-ci-token
+          CATALOG_TOKEN: iceberg-rck-ci-token-0123456789abcdef
         run: |
           set -euo pipefail
           server_log="${RUNNER_TEMP}/iceberg-catalog-${{ matrix.iceberg-version }}.log"
