@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   canonicalStoragePath,
+  createMetadataCacheKey,
   localValidationCacheFreshnessMs,
   remoteValidationCacheFreshnessMs,
   unwatchedValidationCacheFreshnessMs,
@@ -20,6 +21,17 @@ const batch = { key: 'batch-one', snapshots: [{ 'snapshot-id': 1n }] };
 const withinRoot = async () => true;
 const staleTimestamp = () =>
   performance.now() - remoteValidationCacheFreshnessMs - 1;
+
+test('keys validated metadata by its immutable metadata location', () => {
+  assert.equal(
+    createMetadataCacheKey(`${root}/metadata/v1.metadata.json`, root),
+    createMetadataCacheKey(`${root}/metadata/v1.metadata.json`, root),
+  );
+  assert.notEqual(
+    createMetadataCacheKey(`${root}/metadata/v1.metadata.json`, root),
+    createMetadataCacheKey(`${root}/metadata/v2.metadata.json`, root),
+  );
+});
 
 function createContext(overrides = {}) {
   return {
@@ -111,6 +123,7 @@ test('checks metadata cache roots, freshness, and dirty paths', () => {
 });
 
 test('selects metadata cache freshness from file watching and dependency state', () => {
+  assert.equal(remoteValidationCacheFreshnessMs, 300_000);
   const record = metadataRecord({ dependencies: [dependency] });
   const remote = createContext({ watchLocalFiles: false });
   const local = createContext({ watchLocalFiles: true });

@@ -14,6 +14,9 @@ import type {
   SnapshotValidationDependency,
 } from '../catalog/types.js';
 import {
+  defaultMaximumValidatedSnapshots,
+} from '../catalog/server/runtime-config.js';
+import {
   assertPathsWithin,
   validateTableStorageLocations,
 } from './path-guard.js';
@@ -60,7 +63,6 @@ import {
   watchValidationDependencies,
 } from './validation-watch.js';
 
-const defaultMaximumValidatedSnapshots = 100_000;
 const maximumCachedMetadataEntries = 10_000;
 const maximumSnapshotValidationCacheBytes = 32 * 1024 * 1024;
 const maximumMetadataValidationCacheBytes = 16 * 1024 * 1024;
@@ -179,11 +181,9 @@ async function validateTableMetadata(
     table,
     signal,
   );
-  const serializedMetadata = stringifyIcebergJson(tableMetadata);
   const metadataCacheKey = createMetadataCacheKey(
     table.metadataLocation,
     tableMetadata.location,
-    serializedMetadata,
   );
   const flightKey = JSON.stringify([
     identifier.namespace,
@@ -201,7 +201,6 @@ async function validateTableMetadata(
       identifier,
       table,
       tableMetadata,
-      serializedMetadata,
       metadataCacheKey,
       validationSignal,
       allowMissing,
@@ -215,7 +214,6 @@ async function validateTableMetadataUnshared(
   identifier: TableIdentifier,
   table: CatalogTableHandle,
   tableMetadata: CatalogTableHandle['metadata'],
-  serializedMetadata: string,
   metadataCacheKey: string,
   signal: AbortSignal | undefined,
   allowMissing: MissingSnapshotPolicy,
@@ -261,9 +259,12 @@ async function validateTableMetadataUnshared(
       indexedTableLocation,
     );
   const referencedPaths = referencedMetadataPaths(tableMetadata);
-  const guardedPaths = [...referencedPaths].map((path) =>
-    canonicalStoragePath(resolveTableLocation(root, path))
-  );
+  const guardedPaths = [
+    ...[...referencedPaths].map((path) =>
+      canonicalStoragePath(resolveTableLocation(root, path))
+    ),
+    canonicalStoragePath(table.metadataLocation),
+  ];
   const metadataDirectory = parentStoragePath(table.metadataLocation);
   const directDirectories = new Set(
     metadataDirectory ? [metadataDirectory] : [],
@@ -280,6 +281,8 @@ async function validateTableMetadataUnshared(
   for (const path of guardedPaths) {
     context.dirtyDependencies.delete(path);
   }
+  signal?.throwIfAborted();
+  const serializedMetadata = stringifyIcebergJson(tableMetadata);
   await validateSnapshotMetadata(
     context,
     serializedMetadata,

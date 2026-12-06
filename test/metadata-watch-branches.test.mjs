@@ -128,24 +128,29 @@ test('remembers failed watchers and clears watcher state on disposal', async () 
   }
 });
 
-test('watches both lexical and resolved warehouse roots', async () => {
+test('watches dependency paths under a symlinked warehouse', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-watch-root-link-'));
   const realWarehouse = join(directory, 'warehouse-real');
   const linkedWarehouse = join(directory, 'warehouse');
   const manifest = join(realWarehouse, 'tenant-a', 'manifest.avro');
+  const linkedManifest = join(linkedWarehouse, 'tenant-a', 'manifest.avro');
   const manifestLocation = pathToFileURL(
-    join(linkedWarehouse, 'tenant-a', 'manifest.avro'),
+    linkedManifest,
   ).href;
   const context = createContext(linkedWarehouse);
   const rootKey = canonicalStoragePath(linkedWarehouse);
-  const realRootKey = `${rootKey}\0${canonicalStoragePath(realWarehouse)}`;
+  const fileWatcherKey =
+    `${rootKey}\0file\0${canonicalStoragePath(linkedManifest)}`;
+  const linkWatcherKey =
+    `${rootKey}\0root-link\0${canonicalStoragePath(directory)}`;
   try {
     await mkdir(join(realWarehouse, 'tenant-a'), { recursive: true });
     await writeFile(manifest, 'manifest');
     await symlink(realWarehouse, linkedWarehouse, 'dir');
     await watchValidationDependencies(context, [dependency(manifestLocation)]);
     assert.ok(context.fileWatchers.has(rootKey));
-    assert.ok(context.fileWatchers.has(realRootKey));
+    assert.ok(context.fileWatchers.has(fileWatcherKey));
+    assert.ok(context.fileWatchers.has(linkWatcherKey));
     await settleValidationWatchEvents(context, linkedWarehouse);
   } finally {
     disposeValidationWatchers(context);

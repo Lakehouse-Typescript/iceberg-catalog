@@ -37,7 +37,7 @@ const collectSnapshotFiles: (
 ) => ReturnType<typeof retainedSnapshotFiles> = retainedSnapshotFiles;
 export const snapshotValidationBatchSize = 16;
 export const localValidationCacheFreshnessMs = 300_000;
-export const remoteValidationCacheFreshnessMs = 30_000;
+export const remoteValidationCacheFreshnessMs = 300_000;
 export const unwatchedValidationCacheFreshnessMs = 10;
 
 export interface SnapshotValidationRecord {
@@ -116,13 +116,9 @@ export function snapshotBatchKey(keys: readonly string[]): string {
 export function createMetadataCacheKey(
   metadataLocation: string,
   root: string,
-  serializedMetadata: string,
 ): string {
-  const metadataHash = createHash('sha256')
-    .update(serializedMetadata)
-    .digest('base64url');
   return `${canonicalStoragePath(metadataLocation)}` +
-    `\0${canonicalStoragePath(root)}\0${metadataHash}`;
+    `\0${canonicalStoragePath(root)}`;
 }
 
 export function createSnapshotBatches(
