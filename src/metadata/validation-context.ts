@@ -17,7 +17,8 @@ export interface ValidationContext {
   readonly catalog:
     | Pick<
       IcebergCatalogBackend,
-      'loadNamespace' | 'listTableLocations' | 'listTables' | 'loadTable'
+      'loadNamespace' | 'listTableLocations' | 'listTables' | 'loadTable' |
+        'hasApprovedTableStorage'
     >
     | undefined;
   readonly maximumSnapshots: number;

@@ -200,7 +200,13 @@ async function restoreDeletedTabular(
         );
       }
       await assertLocationWithin(warehouse, location, true);
-      if (!await isLocationWithin(namespaceLocation, location, true)) {
+      const approved = deleted.type === 'table' &&
+        typeof deleted.metadataLocation === 'string' &&
+        await context.options.catalog.hasApprovedDeletedTableStorage?.(
+          deletedId, location, deleted.metadataLocation,
+        );
+      const storageRoot = approved ? warehouse : namespaceLocation;
+      if (!await isLocationWithin(storageRoot, location, true)) {
         throw new HttpError(
           409,
           'Deleted table location is outside the current namespace location',
@@ -210,7 +216,7 @@ async function restoreDeletedTabular(
       if (
         typeof deleted.metadataLocation === 'string' &&
         !await isLocationWithin(
-          namespaceLocation,
+          storageRoot,
           deleted.metadataLocation,
           true,
         )

@@ -1,5 +1,6 @@
 import type { IcebergLocalCatalog } from 'iceberg-sql';
 import type { CatalogLocationLock, IcebergCatalogBackend } from '../types.js';
+import { awaitWithSignal } from '../../shared/async-utils.js';
 import {
   assertNamespaceLocationAvailable,
   withCatalogLocationLock,
@@ -46,13 +47,17 @@ export async function createAuthorizedNamespace(
     backend,
     signal,
     async () => {
-      await assertNamespaceLocationAvailable(
-        backend,
-        namespace,
-        location,
-        isDefaultLocation,
+      await awaitWithSignal(
+        assertNamespaceLocationAvailable(
+          backend,
+          namespace,
+          location,
+          isDefaultLocation,
+          signal,
+        ),
         signal,
       );
+      signal.throwIfAborted();
       return await createNamespace.call(
         catalog,
         namespace,
@@ -62,5 +67,7 @@ export async function createAuthorizedNamespace(
     },
     catalogLocationLock,
     lockKey,
+    'exclusive',
+    { finishStartedAction: true },
   );
 }

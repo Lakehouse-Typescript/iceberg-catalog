@@ -184,7 +184,7 @@ test('19 hostile identifiers, deep namespaces, and paginated catalog browsing', 
       source: { namespace: ['my space'], name: 'my table' },
       destination: { namespace: ['my space'], name: 'my table (v2) ✓' },
     });
-    assert.equal(renamed.status, 204);
+    assert.equal(renamed.status, 204, JSON.stringify(renamed.body));
     assert.equal(
       (await lake.rest('GET', tablePath(['my space'], 'my table'))).status,
       404,

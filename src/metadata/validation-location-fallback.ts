@@ -1,12 +1,27 @@
 import { IcebergError } from 'iceberg-typescript';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier, TableStoragePlacement } from
+  'iceberg-typescript/sql';
 import { sameIdentifier } from '../catalog/identifier-utils.js';
 import type { CatalogTableLocation } from '../catalog/types.js';
-import { locationsOverlap } from '../catalog/locations.js';
+import { isLocationWithin, locationsOverlap } from '../catalog/locations.js';
 import { getIcebergErrorCode, HttpError } from '../shared/http-utils.js';
 import type { ValidationContext } from './validation-context.js';
 
 const maximumFallbackLocationChecks = 100_000;
+
+export async function namespaceBoundaryForTable(
+  catalog: ValidationContext['catalog'],
+  identifier: TableIdentifier,
+  metadata: TableStoragePlacement,
+  namespaceLocation: string | undefined,
+): Promise<string | undefined> {
+  if (namespaceLocation !== undefined && catalog?.hasApprovedTableStorage &&
+      !await isLocationWithin(namespaceLocation, metadata.location, true) &&
+      await catalog.hasApprovedTableStorage(identifier, metadata)) {
+    return undefined;
+  }
+  return namespaceLocation;
+}
 
 export async function validatedIndexedTableLocation(
   catalog: ValidationContext['catalog'],

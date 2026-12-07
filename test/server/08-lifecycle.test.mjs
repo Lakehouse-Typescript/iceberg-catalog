@@ -71,6 +71,50 @@ test('serves catalog requests through the Fetch handler', async (t) => {
   assert.deepEqual(await response.json(), { namespaces: [] });
 });
 
+test('reads JSON and chunked SQL POST bodies through Fetch', async (t) => {
+  const app = await startServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+
+  const created = await app.server.fetch(new Request(
+    `${app.base}/v1/namespaces`,
+    {
+      method: 'POST',
+      headers: app.headers,
+      body: JSON.stringify({ namespace: ['analytics'] }),
+      signal: AbortSignal.timeout(2_000),
+    },
+  ));
+  assert.equal(created.status, 200);
+  assert.deepEqual((await created.json()).namespace, ['analytics']);
+
+  const encoder = new TextEncoder();
+  const chunks = ['{"query":"SELECT 7 AS n",', '"namespace":["analytics"]}'];
+  const body = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  const response = await app.server.fetch(new Request(`${app.base}/v1/sql`, {
+    method: 'POST',
+    headers: { ...app.headers, accept: 'application/x-ndjson' },
+    body,
+    duplex: 'half',
+    signal: AbortSignal.timeout(2_000),
+  }));
+  assert.equal(response.status, 200);
+  const frames = (await response.text()).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(frames.map(({ type }) => type), [
+    'columns', 'row', 'complete',
+  ]);
+  assert.deepEqual(frames[1].values, [7]);
+});
+
 test('aggregates shutdown resource failures and runs additional cleanup once', async () => {
   const catalogFailure = new Error('catalog close failed');
   const cacheFailure = new Error('cache close failed');

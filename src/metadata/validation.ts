@@ -52,6 +52,7 @@ import type {
 } from './validation-support.js';
 import { isMissingFileError } from './latest-validation.js';
 import {
+  namespaceBoundaryForTable,
   validatedIndexedTableLocation,
 } from './validation-location-fallback.js';
 import { localFileVersion } from './local-file-version.js';
@@ -119,7 +120,8 @@ export function createTableMetadataValidator(
   persistentCache?: SnapshotValidationCache,
   catalog?: Pick<
     IcebergCatalogBackend,
-    'loadNamespace' | 'listTableLocations' | 'listTables' | 'loadTable'
+    'loadNamespace' | 'listTableLocations' | 'listTables' | 'loadTable' |
+      'hasApprovedTableStorage'
   >,
 ): TableMetadataValidator {
   const maximumSnapshots = Number.isSafeInteger(maximumValidatedSnapshots) &&
@@ -254,7 +256,9 @@ async function validateTableMetadataUnshared(
   if (namespaceLocationResult.status === 'rejected') {
     throw namespaceLocationResult.reason;
   }
-  const namespaceLocation = namespaceLocationResult.value;
+  const namespaceLocation = await namespaceBoundaryForTable(
+    context.catalog, identifier, tableMetadata, namespaceLocationResult.value,
+  );
   const baseWithinRoot = await validateTableStorageLocations(
     context.warehouse,
     table,

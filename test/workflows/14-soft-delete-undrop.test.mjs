@@ -250,7 +250,7 @@ test('14 soft-deleted table and view recovery for on-call engineers', async (t) 
       (await catalog.listTables(['finance'])).map(({ name }) => name).sort(),
       ['general_ledger', 'gl_rebuild'],
     );
-    await catalog.dropTable(ledger, true);
+    await catalog.dropTable(ledger, { purge: true });
     assert.equal(await catalog.tableExists(ledger), false);
     assert.equal((await deletedEntry('general_ledger'))['deleted-id'],
       originalDeletion['deleted-id']);
@@ -258,7 +258,7 @@ test('14 soft-deleted table and view recovery for on-call engineers', async (t) 
 
   await t.test('refuse to drop a namespace with recoverable objects', async () => {
     await catalog.dropTable({ namespace: ['finance'], name: 'gl_rebuild' },
-      true);
+      { purge: true });
     const response = await lake.rest('DELETE', '/v1/namespaces/finance');
     assert.equal(response.status, 409);
     assert.equal(response.body.error.type, 'NamespaceNotEmptyException');
