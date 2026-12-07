@@ -1,0 +1,67 @@
+name: Scenario tests
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scenarios:
+    name: Scenario suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: iceberg-catalog
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-typescript
+          ref: ${{ vars.ICEBERG_TYPESCRIPT_REF || 'main' }}
+          path: iceberg-typescript
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-sql
+          ref: ${{ vars.ICEBERG_SQL_REF || 'main' }}
+          path: iceberg-sql
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/delta-lake
+          ref: dc2b9933e0eed5e505413338ab557d2d4f45b3d7
+          path: delta-lake-ts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            iceberg-catalog/package-lock.json
+            iceberg-typescript/package-lock.json
+            iceberg-sql/package-lock.json
+            delta-lake-ts/package-lock.json
+      - run: npm ci
+        working-directory: iceberg-typescript
+      - run: npm run build
+        working-directory: iceberg-typescript
+      - run: npm ci
+        working-directory: iceberg-sql
+      - run: npm run build
+        working-directory: iceberg-sql
+      - run: npm ci
+        working-directory: delta-lake-ts
+      - run: npm run build
+        working-directory: delta-lake-ts
+      - run: npm ci
+        working-directory: iceberg-catalog
+      - run: npm run test:packed-stack
+        working-directory: iceberg-catalog
+      - run: npm run test:scenarios
+        working-directory: iceberg-catalog
+        env:
+          TMPDIR: ${{ runner.temp }}

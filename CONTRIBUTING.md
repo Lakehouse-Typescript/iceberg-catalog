@@ -26,3 +26,13 @@ npm test
 
 See the [development guide](docs/development.md) for the Java REST
 Compatibility Kit and additional interoperability instructions.
+
+## Verify a coordinated release
+
+Check out the matching `iceberg-typescript` and `iceberg-sql` revisions next to
+this repository and install each repository's dependencies with `npm ci`.
+Run `npm run test:packed-stack -- /path/to/artifacts` to build all three
+packages, install their tarballs in a clean directory, and exercise recovery
+and rename. The scenario workflow follows the release tags. Repository
+variables `ICEBERG_TYPESCRIPT_REF` and `ICEBERG_SQL_REF` can select candidate
+revisions for a coordinated pre-release check.

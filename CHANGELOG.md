@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 — 2026-12-07
+
+- Improve cross-namespace table registration and storage-location recovery.
+- Add SQL table registration and expose table placement controls.
+- Strengthen metadata validation, table rename handling, and deleted-table
+  restoration.
+- Expand REST, authorization, SQL, workflow, and packed-stack coverage.
+
 ## 0.3.0 — 2026-12-06
 
 - Add an [upgrade guide](docs/upgrade-0.3.md) for callback, OIDC subject, and
