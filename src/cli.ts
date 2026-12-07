@@ -257,11 +257,14 @@ async function createMultiWarehouseServer(
 ): Promise<IcebergCatalogServer> {
   const routes: Record<string, {
     warehouse: string;
+    allowCrossNamespaceRegistration: boolean;
     fileIO: Awaited<ReturnType<CliFileIORuntime['forWarehouse']>>;
   }> = {};
   for (const warehouse of warehouses) {
     routes[warehouse.id] = {
       warehouse: warehouse.location,
+      allowCrossNamespaceRegistration:
+        settings.crossNamespaceRegistrationWarehouses.has(warehouse.id),
       fileIO: await fileIO.forWarehouse(warehouse),
     };
   }
@@ -303,6 +306,8 @@ async function createSingleWarehouseServer(
       ...sharedOptions,
       pool: database.pool,
       warehouse: settings.warehouse,
+      allowCrossNamespaceRegistration:
+        settings.allowCrossNamespaceRegistration,
       fileIO: warehouseFileIO,
       ...prefix,
     });
@@ -312,6 +317,7 @@ async function createSingleWarehouseServer(
     database: settings.database,
     busyTimeoutMs: settings.sqliteBusyTimeoutMs,
     warehouse: settings.warehouse,
+    allowCrossNamespaceRegistration: settings.allowCrossNamespaceRegistration,
     fileIO: warehouseFileIO,
     ...prefix,
   });

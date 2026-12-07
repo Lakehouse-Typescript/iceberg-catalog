@@ -68,9 +68,9 @@ by default; TypeScript servers can configure `limits.rest.maxTransactionTables`.
 
 ## Table locations
 
-The server keeps each table location inside its namespace and warehouse
-locations. A relative custom write path uses the table location as its root,
-and the server saves the resolved path as a full URI. By default, a table uses
+By default, the server keeps each table location inside its namespace and
+warehouse locations. A relative custom write path uses the table location as
+its root, and the server saves the resolved path as a full URI. A table uses
 a `table-<name>` folder inside its namespace location.
 When namespaces share the warehouse root, the default path includes the
 namespace path so same-named tables keep separate locations.
@@ -88,8 +88,15 @@ Backends that support unregistration advertise
 `POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/unregister`. This
 removes the table name from the catalog and returns its metadata and location;
 the metadata and data files remain in storage.
-To register the table again, use its original name and the returned
-`metadata-location` with `POST /v1/{prefix}/namespaces/{namespace}/register`.
+To register the table again, choose its original name or a new name and pass
+the returned `metadata-location` to
+`POST /v1/{prefix}/namespaces/{namespace}/register`.
+With [cross-namespace registration](server-api.md) enabled, send the request
+to another namespace in the same warehouse to preserve the table's location
+and UUID under its new identifier. The same setting enables a single REST
+rename for an active table in the warehouse. The new name uses the existing
+metadata pointer and files. A successful recovery or rename records the
+placement for later reads and writes.
 
 ## Recover deleted tables and views
 

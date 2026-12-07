@@ -2323,6 +2323,80 @@ test('does not register a table whose location belongs to another namespace', as
   assert.equal(credentialRequests, 0);
 });
 
+test('recovers unregistered tables through REST and SQL in a shared warehouse', async (t) => {
+  let sourceAccess = true;
+  const app = await startServer({
+    allowCrossNamespaceRegistration: true,
+    sql: { writeEnabled: true },
+    authorize: ({ resource }) =>
+      sourceAccess || resource.kind !== 'namespace' ||
+        resource.namespace[0] !== 'sales',
+  });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['sales']);
+  await createNamespace(app.base, app.headers, ['recovery']);
+  await createNamespace(app.base, app.headers, ['archive']);
+  const request = (path, method, body) => fetch(app.base + path, {
+    method,
+    headers: app.headers,
+    ...(body && { body: JSON.stringify(body) }),
+  });
+  const sql = (query, parameters = [], mode = 'execute') => request(
+    '/v1/sql', 'POST', { query, parameters, mode, namespace: ['recovery'] },
+  );
+  const read = async (response, status = 200) => {
+    const body = await response.text();
+    assert.equal(response.status, status, body);
+    return body ? parseIcebergJson(body) : undefined;
+  };
+  await read(await sql('CREATE TABLE sales.orders (id INT)'));
+  await read(await sql('INSERT INTO sales.orders VALUES (10)'));
+  const source = '/v1/namespaces/sales/tables/orders';
+  const target = '/v1/namespaces/recovery/tables/orders';
+  const detached = await read(await request(`${source}/unregister`, 'POST'));
+  const file = detached['metadata-location'];
+  const registration = { name: 'orders', 'metadata-location': file };
+  const register = () => request('/v1/namespaces/recovery/register', 'POST',
+    registration);
+
+  sourceAccess = false;
+  await read(await register(), 403);
+  assert.equal((await request(target, 'HEAD')).status, 404);
+  sourceAccess = true;
+  const restored = await read(await register());
+  assert.equal(restored['metadata-location'], file);
+  const uuid = detached.metadata['table-uuid'];
+  assert.equal(restored.metadata['table-uuid'], uuid);
+  await read(await sql('INSERT INTO recovery.orders VALUES (20)'));
+  await read(await sql('CREATE TABLE sales.orders (id INT)'));
+  const replacement = await read(await request(source, 'GET'));
+  assert.notEqual(replacement.metadata.location, detached.metadata.location);
+  await read(await request(`${source}?purgeRequested=true`, 'DELETE'), 204);
+  const selected = await read(await sql(
+    'SELECT id FROM recovery.orders ORDER BY id', [], 'query',
+  ));
+  assert.deepEqual(selected.rows, [[10], [20]]);
+  const updated = await read(await request(`${target}/unregister`, 'POST'));
+
+  const result = await read(await sql(
+    "CALL system.register_table('archive.orders', $1)",
+    [updated['metadata-location']],
+  ));
+  assert.equal(result.kind, 'registration');
+  assert.equal(result.metadataLocation, updated['metadata-location']);
+  const archive = '/v1/namespaces/archive/tables/orders';
+  const published = await read(await request(archive, 'GET'));
+  assert.equal(published.metadata['table-uuid'], uuid);
+  await read(await request(`${archive}?purgeRequested=true`, 'DELETE'), 204);
+  assert.equal((await request(archive, 'HEAD')).status, 404);
+  await assert.rejects(access(fileURLToPath(published['metadata-location'])), {
+    code: 'ENOENT',
+  });
+});
+
 test('checks commit requirements with no updates and rejects invalid updates', async (t) => {
   let failTableResponse = false;
   const app = await startServer({

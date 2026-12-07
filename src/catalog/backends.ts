@@ -25,12 +25,16 @@ import {
   scopedPostgreSQLPool,
 } from './postgres-location-lock.js';
 import type { PostgreSQLLockScope } from './postgres-location-lock.js';
-import { createCatalogServerOptions } from './catalog-server-options.js';
+import {
+  assertBuiltInCatalogAdapters,
+  createCatalogServerOptions,
+} from './catalog-server-options.js';
 import { failSetupAfterCleanup } from './server/setup-failure.js';
 
 export async function createSQLiteCatalogServer(
   options: SQLiteCatalogServerOptions,
 ): Promise<ReturnType<typeof createIcebergServer>> {
+  assertBuiltInCatalogAdapters(options);
   const {
     database = './catalog.sqlite',
     warehouse,
@@ -38,6 +42,7 @@ export async function createSQLiteCatalogServer(
     name,
     busyTimeoutMs,
     strictNamespaces,
+    allowCrossNamespaceRegistration,
     ...serverOptions
   } = options;
   const storage = fileIO ?? localFileIO;
@@ -48,6 +53,7 @@ export async function createSQLiteCatalogServer(
     ...(name && { name }),
     busyTimeoutMs: effectiveBusyTimeoutMs,
     ...(strictNamespaces !== undefined && { strictNamespaces }),
+    ...(allowCrossNamespaceRegistration && { allowCrossNamespaceRegistration }),
   });
   let snapshotValidationCache = serverOptions.snapshotValidationCache;
   let authorizationManagement:
@@ -95,12 +101,14 @@ export async function createSQLiteCatalogServer(
 export async function createPostgreSQLCatalogServer(
   options: PostgreSQLCatalogServerOptions,
 ): Promise<ReturnType<typeof createIcebergServer>> {
+  assertBuiltInCatalogAdapters(options);
   const {
     pool,
     warehouse,
     fileIO,
     name,
     strictNamespaces,
+    allowCrossNamespaceRegistration,
     initialize,
     ...serverOptions
   } = options;
@@ -112,6 +120,7 @@ export async function createPostgreSQLCatalogServer(
     fileIO: storage,
     ...(name && { name }),
     ...(strictNamespaces !== undefined && { strictNamespaces }),
+    ...(allowCrossNamespaceRegistration && { allowCrossNamespaceRegistration }),
     ...(initialize !== undefined && { initialize }),
   });
   let snapshotValidationCache = serverOptions.snapshotValidationCache;

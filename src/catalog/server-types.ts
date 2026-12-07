@@ -128,23 +128,30 @@ export interface IcebergServerOptions {
   closeCatalog?: boolean;
 }
 
+export type BuiltInCatalogServerOptions = Omit<
+  IcebergServerOptions,
+  'catalog' | 'closeCatalog' | 'delegatedRestCatalog' | 'sqlCatalog'
+>;
+
 export interface SQLiteCatalogServerOptions
-  extends Omit<IcebergServerOptions, 'catalog' | 'closeCatalog'> {
+  extends BuiltInCatalogServerOptions {
   database?: string | URL;
   warehouse: string | URL;
   fileIO?: WritableFileIO & CatalogFileIO;
   name?: string;
   busyTimeoutMs?: number;
   strictNamespaces?: boolean;
+  allowCrossNamespaceRegistration?: boolean;
 }
 
 export interface PostgreSQLCatalogServerOptions
-  extends Omit<IcebergServerOptions, 'catalog' | 'closeCatalog'> {
+  extends BuiltInCatalogServerOptions {
   pool: import('iceberg-typescript/sql').PostgreSQLPool;
   warehouse: string | URL;
   fileIO?: WritableFileIO & CatalogFileIO;
   name?: string;
   strictNamespaces?: boolean;
+  allowCrossNamespaceRegistration?: boolean;
   initialize?: boolean;
 }
 

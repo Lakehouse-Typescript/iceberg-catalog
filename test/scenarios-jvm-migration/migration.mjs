@@ -72,7 +72,7 @@ export async function rejectsWithoutSideEffects(
       mode: 'execute', ...options,
     });
     assert.equal(status, expected.status, `${statement}: ${error?.message}`);
-    assert.equal(error.code, expected.code, statement);
+    assert.equal(error.sqlCode, expected.code, statement);
     if (expected.message) {
       assert.match(error.message, expected.message, statement);
     }

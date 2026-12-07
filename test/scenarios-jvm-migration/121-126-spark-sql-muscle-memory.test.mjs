@@ -88,6 +88,14 @@ test(
           [[2n, 'SKU-2', '5.00']],
         );
 
+        await lake.execute(
+          'INSERT OVERWRITE TABLE orders SELECT * FROM orders', sql,
+        );
+        assert.deepEqual(
+          await lake.rows('SELECT order_id FROM orders ORDER BY order_id', sql),
+          [[1n], [2n]],
+        );
+
         // Spark-only statements must fail at parse time and leave the
         // table exactly as it was; none may be half-applied.
         await rejectsWithoutSideEffects(lake, catalog, id, [
@@ -98,7 +106,6 @@ test(
           'ALTER TABLE orders CREATE OR REPLACE BRANCH audit',
           'ALTER TABLE orders ALTER COLUMN channel AFTER order_id',
           'CREATE OR REPLACE VIEW recent AS SELECT * FROM orders',
-          'INSERT OVERWRITE TABLE orders SELECT * FROM orders',
           'INSERT INTO orders BY NAME SELECT * FROM orders',
           'DESCRIBE TABLE orders',
           'SHOW CREATE TABLE orders',
@@ -118,7 +125,7 @@ test(
         ]) {
           const { status, error } = await lake.sqlFailure(query, sql);
           assert.equal(status, 400, query);
-          assert.equal(error.code, 'SYNTAX_ERROR', query);
+          assert.equal(error.sqlCode, 'SYNTAX_ERROR', query);
         }
 
         await t.test(
@@ -251,12 +258,14 @@ test(
         await rejectsWithoutSideEffects(lake, catalog, id, [
           `CALL system.cherrypick_snapshot('proc.ledger', ${snapshots[2]})`,
           `CALL system.set_current_snapshot('proc.ledger', ${snapshots[2]})`,
-          "CALL system.register_table('proc.copy', '/tmp/v1.metadata.json')",
           "CALL system.create_changelog_view(table => 'proc.ledger')",
           "CALL system.ancestors_of('proc.ledger')",
           "CALL system.rewrite_position_delete_files('proc.ledger')",
           "CALL system.migrate('proc.ledger')",
         ], { status: 501, code: 'UNSUPPORTED_FEATURE' }, sql);
+        await rejectsWithoutSideEffects(lake, catalog, id, [
+          "CALL system.register_table('proc.copy', '/tmp/v1.metadata.json')",
+        ], { status: 403, code: 'ACCESS_DENIED' }, sql);
         // Spark-only arguments and mixed argument styles.
         await rejectsWithoutSideEffects(lake, catalog, id, [
           "CALL system.rewrite_data_files(table => 'proc.ledger', " +
@@ -324,6 +333,7 @@ test(
         assert.deepEqual(
           await price("VERSION AS OF 'release-2026'"), [['1.00']],
         );
+        assert.deepEqual(await price("VERSION AS OF '2026'"), [['1.00']]);
         assert.deepEqual(
           await price(`TIMESTAMP AS OF ${firstMs + 1}`), [['1.00']],
         );
@@ -339,15 +349,13 @@ test(
         for (const clause of [
           `TIMESTAMP AS OF ${seconds}`,
           "TIMESTAMP AS OF '1999-01-01T00:00:00Z'",
-          // A numeric tag name is read as a snapshot ID.
-          "VERSION AS OF '2026'",
           'VERSION AS OF 42',
         ]) {
           const { status, error } = await lake.sqlFailure(
             `SELECT price FROM prices ${clause}`, sql,
           );
           assert.equal(status, 404, clause);
-          assert.equal(error.code, 'SNAPSHOT_NOT_FOUND', clause);
+          assert.equal(error.sqlCode, 'SNAPSHOT_NOT_FOUND', clause);
         }
         // Spark's `tag_<name>` read suffix is not part of this dialect.
         const suffix = await lake.sqlFailure(
@@ -500,7 +508,7 @@ test(
         ]) {
           const { status, error } = await lake.sqlFailure(query, sql);
           assert.equal(status, 400, query);
-          assert.equal(error.code, 'AMBIGUOUS_COLUMN', query);
+          assert.equal(error.sqlCode, 'AMBIGUOUS_COLUMN', query);
         }
         assert.deepEqual(await lake.rows('SELECT * FROM cased', sql),
           [[1, 2]]);

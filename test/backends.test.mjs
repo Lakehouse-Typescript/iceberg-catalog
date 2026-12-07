@@ -30,8 +30,10 @@ import {
 } from '../dist/catalog/authorization-management.js';
 import {
   createPostgreSQLCatalogServer,
+  createPostgreSQLMultiWarehouseServer,
   createSQLiteCatalogServer,
-} from '../dist/catalog/backends.js';
+  createSQLiteMultiWarehouseServer,
+} from '../dist/index.js';
 import { bearerToken } from '../dist/catalog/auth.js';
 import {
   isValidWarehouseRouteId,
@@ -479,6 +481,24 @@ test('attaches authorization cleanup once and preserves shutdown errors', async 
     assert.deepEqual(error.errors, [serverError, managementError]);
     return true;
   });
+});
+
+test('built-in catalog factories reject custom adapter options', async () => {
+  const factories = [
+    createSQLiteCatalogServer,
+    createPostgreSQLCatalogServer,
+    createSQLiteMultiWarehouseServer,
+    createPostgreSQLMultiWarehouseServer,
+  ];
+  for (const createServer of factories) {
+    for (const key of ['delegatedRestCatalog', 'sqlCatalog']) {
+      await assert.rejects(createServer({ database: ':memory:', [key]: {} }), {
+        name: 'TypeError',
+        message: 'Use createIcebergServer() or ' +
+          'createIcebergMultiWarehouseServer() to set ' + key,
+      });
+    }
+  }
 });
 
 test('closes SQLite backend resources when server setup fails', async (t) => {

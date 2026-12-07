@@ -12,6 +12,7 @@ import {
   assertSafeIdentifier,
   assertTableLocationWithinNamespace,
   canonicalStorageLocation,
+  isLocationWithin,
   loadNamespaceLocation,
   namespaceLocationFor,
   resolveTableLocation,
@@ -26,7 +27,10 @@ import {
   identifier,
   noSuchResource,
 } from './route-utils.js';
-import type { NamespaceRouteContext } from './context.js';
+import type {
+  NamespaceRouteContext, TableRegistrationContext,
+} from './context.js';
+import { backendValidatesTableMetadata } from '../backend-validation.js';
 import { registerWithReservationRecovery } from
   './registration-location-reservation.js';
 import { runIdempotentMutation } from './idempotency.js';
@@ -46,13 +50,11 @@ export async function namespaceRegisterRoute(
 ): Promise<void> {
   const {
     request,
-    options,
     path,
     maximumBytes,
     authorize,
     signal,
   } = context;
-  const catalog = options.catalog;
   const method = request.method ?? 'GET';
   if (path.length !== 3 || path[2] !== 'register' || method !== 'POST') {
     return;
@@ -76,103 +78,81 @@ export async function namespaceRegisterRoute(
     body['metadata-location'],
     'metadata-location',
   );
-  const metadataLocation = resolveTableLocation(
-    catalog.warehouse,
-    requestedLocation,
-  );
-  await assertLocationWithin(
-    catalog.warehouse,
-    metadataLocation,
-    true,
-    'Metadata locations must be inside the configured warehouse',
-  );
-  await registerTable(context, namespace, id, metadataLocation, overwrite);
-}
-
-async function registerTable(
-  context: NamespaceRouteContext,
-  namespace: string[],
-  id: ReturnType<typeof identifier>,
-  metadataLocation: string,
-  overwrite: boolean,
-): Promise<void> {
   await runIdempotentMutation(context, async (mutationContext) => {
-    const mutationCatalog = mutationContext.options.catalog;
-    const fileIO = mutationContext.options.fileIO ?? localFileIO;
-    const namespaceLocation = await loadRegistrationNamespaceLocation(
-      mutationCatalog,
-      mutationCatalog.warehouse,
-      namespace,
-      mutationContext.signal,
-    );
-    const metadata = await readRegistrationMetadata(
-      fileIO,
-      metadataLocation,
-      mutationContext.signal,
-    );
-    await assertTableLocationWithinNamespace(
-      mutationCatalog.warehouse,
-      namespaceLocation,
-      metadata.location,
-    );
-    const table = await withUniqueTableLocation(
-      mutationCatalog,
-      id,
-      metadata.location,
-      mutationContext.signal,
-      async () => {
-        const currentNamespaceLocation =
-          await loadRegistrationNamespaceLocation(
-          mutationCatalog,
-          mutationCatalog.warehouse,
-          namespace,
-          mutationContext.signal,
-          );
-        await assertTableLocationWithinNamespace(
-          mutationCatalog.warehouse,
-          currentNamespaceLocation,
-          metadata.location,
-        );
-        const registrationPreflight = await Promise.allSettled([
-          assertNamespaceLocationIsolated(
-            mutationCatalog,
-            namespace,
-            mutationContext.signal,
-            currentNamespaceLocation,
-          ),
-          assertSafeRegisterTableLocation(
-            mutationContext,
-            metadata.location,
-            metadataLocation,
-          ),
-        ]);
-        for (const result of registrationPreflight) {
-          if (result.status === 'rejected') {
-            throw result.reason;
-          }
-        }
-        const registered = await registerWithReservationRecovery(
-          mutationContext,
-          id,
-          metadata,
-          metadataLocation,
-          overwrite,
-        );
-        await releaseExistingTableLocationReservation(
-          mutationCatalog,
-          id,
-          registered,
-          mutationContext.onError,
-        );
-        return registered;
-      },
-      mutationContext.options.catalogLocationLock,
-      false,
-      metadata.location,
-      mutationContext.options.catalogLocationLockSet,
+    const table = await registerAuthorizedTable(
+      mutationContext, id, requestedLocation, overwrite,
     );
     await sendRegisteredTableResponse(mutationContext, id, table);
   });
+}
+
+export async function registerAuthorizedTable(
+  context: TableRegistrationContext,
+  id: ReturnType<typeof identifier>,
+  requestedLocation: string,
+  overwrite = false,
+): Promise<CatalogTableHandle> {
+  const { signal, options } = context;
+  const { catalog, fileIO = localFileIO } = options;
+  const { warehouse } = catalog;
+  const metadataLocation = resolveTableLocation(warehouse, requestedLocation);
+  await assertLocationWithin(warehouse, metadataLocation, true,
+    'Metadata locations must be inside the configured warehouse');
+  const namespaceLocation = () => loadRegistrationNamespaceLocation(
+    catalog, warehouse, id.namespace, signal,
+  );
+  const initialNamespaceLocation = await namespaceLocation();
+  const metadata = await readRegistrationMetadata(
+    fileIO, metadataLocation, signal,
+  );
+  await checkRegistrationLocation(catalog, initialNamespaceLocation, metadata);
+  return withUniqueTableLocation(
+    catalog, id, metadata.location, signal,
+    async () => {
+      const currentNamespaceLocation = await namespaceLocation();
+      const requiresRecovery = await checkRegistrationLocation(
+        catalog, currentNamespaceLocation, metadata,
+      );
+      const registrationPreflight = await Promise.allSettled([
+        assertNamespaceLocationIsolated(
+          catalog, id.namespace, signal, currentNamespaceLocation,
+        ),
+        assertSafeRegisterTableLocation(
+          context, metadata.location, metadataLocation,
+        ),
+      ]);
+      for (const result of registrationPreflight) {
+        if (result.status === 'rejected') {
+          throw result.reason;
+        }
+      }
+      const registered = await registerWithReservationRecovery(
+        context, id, metadata, metadataLocation, overwrite, requiresRecovery,
+      );
+      await releaseExistingTableLocationReservation(
+        catalog, id, registered, context.onError,
+      );
+      return registered;
+    },
+    options.catalogLocationLock, false, metadata.location,
+    options.catalogLocationLockSet,
+  );
+}
+
+async function checkRegistrationLocation(
+  catalog: TableRegistrationContext['options']['catalog'],
+  namespaceLocation: string,
+  metadata: TableMetadata,
+): Promise<boolean> {
+  const requiresRecovery = catalog.allowsCrossNamespaceRegistration === true &&
+    backendValidatesTableMetadata(catalog) &&
+    !await isLocationWithin(namespaceLocation, metadata.location, true);
+  await assertTableLocationWithinNamespace(
+    catalog.warehouse,
+    requiresRecovery ? catalog.warehouse : namespaceLocation,
+    metadata.location,
+  );
+  return requiresRecovery;
 }
 
 async function releaseExistingTableLocationReservation(
@@ -206,7 +186,7 @@ async function releaseExistingTableLocationReservation(
 async function loadRegistrationNamespaceLocation(
   catalog: NamespaceRouteContext['options']['catalog'],
   warehouse: string,
-  namespace: string[],
+  namespace: readonly string[],
   signal: AbortSignal,
 ): Promise<string> {
   try {
@@ -222,7 +202,7 @@ async function loadRegistrationNamespaceLocation(
 }
 
 async function assertSafeRegisterTableLocation(
-  context: NamespaceRouteContext,
+  context: TableRegistrationContext,
   location: string,
   metadataLocation: string,
 ): Promise<void> {

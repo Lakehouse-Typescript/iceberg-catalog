@@ -1,4 +1,7 @@
-import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
+import type {
+  Namespace, TableIdentifier, TableStoragePlacement,
+} from 'iceberg-typescript/sql';
+import type { CatalogAwaitable } from './types.js';
 
 export interface CatalogTableLocation {
   readonly identifier: TableIdentifier;
@@ -10,4 +13,16 @@ export interface CatalogTableLocation {
 export interface CatalogNamespaceLocation {
   readonly namespace: Namespace;
   readonly location: string | undefined;
+}
+
+export interface CatalogTableStorageApprovals {
+  hasApprovedTableStorage(
+    id: TableIdentifier,
+    metadata: TableStoragePlacement,
+  ): CatalogAwaitable<boolean>;
+  hasApprovedDeletedTableStorage(
+    deletedId: string,
+    location: string,
+    metadataLocation: string,
+  ): CatalogAwaitable<boolean>;
 }

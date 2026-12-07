@@ -1,6 +1,7 @@
 import type { TableMetadataCommitResult } from 'iceberg-typescript/sql';
 import { withCatalogLocationLockRequests } from '../security.js';
 import {
+  isLocationWithin,
   loadNamespaceLocation,
   namespaceLocationFor,
   tableLocationLockRequests,
@@ -432,21 +433,23 @@ async function preparePurge(
           id.namespace,
           signal,
         );
-      await validateIndexedTableStorageLocation(
-        catalog.warehouse,
-        indexed,
-        namespaceLocation,
-      );
-      const lockRequests = await tableLocationLockRequests(
-        catalog.warehouse,
-        indexed.location,
-      );
-      return {
-        location: indexed.location,
-        metadataLocation: indexed.metadataLocation,
-        purgeTable,
-        lockRequests,
-      };
+      if (await isLocationWithin(namespaceLocation, indexed.location, true)) {
+        await validateIndexedTableStorageLocation(
+          catalog.warehouse,
+          indexed,
+          namespaceLocation,
+        );
+        const lockRequests = await tableLocationLockRequests(
+          catalog.warehouse,
+          indexed.location,
+        );
+        return {
+          location: indexed.location,
+          metadataLocation: indexed.metadataLocation,
+          purgeTable,
+          lockRequests,
+        };
+      }
     }
   }
   const table = await loadValidatedTable(catalog, id, signal, validateTable);

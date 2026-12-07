@@ -1,5 +1,6 @@
 import type { WritableFileIO } from 'iceberg-typescript';
 import type { PostgreSQLPool } from 'iceberg-typescript/sql';
+import type { BuiltInCatalogServerOptions } from './server-types.js';
 import type {
   CatalogFileIO,
   IcebergServerOptions,
@@ -7,13 +8,8 @@ import type {
 } from './types.js';
 
 export type SharedMultiWarehouseOptions = Omit<
-  IcebergServerOptions,
-  | 'catalog'
-  | 'closeCatalog'
-  | 'fileIO'
-  | 'prefix'
-  | 'snapshotValidationCache'
-  | 'sqlCatalog'
+  BuiltInCatalogServerOptions,
+  'fileIO' | 'prefix' | 'snapshotValidationCache'
 >;
 
 export interface IcebergMultiWarehouseServerOptions {
@@ -52,6 +48,7 @@ export interface SQLiteWarehouseRouteOptions {
   readonly warehouse: string | URL;
   readonly name?: string;
   readonly strictNamespaces?: boolean;
+  readonly allowCrossNamespaceRegistration?: boolean;
   readonly fileIO?: WritableFileIO & CatalogFileIO;
   readonly snapshotValidationCache?: SnapshotValidationCache;
 }
@@ -74,6 +71,7 @@ export interface PostgreSQLWarehouseRouteOptions {
   readonly warehouse: string | URL;
   readonly name?: string;
   readonly strictNamespaces?: boolean;
+  readonly allowCrossNamespaceRegistration?: boolean;
   readonly initialize?: boolean;
   readonly fileIO?: WritableFileIO & CatalogFileIO;
   readonly snapshotValidationCache?: SnapshotValidationCache;

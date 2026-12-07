@@ -346,6 +346,22 @@ test('rejects invalid CLI environment values with specific errors', () => {
   assert.match(unknown.stderr, /Usage: iceberg-catalog/u);
 });
 
+test('scopes cross-namespace recovery to selected CLI warehouses', () => {
+  assert.equal(readSettings({}).allowCrossNamespaceRegistration, false);
+  assert.equal(readSettings({
+    ICEBERG_ALLOW_CROSS_NAMESPACE_REGISTRATION: 'true',
+  }).allowCrossNamespaceRegistration, true);
+  const warehouses = {
+    ICEBERG_WAREHOUSES: '{"analytics":"./analytics","finance":"./finance"}',
+  };
+  assert.deepEqual(readSettings({
+    ...warehouses, ICEBERG_CROSS_NAMESPACE_REGISTRATION_WAREHOUSES: 'analytics',
+  }).crossNamespaceRegistrationWarehouses, new Set(['analytics']));
+  assert.throws(() => readSettings({
+    ...warehouses, ICEBERG_CROSS_NAMESPACE_REGISTRATION_WAREHOUSES: 'other',
+  }), /must list names from ICEBERG_WAREHOUSES/u);
+});
+
 test('starts and gracefully stops a configured single-warehouse server', async (t) => {
   const output = await startAndStopCli({
     ICEBERG_HOST: '127.0.0.1',

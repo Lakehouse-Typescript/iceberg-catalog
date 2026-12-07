@@ -1,6 +1,7 @@
 import type { TableMetadata } from 'iceberg-typescript/metadata';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import type { CatalogTableHandle } from '../types.js';
+import type { CatalogResource } from '../auth-types.js';
 import {
   canonicalStorageLocation,
 } from '../locations.js';
@@ -12,21 +13,24 @@ import {
   clientMetadataValidationFailure,
   noSuchResource,
 } from './route-utils.js';
-import type { NamespaceRouteContext } from './context.js';
+import type { TableRegistrationContext } from './context.js';
 import { backendValidatesTableMetadata } from '../backend-validation.js';
 
 export async function registerWithReservationRecovery(
-  context: NamespaceRouteContext,
+  context: TableRegistrationContext,
   id: TableIdentifier,
   metadata: TableMetadata,
   metadataLocation: string,
   overwrite: boolean,
+  requiresRecovery: boolean,
 ): Promise<CatalogTableHandle> {
   const { catalog } = context.options;
   const register = () => registerAndValidateTable(
-    catalog, id, metadataLocation, context.signal, context.validateTable,
-    overwrite,
+    context, id, metadata, metadataLocation, overwrite,
   );
+  if (requiresRecovery) {
+    return register();
+  }
   let registrationConflict: unknown;
   try {
     return await register();
@@ -91,7 +95,7 @@ export async function registerWithReservationRecovery(
 }
 
 async function registeredTableExists(
-  catalog: NamespaceRouteContext['options']['catalog'],
+  catalog: TableRegistrationContext['options']['catalog'],
   id: TableIdentifier,
   signal: AbortSignal,
 ): Promise<boolean> {
@@ -121,7 +125,7 @@ function sameReservedTableLocation(
 }
 
 async function loadMatchingRegisteredTable(
-  catalog: NamespaceRouteContext['options']['catalog'],
+  catalog: TableRegistrationContext['options']['catalog'],
   id: TableIdentifier,
   metadata: TableMetadata,
   metadataLocation: string,
@@ -139,11 +143,11 @@ async function loadMatchingRegisteredTable(
 }
 
 async function registerAndValidateTable(
-  catalog: NamespaceRouteContext['options']['catalog'],
+  { options: { catalog }, signal, validateTable, authorize }:
+    TableRegistrationContext,
   id: TableIdentifier,
+  expected: TableMetadata,
   metadataLocation: string,
-  signal: AbortSignal,
-  validateTable: NamespaceRouteContext['validateTable'],
   overwrite: boolean,
 ): Promise<CatalogTableHandle> {
   let registered: CatalogTableHandle;
@@ -151,11 +155,22 @@ async function registerAndValidateTable(
     const options = {
       signal,
       overwrite,
-      ...(!backendValidatesTableMetadata(catalog) && {
-        validate: async (
-          metadata: TableMetadata,
-          publishedLocation: string,
-        ) => {
+      async authorizeRecovery(source: TableIdentifier) {
+        const resource: CatalogResource = {
+          kind: 'namespace', namespace: source.namespace,
+        };
+        await authorize('read', resource);
+        await authorize('write', resource);
+      },
+      async validate(metadata: TableMetadata, publishedLocation: string) {
+        if (canonicalStorageLocation(metadata.location) !==
+            canonicalStorageLocation(expected.location)) {
+          throw new HttpError(
+            409, 'Table location changed during registration',
+            'CommitFailedException',
+          );
+        }
+        if (!backendValidatesTableMetadata(catalog)) {
           try {
             await validateTable(
               id,
@@ -165,8 +180,8 @@ async function registerAndValidateTable(
           } catch (error) {
             throw clientMetadataValidationFailure(error);
           }
-        },
-      }),
+        }
+      },
     };
     registered = await catalog.registerTable(id, metadataLocation, options);
   } catch (error) {

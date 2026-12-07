@@ -82,7 +82,9 @@ test('31 Spark Java interoperates with the TypeScript REST catalog', {
   const state = JSON.parse(await readFile(stackFile, 'utf8'));
   assert.ok(state.spark, 'Spark shim endpoint is missing from stack state');
 
-  const lake = await startLakehouse(t);
+  const lake = await startLakehouse(t, {
+    allowCrossNamespaceRegistration: true,
+  });
   const catalog = await lake.connect();
   await catalog.createNamespace(namespace, { owner: 'interop-workflow' });
 
@@ -159,6 +161,25 @@ test('31 Spark Java interoperates with the TypeScript REST catalog', {
       sorted(await collect(catalog.scan(sparkTable))),
       [{ id: 3n, source: 'spark-created' }],
     );
+  });
+
+  await t.test('Spark moves a live table across namespaces', async () => {
+    const destination = { namespace: ['archive'], name: typescriptTable.name };
+    await catalog.createNamespace(destination.namespace);
+    const target = [...destination.namespace, destination.name]
+      .map(quote).join('.');
+    const qualifiedTarget = `${quote(sparkCatalog)}.${target}`;
+    const before = await catalog.loadTableMetadata(typescriptTable);
+    const source = sparkIdentifier(typescriptTable.name);
+    await runSpark(state, lake, `ALTER TABLE ${source} RENAME TO ${target}`,
+      'execute');
+    assert.equal(await catalog.tableExists(typescriptTable), false);
+    const after = await catalog.loadTableMetadata(destination);
+    assert.equal(after.metadataLocation, before.metadataLocation);
+    assert.equal(after.metadata['table-uuid'], before.metadata['table-uuid']);
+    assert.deepEqual(await runSpark(state, lake,
+      `SELECT id, source FROM ${qualifiedTarget} ORDER BY id`),
+    [[1n, 'iceberg-typescript'], [2n, 'spark-java']]);
   });
 
   lake.assertNoServerErrors();

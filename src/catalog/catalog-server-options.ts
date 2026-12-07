@@ -1,4 +1,7 @@
-import type { IcebergServerOptions } from './types.js';
+import type {
+  BuiltInCatalogServerOptions,
+  IcebergServerOptions,
+} from './server-types.js';
 import type { WritableFileIO } from 'iceberg-typescript/storage';
 import type { LocalCatalog } from './catalog-adapters.js';
 import {
@@ -7,9 +10,20 @@ import {
 } from './catalog-adapters.js';
 
 type CatalogServerBaseOptions = Omit<
-  IcebergServerOptions,
-  'catalog' | 'fileIO' | 'snapshotValidationCache' | 'sqlCatalog'
+  BuiltInCatalogServerOptions,
+  'fileIO' | 'snapshotValidationCache'
 >;
+
+export function assertBuiltInCatalogAdapters(options: object): void {
+  for (const key of ['delegatedRestCatalog', 'sqlCatalog']) {
+    if (Object.hasOwn(options, key)) {
+      throw new TypeError(
+        'Use createIcebergServer() or createIcebergMultiWarehouseServer() ' +
+          'to set ' + key,
+      );
+    }
+  }
+}
 
 type ServerCatalog = LocalCatalog &
   NonNullable<IcebergServerOptions['delegatedRestCatalog']>;

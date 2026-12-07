@@ -36,3 +36,13 @@ export interface NamespaceRouteContext {
   onError: (error: unknown) => void;
   trackWork: <T>(work: Promise<T>) => Promise<T>;
 }
+
+export type TableRegistrationContext = Pick<
+  NamespaceRouteContext, 'authorize' | 'validateTable' | 'signal' | 'onError'
+> & {
+  options: Pick<
+    IcebergServerOptions,
+    'catalog' | 'fileIO' | 'softDelete' | 'catalogLocationLock' |
+      'catalogLocationLockSet'
+  >;
+};

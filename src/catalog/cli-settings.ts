@@ -21,6 +21,8 @@ export interface CliSettings {
   warehouse: string;
   warehouses: Readonly<Record<string, string>> | undefined;
   defaultWarehouse: string | undefined;
+  allowCrossNamespaceRegistration: boolean;
+  crossNamespaceRegistrationWarehouses: ReadonlySet<string>;
   port: number;
   maxRequestBytes: number | undefined;
   sqlMaxRequestBytes: number | undefined;
@@ -191,6 +193,39 @@ function validateSettings(
   }
 }
 
+function crossNamespaceRegistrationSettings(
+  environment: NodeJS.ProcessEnv,
+  warehouses: WarehouseSettings['warehouses'],
+): Pick<CliSettings,
+  'allowCrossNamespaceRegistration' | 'crossNamespaceRegistrationWarehouses'
+> {
+  const allowCrossNamespaceRegistration = booleanSetting(
+    environment, 'ICEBERG_ALLOW_CROSS_NAMESPACE_REGISTRATION', false,
+  );
+  const routes = environment.ICEBERG_CROSS_NAMESPACE_REGISTRATION_WAREHOUSES;
+  if (warehouses && allowCrossNamespaceRegistration) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT',
+      'Set ICEBERG_CROSS_NAMESPACE_REGISTRATION_WAREHOUSES ' +
+        'for named warehouses',
+    );
+  }
+  const selected = new Set(routes?.split(',').map((route) => route.trim()));
+  for (const route of selected) {
+    if (!warehouses || !Object.hasOwn(warehouses, route)) {
+      throw new IcebergError(
+        'INVALID_ARGUMENT',
+        'ICEBERG_CROSS_NAMESPACE_REGISTRATION_WAREHOUSES must list names ' +
+          'from ICEBERG_WAREHOUSES',
+      );
+    }
+  }
+  return {
+    allowCrossNamespaceRegistration,
+    crossNamespaceRegistrationWarehouses: selected,
+  };
+}
+
 export function readSettings(environment: NodeJS.ProcessEnv): CliSettings {
   const token = environment.ICEBERG_BEARER_TOKEN;
   const prefix = environment.ICEBERG_CATALOG_PREFIX;
@@ -235,6 +270,7 @@ export function readSettings(environment: NodeJS.ProcessEnv): CliSettings {
     warehouse,
     warehouses,
     defaultWarehouse,
+    ...crossNamespaceRegistrationSettings(environment, warehouses),
     port: integerSetting(environment, 'ICEBERG_PORT', 8181, 0, 65535),
     maxRequestBytes: integerSetting(
       environment,

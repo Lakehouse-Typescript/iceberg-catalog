@@ -14,6 +14,7 @@ import type {
   TableIdentifier,
   TableMetadataCommitOptions,
   TableMetadataCommitResult,
+  TableRegistrationOptions,
 } from 'iceberg-typescript/sql';
 import type {
   RestMetricsReport,
@@ -31,6 +32,7 @@ import type { FileIO } from 'iceberg-typescript/storage';
 import type {
   CatalogNamespaceLocation,
   CatalogTableLocation,
+  CatalogTableStorageApprovals,
 } from './location-types.js';
 import type { CatalogGrantResource } from './management-types.js';
 import type {
@@ -380,6 +382,7 @@ export type CatalogStorageRequestSigner = NonNullable<
 
 export interface IcebergCatalogBackend
   extends
+    Partial<CatalogTableStorageApprovals>,
     Partial<CatalogViewBackend>,
     Partial<CatalogFunctionBackend>,
     Partial<CatalogMaintenancePolicyStore>,
@@ -394,6 +397,7 @@ export interface IcebergCatalogBackend
     >> {
   readonly name: string;
   readonly warehouse: string;
+  readonly allowsCrossNamespaceRegistration?: boolean;
   listNamespaces(
     parent: Namespace,
     options?: CatalogRequestOptions,
@@ -464,20 +468,15 @@ export interface IcebergCatalogBackend
   registerTable(
     identifier: TableIdentifier,
     metadataLocation: string | URL,
-    options?: CatalogRequestOptions & {
-      /** Replace the registered metadata pointer when the table exists. */
-      overwrite?: boolean;
-      /** Run against the exact metadata read, before it is published. */
-      validate?: (
-        metadata: TableMetadata,
-        metadataLocation: string,
-      ) => Promise<void>;
-    },
+    options?: TableRegistrationOptions,
   ): CatalogAwaitable<CatalogTableHandle>;
   renameTable(
     from: TableIdentifier,
     to: TableIdentifier,
-    options?: CatalogRequestOptions,
+    options?: CatalogRequestOptions & {
+      expectedMetadataLocation?: string;
+      moveTableGrants?: boolean;
+    },
   ): CatalogAwaitable<void>;
   dropTable(
     identifier: TableIdentifier,

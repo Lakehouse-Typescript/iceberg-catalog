@@ -38,6 +38,8 @@ availability without requiring a token.
 | `ICEBERG_WAREHOUSE` | `./warehouse` | Local path or `s3://`, `gs://`, `abfss://` storage root |
 | `ICEBERG_WAREHOUSES` | unset | JSON map of warehouse names to storage roots |
 | `ICEBERG_DEFAULT_WAREHOUSE` | first configured name | Default warehouse for config requests |
+| `ICEBERG_ALLOW_CROSS_NAMESPACE_REGISTRATION` | `false` | Enables recovery and rename across namespaces on a single warehouse |
+| `ICEBERG_CROSS_NAMESPACE_REGISTRATION_WAREHOUSES` | unset | Comma-separated warehouse names that enable cross-namespace recovery and rename |
 | `ICEBERG_MAINTENANCE_WAREHOUSE` | unset | Warehouse selected by a CLI worker using `ICEBERG_WAREHOUSES` |
 | `ICEBERG_CONFIG_MODULE` | unset | ESM module for custom authentication, storage, vending, or metrics |
 | `ICEBERG_HOST` | `127.0.0.1` | Listener host |

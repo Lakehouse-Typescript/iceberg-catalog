@@ -2,8 +2,10 @@ import {
   withCatalogLocationLockRequests,
 } from '../security.js';
 import { hasResourceAuthorization } from '../access-control.js';
+import { catalogGrantStoreIsColocated } from '../authorization-management.js';
 import {
   assertTableLocationWithinNamespace,
+  canonicalStorageLocation,
   loadNamespaceLocation,
   namespaceLocationFor,
   assertSafeIdentifier,
@@ -50,7 +52,7 @@ export async function renameTableRoute(
     await authorize('write', { kind: 'table', identifier: source });
     await authorize('write', { kind: 'table', identifier: destination });
   }
-  await assertSameNamespaceRename(context, source, destination);
+  await assertRenameSupported(context, source, destination);
   await runIdempotentMutation(context, (mutationContext) =>
     renameTableWithinMutation(mutationContext, source, destination));
   return true;
@@ -126,13 +128,15 @@ async function renameTableAfterLocationLock(
     await loadCurrentTableAfterLocationLock(
       options.catalog,
       source,
+      destination,
       sourceTable,
       signal,
     );
   if (
     currentTable.metadata['table-uuid'] !==
       sourceTable.metadata['table-uuid'] ||
-    currentTable.metadata.location !== sourceTable.metadata.location
+    canonicalStorageLocation(currentTable.metadata.location) !==
+      canonicalStorageLocation(sourceTable.metadata.location)
   ) {
     throw new HttpError(
       409,
@@ -140,28 +144,49 @@ async function renameTableAfterLocationLock(
       'CommitFailedException',
     );
   }
-  if (currentDestinationLocation !== destinationNamespaceLocation) {
+  if (
+    canonicalStorageLocation(currentDestinationLocation) !==
+      canonicalStorageLocation(destinationNamespaceLocation)
+  ) {
     throw new HttpError(
       409,
       'Destination namespace location changed before rename',
       'CommitFailedException',
     );
   }
+  const crossNamespace = compareKeyParts(
+    source.namespace, destination.namespace,
+  ) !== 0;
+  const approved = crossNamespace ||
+    await options.catalog.hasApprovedTableStorage?.(
+      source, currentTable.metadata,
+    );
   await assertTableLocationWithinNamespace(
     options.catalog.warehouse,
-    currentDestinationLocation,
+    approved ? options.catalog.warehouse : currentDestinationLocation,
     currentTable.metadata.location,
   );
-  await options.catalog.renameTable(source, destination, { signal });
-  await authorize.renameResourceGrants?.(
-    { type: 'table', identifier: source },
-    { type: 'table', identifier: destination },
-  );
+  const moveTableGrants = crossNamespace &&
+    catalogGrantStoreIsColocated(options.authorizationManagement);
+  await options.catalog.renameTable(source, destination, {
+    signal,
+    ...(crossNamespace && {
+      expectedMetadataLocation: currentTable.metadataLocation,
+      moveTableGrants,
+    }),
+  });
+  if (!moveTableGrants) {
+    await authorize.renameResourceGrants?.(
+      { type: 'table', identifier: source },
+      { type: 'table', identifier: destination },
+    );
+  }
 }
 
 async function loadCurrentTableAfterLocationLock(
   catalog: NamespaceRouteContext['options']['catalog'],
   identifier: ReturnType<typeof bodyIdentifier>,
+  destination: ReturnType<typeof bodyIdentifier>,
   original: Awaited<ReturnType<typeof loadTableHandle>>,
   signal: AbortSignal,
 ): Promise<{
@@ -174,31 +199,19 @@ async function loadCurrentTableAfterLocationLock(
     signal,
   );
   const indexedNamespaceLocation = indexed &&
-    namespaceLocationFromIndex(
-      indexed,
-      catalog.warehouse,
-      identifier.namespace,
+    compareKeyParts(identifier.namespace, destination.namespace) === 0
+    ? namespaceLocationFromIndex(
+      indexed, catalog.warehouse, identifier.namespace,
+    )
+    : undefined;
+  const destinationLocation = indexedNamespaceLocation ??
+    loadNamespaceLocation(
+      catalog, catalog.warehouse, destination.namespace, signal,
     );
-  if (indexed?.metadataLocation === original.metadataLocation) {
-    return {
-      table: original,
-      namespaceLocation: indexedNamespaceLocation ??
-        await loadNamespaceLocation(
-          catalog,
-          catalog.warehouse,
-          identifier.namespace,
-          signal,
-        ),
-    };
-  }
   const [table, namespaceLocation] = await Promise.all([
-    loadTableHandle(catalog, identifier, signal),
-    indexedNamespaceLocation ?? loadNamespaceLocation(
-      catalog,
-      catalog.warehouse,
-      identifier.namespace,
-      signal,
-    ),
+    indexed?.metadataLocation === original.metadataLocation
+      ? original : loadTableHandle(catalog, identifier, signal),
+    destinationLocation,
   ]);
   return { table, namespaceLocation };
 }
@@ -242,15 +255,17 @@ function namespaceLocationFromIndex(
     namespaceLocationFor(warehouse, namespace);
 }
 
-async function assertSameNamespaceRename(
+async function assertRenameSupported(
   context: NamespaceRouteContext,
   source: ReturnType<typeof bodyIdentifier>,
   destination: ReturnType<typeof bodyIdentifier>,
 ): Promise<void> {
-  if (compareKeyParts(source.namespace, destination.namespace) === 0) {
+  const { options, signal } = context;
+  if (compareKeyParts(source.namespace, destination.namespace) === 0 ||
+      (options.catalog.allowsCrossNamespaceRegistration &&
+        options.catalog.hasApprovedTableStorage)) {
     return;
   }
-  const { options, signal } = context;
   try {
     await loadNamespaceLocation(
       options.catalog,

@@ -42,7 +42,10 @@ import { createIcebergMultiWarehouseServer } from './server/create-server.js';
 import { isValidWarehouseRouteId } from './server/warehouse-routing.js';
 import { openSnapshotValidationCacheOrWarn } from
   './validation-cache-logging.js';
-import { createCatalogServerOptions } from './catalog-server-options.js';
+import {
+  assertBuiltInCatalogAdapters,
+  createCatalogServerOptions,
+} from './catalog-server-options.js';
 import {
   attachAuthorizationManagementCleanup,
   openPostgreSQLCatalogAuthorizationManagement,
@@ -136,6 +139,9 @@ async function openSQLiteWarehouseRoute(
     ...(warehouseOptions.strictNamespaces !== undefined && {
       strictNamespaces: warehouseOptions.strictNamespaces,
     }),
+    ...(warehouseOptions.allowCrossNamespaceRegistration && {
+      allowCrossNamespaceRegistration: true,
+    }),
   });
   const openedWarehouse: OpenedSQLiteWarehouse = { catalog };
   options.openedWarehouses.push(openedWarehouse);
@@ -195,6 +201,9 @@ async function openPostgreSQLWarehouseRoute(
     ...(warehouseOptions.strictNamespaces !== undefined && {
       strictNamespaces: warehouseOptions.strictNamespaces,
     }),
+    ...(warehouseOptions.allowCrossNamespaceRegistration && {
+      allowCrossNamespaceRegistration: true,
+    }),
     ...(warehouseOptions.initialize !== undefined && {
       initialize: warehouseOptions.initialize,
     }),
@@ -241,6 +250,7 @@ async function openPostgreSQLWarehouseRoute(
 export async function createSQLiteMultiWarehouseServer(
   options: SQLiteMultiWarehouseServerOptions,
 ): Promise<ReturnType<typeof createIcebergMultiWarehouseServer>> {
+  assertBuiltInCatalogAdapters(options);
   const {
     database = './catalog.sqlite',
     warehouses,
@@ -330,6 +340,7 @@ export async function createSQLiteMultiWarehouseServer(
 export async function createPostgreSQLMultiWarehouseServer(
   options: PostgreSQLMultiWarehouseServerOptions,
 ): Promise<ReturnType<typeof createIcebergMultiWarehouseServer>> {
+  assertBuiltInCatalogAdapters(options);
   const {
     pool,
     warehouses,
