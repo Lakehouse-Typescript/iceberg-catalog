@@ -48,6 +48,24 @@ SQL writes are disabled by default. Set `ICEBERG_SQL_WRITES=true` to allow
 mutations. See [CLI configuration](configuration.md) and the
 [server API guide](server-api.md) to configure SQL limits.
 
+### Register an existing Iceberg table
+
+Use the `register_table` procedure to add an existing metadata file to the
+catalog. The destination namespace is the request's `namespace` value:
+
+```sql
+CALL iceberg.system.register_table(
+  table => 'orders', metadata_file => $1);
+```
+
+Send the call with `mode: "execute"` and pass the metadata file location as
+the first parameter. The result may include `metadataLocation` and returns
+`current_snapshot_id`, `total_records_count`, and `total_data_files_count` as
+nullable bigint values. HTTP responses use the bigint encoding described
+below. For a catalog move, call `unregisterTable()` on the source
+`iceberg-typescript` catalog, then pass its returned `metadataLocation` to
+this procedure.
+
 To retry a write safely after a lost response, send the same UUIDv7
 `Idempotency-Key` header with each attempt. When the server has an
 idempotency store, the retry returns the first answer instead of writing
@@ -124,6 +142,8 @@ JSON `null`; nested bigint and binary values use their scalar tags above.
 SQL errors use the same fields as REST errors: `error.code` is the HTTP status,
 `error.type` is the exception name, and `error.sqlCode` carries the SQL error
 classification such as `LIMIT_EXCEEDED`.
+If a write returns `COMMIT_STATE_UNKNOWN` with HTTP 500, check whether the
+change was published before retrying.
 
 By default, SQL requests can run for 30 seconds. The server runs up to eight
 requests at once. A multi-warehouse server shares this limit across its

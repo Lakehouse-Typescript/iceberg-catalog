@@ -132,6 +132,9 @@ function sqlErrorMessageForCode(
 }
 
 export function sqlErrorMessage(error: unknown): string {
+  if (sqlErrorCode(error) === 'COMMIT_STATE_UNKNOWN') {
+    return 'Commit state is unknown. Check the outcome before retrying.';
+  }
   const status = sqlStatus(error);
   if (status === 408 || status === 504) {
     return 'SQL request timed out';
@@ -185,6 +188,8 @@ function sqlCodeForIcebergError(error: unknown): SqlErrorCode | undefined {
       return 'ACCESS_DENIED';
     case 'CATALOG_NOT_FOUND':
       return 'CATALOG_NOT_FOUND';
+    case 'COMMIT_STATE_UNKNOWN':
+      return 'COMMIT_STATE_UNKNOWN';
     case 'INTERNAL_ERROR':
       return 'INTERNAL_ERROR';
     case 'INVALID_ARGUMENT':
@@ -230,6 +235,25 @@ export function sqlErrorCode(error: unknown): SqlErrorCode {
   return sqlCodeForIcebergError(error) ?? 'INTERNAL_ERROR';
 }
 
+const sqlExceptionTypes: Partial<Record<SqlErrorCode, string>> = {
+  ACCESS_DENIED: 'ForbiddenException',
+  AMBIGUOUS_COLUMN: 'BadRequestException',
+  CARDINALITY_VIOLATION: 'BadRequestException',
+  CATALOG_NOT_FOUND: 'NoSuchCatalogException',
+  COLUMN_NOT_FOUND: 'BadRequestException',
+  COMMIT_STATE_UNKNOWN: 'CommitStateUnknownException',
+  DIVISION_BY_ZERO: 'BadRequestException',
+  INVALID_ARGUMENT: 'BadRequestException',
+  INVALID_ARRAY_INDEX: 'BadRequestException',
+  INVALID_OPERATION: 'IllegalStateException',
+  MISSING_PARAMETER: 'BadRequestException',
+  NUMERIC_OUT_OF_RANGE: 'UnprocessableEntityException',
+  SNAPSHOT_NOT_FOUND: 'NoSuchSnapshotException',
+  SYNTAX_ERROR: 'BadRequestException',
+  TABLE_NOT_FOUND: 'NoSuchTableException',
+  UNSUPPORTED_FEATURE: 'UnsupportedOperationException',
+};
+
 export function sqlErrorType(error: unknown): string {
   if (error instanceof HttpError && error.errorType) {
     return error.errorType;
@@ -247,38 +271,13 @@ export function sqlErrorType(error: unknown): string {
     case 'SERVICE_UNAVAILABLE':
       return 'ServiceUnavailableException';
   }
-  switch (sqlErrorCode(error)) {
-    case 'ACCESS_DENIED':
-      return 'ForbiddenException';
-    case 'CATALOG_NOT_FOUND':
-      return 'NoSuchCatalogException';
-    case 'TABLE_NOT_FOUND':
-      return 'NoSuchTableException';
-    case 'INVALID_ARGUMENT':
-    case 'SYNTAX_ERROR':
-      return 'BadRequestException';
-    case 'INVALID_OPERATION':
-      return 'IllegalStateException';
-    case 'SNAPSHOT_NOT_FOUND':
-      return 'NoSuchSnapshotException';
-    case 'NUMERIC_OUT_OF_RANGE':
-      return 'UnprocessableEntityException';
-    case 'AMBIGUOUS_COLUMN':
-    case 'CARDINALITY_VIOLATION':
-    case 'COLUMN_NOT_FOUND':
-    case 'DIVISION_BY_ZERO':
-    case 'INVALID_ARRAY_INDEX':
-    case 'MISSING_PARAMETER':
-      return 'BadRequestException';
-    case 'UNSUPPORTED_FEATURE':
-      return 'UnsupportedOperationException';
-    case 'LIMIT_EXCEEDED':
-      return sqlStatus(error) === 429
-        ? 'TooManyRequestsException'
-        : 'UnprocessableEntityException';
-    default:
-      return 'InternalServerError';
+  const code = sqlErrorCode(error);
+  if (code === 'LIMIT_EXCEEDED') {
+    return sqlStatus(error) === 429
+      ? 'TooManyRequestsException'
+      : 'UnprocessableEntityException';
   }
+  return sqlExceptionTypes[code] ?? 'InternalServerError';
 }
 
 export function sendSqlError(

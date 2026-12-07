@@ -47,6 +47,15 @@ interface PostgreSQLFactories {
   audit: PostgreSQLFactory<CatalogAuthorizationAuditStore> | undefined;
 }
 
+const colocatedGrantStores = new WeakSet<CatalogGrantManagementStore>();
+
+export function catalogGrantStoreIsColocated(
+  management: CatalogAuthorizationManagementOptions | false | undefined,
+): boolean {
+  return Boolean(management && management.grantStore &&
+    colocatedGrantStores.has(management.grantStore));
+}
+
 export interface OpenedCatalogAuthorizationManagement {
   options: CatalogAuthorizationManagementOptions;
   close(): Promise<void>;
@@ -241,6 +250,9 @@ async function resolveSQLiteStores(
     : await factories.authorization?.open(database, options);
   if (authorization) {
     owned.push(authorization);
+    if (database !== ':memory:') {
+      colocatedGrantStores.add(authorization);
+    }
   }
   let registry = supplied?.registry;
   if (!registry) {
@@ -269,6 +281,9 @@ async function openPostgreSQLStores(
   const authorization = hasAuthorizationStores(supplied)
     ? undefined
     : await factories.authorization?.open(pool);
+  if (authorization) {
+    colocatedGrantStores.add(authorization);
+  }
   const registry = supplied?.registry ?? await factories.registry?.open(pool);
   const auditStore = supplied?.auditStore ?? await factories.audit?.open(pool);
   return {

@@ -1,6 +1,9 @@
+import { once } from 'node:events';
 import { test } from 'node:test';
 
 import {
+  IcebergError,
+  SQLiteCatalog,
   assert,
   bearerToken,
   createIcebergServer,
@@ -18,6 +21,64 @@ import {
   tmpdir,
   token,
 } from './support.mjs';
+
+test('reports an unknown SQL commit outcome after the write or timeout',
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'iceberg-sql-commit-'));
+    const catalog = await SQLiteCatalog.open(':memory:', {
+      warehouse: join(directory, 'warehouse'),
+    });
+    const server = createIcebergServer({
+      catalog,
+      closeCatalog: true,
+      authenticate: bearerToken(token),
+      sql: { writeEnabled: true },
+      limits: { sql: { timeoutMs: 500 } },
+      logger: () => {},
+      sqlCatalog: {
+        listNamespaces: catalog.listNamespaces.bind(catalog),
+        listTables: catalog.listTables.bind(catalog),
+        loadTable: catalog.loadTable.bind(catalog),
+        createTable: catalog.createTable.bind(catalog),
+        async createNamespace(namespace, properties, options) {
+          await catalog.createNamespace(namespace, properties, options);
+          if (namespace[0] === 'after_timeout' && !options.signal.aborted) {
+            await once(options.signal, 'abort');
+          }
+          throw new IcebergError(
+            'COMMIT_STATE_UNKNOWN', 'Acknowledgement lost',
+          );
+        },
+      },
+    });
+    t.after(async () => {
+      await server.close();
+      await rm(directory, { recursive: true, force: true });
+    });
+    const { port } = await server.listen(0, '127.0.0.1');
+
+    for (const namespace of ['uncertain', 'after_timeout']) {
+      const response = await fetch(`http://127.0.0.1:${port}/v1/sql`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          mode: 'execute',
+          query: `CREATE NAMESPACE ${namespace}`,
+        }),
+      });
+      assert.equal(response.status, 500);
+      assert.deepEqual((await response.json()).error, {
+        code: 500,
+        type: 'CommitStateUnknownException',
+        sqlCode: 'COMMIT_STATE_UNKNOWN',
+        message: 'Commit state is unknown. Check the outcome before retrying.',
+      });
+      assert.equal(catalog.namespaceExists([namespace]), true);
+    }
+  });
 
 test('authorizes SQL writes per table and supports CTAS', async (t) => {
   let denySecretWrites = false;

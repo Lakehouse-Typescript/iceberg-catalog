@@ -252,11 +252,10 @@ export function authorizedSqlCatalog(
   loadReadRestrictions?: SqlReadRestrictionsLoader,
   fileIO?: CatalogFileIO,
   softDelete?: IcebergServerOptions['softDelete'],
+  registerTable?: CatalogSqlCatalog['registerTable'],
 ): CatalogSqlCatalog {
   const defaultSignal = new AbortController().signal;
-  const dropTable = catalog.dropTable;
-  const createTransaction = catalog.createTransaction;
-  const createNamespace = catalog.createNamespace;
+  const { dropTable, createTransaction, createNamespace } = catalog;
   const authorized: CatalogSqlCatalog = {
     async listNamespaces(parent, options) {
       return visibleNamespaces(catalog, authorize, parent, options);
@@ -301,6 +300,7 @@ export function authorizedSqlCatalog(
       defaultNamespace,
       defaultSignal,
     ),
+    ...(registerTable && { registerTable }),
     async createNamespace(namespace, properties, options) {
       assertSafeNamespace(namespace);
       await authorize('write', { kind: 'namespace', namespace });

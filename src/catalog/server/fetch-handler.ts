@@ -213,7 +213,6 @@ function asError(error: unknown): Error {
 class FetchIncomingMessage extends IncomingMessage {
   private readonly bodyReader:
     ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> | undefined;
-  private reading = false;
   private ended = false;
 
   constructor(request: Request, clientAddress: string | undefined) {
@@ -237,18 +236,13 @@ class FetchIncomingMessage extends IncomingMessage {
     }
   }
 
-  override _read(_size: number): void {
-    if (this.reading || this.ended) {
-      return;
-    }
+  override _read(size: number): void {
     const reader = this.bodyReader;
-    if (!reader) {
-      this.complete = true;
-      this.ended = true;
-      this.push(null);
+    if (!reader || this.ended) {
       return;
     }
-    this.reading = true;
+    // IncomingMessage starts scheduling further reads on first consumption.
+    super._read(size);
     void this.readRequestChunk(reader);
   }
 
@@ -276,8 +270,6 @@ class FetchIncomingMessage extends IncomingMessage {
       }
     } catch (error) {
       this.destroy(asError(error));
-    } finally {
-      this.reading = false;
     }
   }
 }

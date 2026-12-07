@@ -28,6 +28,13 @@ const server = await createSQLiteCatalogServer({
 await server.listen(8181, '127.0.0.1');
 ```
 
+Set `allowCrossNamespaceRegistration: true` on a shared warehouse to enable
+cross-namespace recovery and rename. A multi-warehouse server configures the
+option per warehouse. Recovery requires read and write access to the source
+namespace and write access to the destination namespace and table. Rename
+requires write access to both namespaces and table identifiers. The catalog
+keeps the approved storage location with the table across restarts.
+
 ## Mount in an existing Node server
 
 The server exposes its Node request handler for applications that own the
@@ -108,8 +115,9 @@ metadata so the server can check their snapshot files. The optional
 table, or SQL resource. For SQL, it checks access to each namespace and table
 used by the statement.
 
-The SQLite and PostgreSQL factories supply their REST adapter automatically.
-For `createIcebergServer()`, provide an `IcebergRestServerCatalog` as
+The SQLite and PostgreSQL factories supply REST and SQL adapters automatically.
+Use `createIcebergServer()` or `createIcebergMultiWarehouseServer()` to supply
+your own adapters. Provide an `IcebergRestServerCatalog` as
 `delegatedRestCatalog` to enable scan planning, storage credential vending, or
 request signing alongside a custom catalog backend. Scan planning is enabled
 when that REST catalog is present; set `scanPlanning: false` to disable it.

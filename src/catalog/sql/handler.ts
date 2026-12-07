@@ -18,7 +18,7 @@ import type { TableMetadataValidator } from '../../metadata/guard.js';
 import { validateTableUpdate } from '../../metadata/validation.js';
 import type { CatalogSqlCatalog } from './catalog-types.js';
 import type { SqlReadRestrictionsLoader } from './sql-table-policy.js';
-import { assertSafeNamespace } from '../locations.js';
+import { assertSafeIdentifier, assertSafeNamespace } from '../locations.js';
 import type { CapturedResponseWriter } from '../rest/response-capture.js';
 import {
   HttpError,
@@ -55,6 +55,8 @@ import {
 } from '../../shared/async-utils.js';
 import { parseSqlPropertyUpdate } from './property-update.js';
 import { resourceGrantOperations } from '../access-control.js';
+import { backendValidatesTableMetadata } from '../backend-validation.js';
+import { registerAuthorizedTable } from '../rest/namespace-registration.js';
 
 const defaultLimits = {
   maxResultRows: 10_000,
@@ -183,6 +185,42 @@ async function parseSqlStatement(
   };
 }
 
+function sqlCatalogRegistration(
+  context: SqlRequestContext,
+): CatalogSqlCatalog['registerTable'] {
+  if (!backendValidatesTableMetadata(context.catalog)) {
+    return;
+  }
+  const {
+    authorize, backend, catalogLocationLock, catalogLocationLockSet,
+    fileIO, onError, softDelete, validateTable,
+  } = context;
+  return async (identifier, metadataLocation, options) => {
+    assertSafeIdentifier(identifier);
+    await authorize('write', {
+      kind: 'namespace', namespace: identifier.namespace,
+    });
+    await authorize('write', { kind: 'table', identifier });
+    const registered = await registerAuthorizedTable({
+      authorize,
+      validateTable,
+      signal: options?.signal ?? context.signal,
+      onError,
+      options: {
+        catalog: backend,
+        ...(catalogLocationLock && { catalogLocationLock }),
+        ...(catalogLocationLockSet && { catalogLocationLockSet }),
+        ...(fileIO && { fileIO }),
+        ...(softDelete !== undefined && { softDelete }),
+      },
+    }, identifier, metadataLocation);
+    return {
+      metadata: registered.metadata,
+      metadataLocation: registered.metadataLocation,
+    };
+  };
+}
+
 function createSession(
   context: SqlRequestContext,
   namespace: readonly string[],
@@ -204,6 +242,7 @@ function createSession(
       context.loadReadRestrictions,
       context.fileIO,
       context.softDelete,
+      sqlCatalogRegistration(context),
     )),
     namespace,
   );
@@ -289,15 +328,17 @@ export async function reportSqlRequestError(
   onError: (error: unknown) => void,
 ): Promise<void> {
   let requestError = error;
-  if (timeoutSignal.aborted) {
+  const commitStateUnknown = sqlErrorCode(error) === 'COMMIT_STATE_UNKNOWN';
+  if (timeoutSignal.aborted && !commitStateUnknown) {
     requestError = timeoutSignal.reason;
   } else if (signal.aborted) {
-    if (signal.reason instanceof HttpError && signal.reason.status === 504) {
-      requestError = signal.reason;
-    } else {
+    if (!(signal.reason instanceof HttpError && signal.reason.status === 504)) {
       return;
     }
-  } else if (operationSignal.aborted) {
+    if (!commitStateUnknown) {
+      requestError = signal.reason;
+    }
+  } else if (operationSignal.aborted && !commitStateUnknown) {
     return;
   }
   if (sqlStatus(requestError) >= 500) {
@@ -312,14 +353,21 @@ export async function reportSqlRequestError(
   ) {
     return;
   }
+  await writeSqlStreamError(response, requestError, signal);
+}
+
+async function writeSqlStreamError(
+  response: HttpStreamingResponse,
+  error: unknown,
+  signal: AbortSignal,
+): Promise<void> {
   const contentType = response.getHeader('content-type');
   const isNdjson = typeof contentType === 'string' &&
     contentType.split(';', 1)[0]?.trim() === 'application/x-ndjson';
-  const timedOut = sqlStatus(requestError) === 504;
+  const status = sqlStatus(error);
+  const timedOut = status === 504;
   if (timedOut && !isNdjson) {
-    response.destroy(
-      requestError instanceof Error ? requestError : undefined,
-    );
+    response.destroy(error instanceof Error ? error : undefined);
     return;
   }
   if (signal.aborted && !timedOut) {
@@ -332,18 +380,16 @@ export async function reportSqlRequestError(
   const written = await writeSqlLine(response, {
     type: 'error',
     error: {
-      code: sqlStatus(requestError),
-      sqlCode: sqlErrorCode(requestError),
-      message: sqlErrorMessage(requestError),
-      type: sqlErrorType(requestError),
+      code: status,
+      sqlCode: sqlErrorCode(error),
+      message: sqlErrorMessage(error),
+      type: sqlErrorType(error),
     },
   }, writeSignal).catch(() => false);
   if (written && !response.destroyed) {
     response.end();
   } else if (!response.destroyed && !response.writableEnded) {
-    response.destroy(
-      requestError instanceof Error ? requestError : undefined,
-    );
+    response.destroy(error instanceof Error ? error : undefined);
   }
 }
 

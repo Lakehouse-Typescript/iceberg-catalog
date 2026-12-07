@@ -1,4 +1,4 @@
-import type { IcebergLocalCatalog } from 'iceberg-sql';
+import type { IcebergLocalCatalog, PublishedTable } from 'iceberg-sql';
 import type { TableIdentifier } from 'iceberg-typescript/sql';
 import type {
   CatalogFileIO,
@@ -17,11 +17,6 @@ import { backendValidatesTableMetadata } from '../backend-validation.js';
 import { ensureSelectedLocation } from './authorized-locations.js';
 import { isTableMetadata, validatePublishedTable } from './table-access.js';
 
-interface PublishedTableValue {
-  metadata?: unknown;
-  metadataLocation?: string;
-}
-
 interface AuthorizedTablePublicationOptions {
   catalog: IcebergLocalCatalog;
   backend: IcebergCatalogBackend;
@@ -35,7 +30,7 @@ interface AuthorizedTablePublicationOptions {
   catalogLocationLock: CatalogLocationLock | undefined;
   catalogLocationLockSet: CatalogLocationLockSet | undefined;
   allowAlternateLocation: boolean;
-  publish: (location: string) => Promise<PublishedTableValue>;
+  publish: (location: string) => Promise<PublishedTable>;
 }
 
 export async function publishAuthorizedTable(
@@ -97,7 +92,7 @@ export async function publishAuthorizedTable(
 }
 
 function requirePublishedTable(
-  published: PublishedTableValue,
+  published: PublishedTable,
 ): CatalogTableHandle {
   if (
     !isTableMetadata(published.metadata) ||
