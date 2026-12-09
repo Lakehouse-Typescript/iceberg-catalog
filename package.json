@@ -1,6 +1,6 @@
 {
   "name": "iceberg-catalog",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Self-host an Apache Iceberg REST catalog and HTTP SQL service with SQLite or PostgreSQL metadata and local or cloud storage.",
   "repository": {
     "type": "git",
@@ -60,7 +60,7 @@
     "lint:lines": "node scripts/check-line-length.mjs",
     "lint:names": "node scripts/check-names.mjs",
     "lint:types": "node scripts/check-types.mjs",
-    "test": "npm run build && node --test \"test/*.test.mjs\"",
+    "test": "npm run build && node --test --test-concurrency=8 \"test/*.test.mjs\"",
     "test:workflows": "npm run build && node --test --test-concurrency=2 \"test/workflows/*.test.mjs\"",
     "test:scenarios": "npm run build && node --test \"test/scenarios/*.test.mjs\"",
     "test:scenarios-reference": "npm run build && node --test --test-concurrency=2 \"test/scenarios-reference/*.test.mjs\"",
@@ -72,8 +72,8 @@
   },
   "peerDependencies": {
     "@opentelemetry/api": ">=1.10.0 <1.11.0",
-    "iceberg-sql": "^0.5.0",
-    "iceberg-typescript": "^0.6.0"
+    "iceberg-sql": "^0.6.0",
+    "iceberg-typescript": "^0.7.0"
   },
   "dependencies": {
     "@opentelemetry/exporter-prometheus": "^0.301.2",

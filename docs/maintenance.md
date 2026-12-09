@@ -6,16 +6,21 @@ database. Its path starts with
 `/management/v1/warehouse/{catalog-name}`. Built-in catalogs use `iceberg` by
 default.
 
-When an authorization callback is configured, listing or resolving policies
-and viewing task statistics require catalog `read` permission. Creating,
-changing, or deleting a policy requires catalog `write` permission.
+Listing or resolving policies and viewing task statistics require catalog
+`read` permission. Creating, changing, or deleting a policy requires catalog
+`write` permission. Also configure the management action check; CLI and Docker
+deployments provide it through `ICEBERG_CONFIG_MODULE`. See
+[authentication and authorization](authorization.md).
+
+Set `ICEBERG_ACCESS_TOKEN` to an access token accepted by the configured
+authenticator before sending the request below.
 
 Create a warehouse policy for orphan-file cleanup:
 
 ```sh
 curl http://127.0.0.1:8181/management/v1/warehouse/iceberg/maintenance-policies \
   -X PUT \
-  -H "authorization: Bearer $ICEBERG_BEARER_TOKEN" \
+  -H "authorization: Bearer $ICEBERG_ACCESS_TOKEN" \
   -H 'content-type: application/json' \
   -d '{"type":"system.orphan-file-removal","scope":{"type":"warehouse"},"content":{"version":"1","enabled":true,"config":{"dry-run":true}}}'
 ```
@@ -26,7 +31,9 @@ changing storage.
 ## Policies and actions
 
 Policies can target a warehouse, namespace, or table. When multiple policies
-apply, the most specific policy overrides the settings it defines. Use
+apply, the most specific policy overrides the settings it defines. Omit
+`content.config` to use the action's defaults. The server validates supplied
+settings for the selected action before passing the policy to the backend. Use
 `GET /maintenance-policies` to list policies,
 `POST /maintenance-policies/resolve` to resolve one for a resource, and
 `DELETE /maintenance-policies` to remove one. Delete requests include the

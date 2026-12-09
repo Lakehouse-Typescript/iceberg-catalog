@@ -10,6 +10,41 @@ Library servers require `authorize` with OIDC or custom authentication.
 `bearerToken()` represents one shared identity and can use a single access
 policy for its token holders.
 
+For CLI and Docker deployments, `ICEBERG_CONFIG_MODULE` can provide a
+separate `authorizationManagement.authorize` callback. Management requests
+pass catalog read or write authorization first, then this action-level check.
+The following OIDC configuration maps the verified `groups` claim to roles and
+gives management actions to the `catalog-admin` role:
+
+```js
+import { createOidcJwtAuthenticator } from 'iceberg-catalog';
+
+export default async ({ environment }) => {
+  const authenticate = await createOidcJwtAuthenticator({
+    issuer: environment.ICEBERG_OIDC_ISSUER,
+    audience: environment.ICEBERG_OIDC_AUDIENCE,
+    roleClaim: 'groups',
+  });
+  return {
+    authenticate,
+    authorize: ({ principal, action }) => {
+      const roles = principal.roles ?? [];
+      return roles.includes('catalog-admin') || roles.includes(
+        action === 'read' ? 'catalog-reader' : 'catalog-writer',
+      );
+    },
+    authorizationManagement: {
+      authorize: ({ principal }) =>
+        principal.roles?.includes('catalog-admin') === true,
+    },
+  };
+};
+```
+
+Set `ICEBERG_CONFIG_MODULE` to this file and configure the OIDC issuer and
+audience. Management actions require both catalog access and the
+`catalog-admin` role.
+
 Configure bearer secrets with at least 32 bytes. The server limits failed
 authorization-header attempts to 10 per direct client IP in a rolling
 60-second window and returns `429` with `Retry-After` when the limit is reached.

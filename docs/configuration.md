@@ -41,7 +41,7 @@ availability without requiring a token.
 | `ICEBERG_ALLOW_CROSS_NAMESPACE_REGISTRATION` | `false` | Enables recovery and rename across namespaces on a single warehouse |
 | `ICEBERG_CROSS_NAMESPACE_REGISTRATION_WAREHOUSES` | unset | Comma-separated warehouse names that enable cross-namespace recovery and rename |
 | `ICEBERG_MAINTENANCE_WAREHOUSE` | unset | Warehouse selected by a CLI worker using `ICEBERG_WAREHOUSES` |
-| `ICEBERG_CONFIG_MODULE` | unset | ESM module for custom authentication, storage, vending, or metrics |
+| `ICEBERG_CONFIG_MODULE` | unset | ESM module for custom authentication, catalog and management authorization, storage, vending, or metrics |
 | `ICEBERG_HOST` | `127.0.0.1` | Listener host |
 | `ICEBERG_PORT` | `8181` | Listener port; `0` selects an available port |
 | `ICEBERG_ALLOWED_HOSTS` | loopback host names | Comma-separated HTTP Host header allowlist |

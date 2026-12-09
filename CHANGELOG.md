@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- Route REST table access through `IcebergCatalogBackend.loadTable()` and use
+  the returned handle for scan planning, credentials, and remote signing.
+- Update custom backend `renameTable()` implementations to accept the
+  `moveResourceGrants` option and report atomic grant-move support.
+- Configure CLI management access through
+  `ICEBERG_CONFIG_MODULE.authorizationManagement.authorize`.
+
+### Other changes
+
+- Pair with `iceberg-typescript` 0.7.x and `iceberg-sql` 0.6.x.
+- Apply the same maintenance-policy validation to built-in and custom
+  backends, and include `rowsWritten` in HTTP SQL append results.
+- Advertise table creation and registration according to backend support.
+- Enable `scanPlanning: {}` for custom backends and return handles with the
+  planning methods they support.
+- Move table resource grants with the table rename transaction when the
+  catalog and grant store share a transaction.
+- Start REST pagination with an empty `pageToken`. Complete listings and
+  final pages return `"next-page-token": null`.
+- Use one Iceberg REST error mapping for shared status codes and exception
+  types; omit stack traces from client errors.
+
 ## 0.4.0 — 2026-12-07
 
 - Improve cross-namespace table registration and storage-location recovery.

@@ -20,7 +20,8 @@ curl http://127.0.0.1:8181/v1/namespaces \
 ## Listing and loading resources
 
 List requests return all results by default. To paginate, send an empty
-`pageToken` on the first request and set `pageSize`. The default page size is
+`pageToken` on the first request and set `pageSize`. Requests without
+`pageToken` return the complete listing. The default page size is
 100 and the maximum is 1,000. Continue with the returned `next-page-token`.
 Tokens belong to one listing and namespace. The server accepts both camelCase
 and hyphenated query names, such as `pageToken` and `page-token`.

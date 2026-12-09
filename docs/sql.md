@@ -48,6 +48,10 @@ SQL writes are disabled by default. Set `ICEBERG_SQL_WRITES=true` to allow
 mutations. See [CLI configuration](configuration.md) and the
 [server API guide](server-api.md) to configure SQL limits.
 
+Append and overwrite responses report `rowsWritten` as a tagged bigint.
+Delete, update, and merge responses report `rowsAffected` when the provider
+reports an exact count.
+
 ### Register an existing Iceberg table
 
 Use the `register_table` procedure to add an existing metadata file to the

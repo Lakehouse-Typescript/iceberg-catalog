@@ -116,11 +116,14 @@ table, or SQL resource. For SQL, it checks access to each namespace and table
 used by the statement.
 
 The SQLite and PostgreSQL factories supply REST and SQL adapters automatically.
-Use `createIcebergServer()` or `createIcebergMultiWarehouseServer()` to supply
-your own adapters. Provide an `IcebergRestServerCatalog` as
-`delegatedRestCatalog` to enable scan planning, storage credential vending, or
-request signing alongside a custom catalog backend. Scan planning is enabled
-when that REST catalog is present; set `scanPlanning: false` to disable it.
+With a custom backend, set `scanPlanning: {}` and return scan-capable tables
+from `catalog.loadTable()`. The same backend provides table metadata for
+storage credential vending and request signing.
+
+Set `supportsAtomicResourceGrantMutations: true` when the backend commits
+resource changes and their grant changes in one transaction. When grants use a
+separate authorization store, leave this capability unset and implement the
+authorizer's grant mutation callbacks.
 
 Custom location coordination hooks belong under `locking`:
 `locking.catalogLocation` coordinates one storage location, and
@@ -152,10 +155,12 @@ const server = await createSQLiteMultiWarehouseServer({
 
 To publish tables, a custom REST backend implements
 `listTableLocations({ overlappingLocation })`. The server uses this lookup
-to check for locations that may overlap. Safe `register-table` support also
-requires `softDeleteTabular` and `listDeletedTabularsPage`, so retained table
-locations remain reserved after a non-purge drop. Set `softDelete: false` when
-the backend should accept purge-only table drops.
+to check for locations that may overlap. A backend with `softDeleteTabular`
+also provides `listDeletedTabularsPage` so publication respects retained
+table locations. For a backend that can publish tables, the REST config
+advertises registration when the backend implements `registerTable` and both
+deletion methods, with soft deletion enabled. Set `softDelete: false` to use
+purge-only table drops.
 
 To support `purgeRequested=true`, implement
 `purgeTableScoped(identifier, tableLocation, { signal })` and limit file reads

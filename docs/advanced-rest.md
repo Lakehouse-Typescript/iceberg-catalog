@@ -7,16 +7,14 @@ retries.
 ## Plan large scans
 
 The SQLite and PostgreSQL server factories advertise server-side scan
-planning by default. With `createIcebergServer()`, pair a custom catalog
-backend with an `IcebergRestServerCatalog` through `delegatedRestCatalog` when
-enabling scan planning, credential vending, or request signing. The delegated
-catalog supplies REST table handles for those routes while the catalog backend
-continues to serve native catalog routes. Small plans return in the request.
+planning by default. To enable scan planning with `createIcebergServer()`,
+set `scanPlanning: {}` and return table handles with `planFiles()` and
+`planAppendFiles()` from your backend's `loadTable()`. Credential vending
+and request signing use the same backend's table metadata. Small plans return in the request.
 
 ```ts
 const server = createIcebergServer({
   catalog: backend,
-  delegatedRestCatalog: restCatalog,
   authenticate,
   scanPlanning: {},
 });
