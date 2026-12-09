@@ -221,6 +221,10 @@ export function sqlErrorCode(error: unknown): SqlErrorCode {
   }
   const code = getSqlErrorCode(error);
   if (code) {
+    const icebergCode = getIcebergErrorCode(error);
+    if (icebergCode === code) {
+      return sqlCodeForIcebergError(error) ?? code;
+    }
     return code;
   }
   if (error instanceof HttpError) {
