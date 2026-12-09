@@ -1,6 +1,6 @@
 import type { IcebergLocalCatalog } from 'iceberg-sql';
 import type { ViewDefinition } from 'iceberg-typescript/catalog-metadata';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 import type { CatalogViewHandle } from '../types.js';
 
 export interface CatalogSqlViewMethods {

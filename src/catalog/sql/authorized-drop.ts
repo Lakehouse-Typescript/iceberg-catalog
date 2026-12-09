@@ -1,5 +1,5 @@
 import type { IcebergLocalCatalog } from 'iceberg-sql';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 import { HttpError } from '../../shared/http-utils.js';
 import type { TableMetadataValidator } from '../../metadata/guard.js';
 import {
@@ -22,12 +22,10 @@ const indefiniteDeletionExpiry = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
 type DropTableOptions = Parameters<
   NonNullable<CatalogSqlCatalog['dropTable']>
 >[1];
-type SqlDropMethod = NonNullable<CatalogSqlCatalog['dropTable']>;
 
 interface AuthorizedSqlDropContext {
   catalog: IcebergLocalCatalog;
   authorize: ResourceAuthorizer;
-  dropTable: SqlDropMethod;
   backend: IcebergCatalogBackend;
   validateTable: TableMetadataValidator;
   catalogLocationLock: CatalogLocationLock | undefined;
@@ -169,7 +167,7 @@ async function purgeSqlTable(
 async function softDeleteSqlTable(
   context: AuthorizedSqlDropContext,
   softDelete: IcebergServerOptions['softDelete'],
-): Promise<boolean | undefined> {
+): Promise<boolean> {
   if (softDelete === false) {
     throw new HttpError(
       406,
@@ -216,7 +214,6 @@ async function softDeleteSqlTable(
 
 export async function dropAuthorizedSqlTable(
   catalog: IcebergLocalCatalog,
-  dropTable: SqlDropMethod,
   backend: IcebergCatalogBackend,
   authorize: ResourceAuthorizer,
   validateTable: TableMetadataValidator,
@@ -232,7 +229,6 @@ export async function dropAuthorizedSqlTable(
   const context: AuthorizedSqlDropContext = {
     catalog,
     authorize,
-    dropTable,
     backend,
     validateTable,
     catalogLocationLock,
@@ -244,17 +240,5 @@ export async function dropAuthorizedSqlTable(
   if (purgeRequested(options)) {
     return await purgeSqlTable(context);
   }
-  const deleted = await softDeleteSqlTable(context, softDelete);
-  if (deleted !== undefined) {
-    return deleted;
-  }
-  context.signal.throwIfAborted();
-  const dropped = await dropTable.call(catalog, identifier, options);
-  if (dropped) {
-    await authorize.removeResourceGrants?.({
-      type: 'table',
-      identifier,
-    });
-  }
-  return dropped;
+  return await softDeleteSqlTable(context, softDelete);
 }

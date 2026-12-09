@@ -1,4 +1,4 @@
-import type { Namespace } from 'iceberg-typescript/sql';
+import type { Namespace } from 'iceberg-typescript/catalog-sql';
 import type { NamespaceRouteContext } from './context.js';
 import { identifierFromPath } from './route-utils.js';
 import {

@@ -5,7 +5,7 @@ import {
 } from 'iceberg-sql';
 import type { SqlLimits } from 'iceberg-sql';
 import type { HttpStreamingResponse } from '../../shared/http-utils.js';
-import type { Namespace } from 'iceberg-typescript/sql';
+import type { Namespace } from 'iceberg-typescript/catalog-sql';
 import type {
   CatalogFileIO,
   CatalogLocationLock,

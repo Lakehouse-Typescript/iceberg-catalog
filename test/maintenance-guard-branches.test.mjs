@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import * as icebergMaintenance from 'iceberg-typescript/maintenance';
-import { PostgreSQLCatalog } from 'iceberg-typescript/sql';
+import { PostgreSQLCatalog } from 'iceberg-typescript/catalog-sql';
 import {
   runPostgreSQLCatalogMaintenanceWorker,
   runSQLiteCatalogMaintenanceWorker,

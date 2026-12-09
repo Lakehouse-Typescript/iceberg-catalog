@@ -166,16 +166,17 @@ async function renameTableAfterLocationLock(
     approved ? options.catalog.warehouse : currentDestinationLocation,
     currentTable.metadata.location,
   );
-  const moveTableGrants = crossNamespace &&
-    catalogGrantStoreIsColocated(options.authorizationManagement);
+  const moveResourceGrants = catalogGrantStoreIsColocated(
+    options.authorizationManagement,
+  );
   await options.catalog.renameTable(source, destination, {
     signal,
     ...(crossNamespace && {
       expectedMetadataLocation: currentTable.metadataLocation,
-      moveTableGrants,
     }),
+    moveResourceGrants,
   });
-  if (!moveTableGrants) {
+  if (!moveResourceGrants) {
     await authorize.renameResourceGrants?.(
       { type: 'table', identifier: source },
       { type: 'table', identifier: destination },

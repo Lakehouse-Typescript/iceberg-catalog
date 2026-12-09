@@ -1,5 +1,5 @@
-import * as icebergSql from 'iceberg-typescript/sql';
-import type { PostgreSQLPool } from 'iceberg-typescript/sql';
+import * as icebergSql from 'iceberg-typescript/catalog-sql';
+import type { PostgreSQLPool } from 'iceberg-typescript/catalog-sql';
 import type {
   CatalogAuthorizationAuditStore,
   CatalogAuthorizationManagementOptions,

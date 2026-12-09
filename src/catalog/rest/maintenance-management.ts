@@ -1,9 +1,13 @@
 import type { IncomingMessage } from 'node:http';
+import {
+  normalizeMaintenancePolicyContent,
+  normalizeMaintenancePolicyScope,
+  normalizeMaintenancePolicyType,
+} from 'iceberg-typescript/catalog-sql';
 import type { HttpResponseWriter } from '../../shared/http-utils.js';
 import type {
   CatalogPrincipal,
   CatalogMaintenancePolicy,
-  CatalogMaintenancePolicyContent,
   CatalogMaintenancePolicyScope,
   CatalogMaintenancePolicyType,
   CatalogTaskQueueStats,
@@ -23,7 +27,6 @@ import {
   readJsonObject,
   sendJson,
 } from '../../shared/http-utils.js';
-import { isRecord, isStringArray } from '../../shared/value-utils.js';
 import { httpRequestBodyLimit } from '../request-limits.js';
 import { authorizeManagementAction } from './management-authorization.js';
 import {
@@ -60,8 +63,8 @@ async function readMaintenancePolicyTarget(
   );
   return {
     body,
-    type: policyType(body.type),
-    scope: policyScope(body.scope),
+    type: normalizeMaintenancePolicyType(body.type),
+    scope: readPolicyScope(body.scope),
   };
 }
 
@@ -162,7 +165,7 @@ async function putMaintenancePolicy(
   context: MaintenanceManagementContext,
 ): Promise<void> {
   const { body, type, scope } = await readMaintenancePolicyTarget(context);
-  const content = policyContent(body.content);
+  const content = normalizeMaintenancePolicyContent(type, body.content);
   const putPolicy = context.options.catalog.putMaintenancePolicy;
   if (!putPolicy) {
     unsupported('Maintenance policy storage');
@@ -216,7 +219,7 @@ async function resolveMaintenancePolicies(
     false,
     context.signal,
   );
-  const scope = policyScope(body.scope);
+  const scope = readPolicyScope(body.scope);
   const resolvePolicies =
     context.options.catalog.getApplicableMaintenancePolicies;
   if (!resolvePolicies) {
@@ -245,67 +248,15 @@ async function maintenanceTaskStats(
   )));
 }
 
-function policyType(value: unknown): CatalogMaintenancePolicyType {
+function readPolicyScope(value: unknown): CatalogMaintenancePolicyScope {
+  const scope = normalizeMaintenancePolicyScope(value);
   if (
-    value === 'system.snapshot-expiry' ||
-    value === 'system.orphan-file-removal' ||
-    value === 'system.data-compaction' ||
-    value === 'system.manifest-rewrite' ||
-    value === 'system.position-delete-rewrite' ||
-    value === 'system.equality-delete-conversion' ||
-    value === 'system.dangling-delete-removal'
+    (scope.type === 'namespace' && scope.namespace.length === 0) ||
+    (scope.type === 'table' && scope.identifier.namespace.length === 0)
   ) {
-    return value;
-  }
-  throw new HttpError(400, 'Invalid maintenance policy type');
-}
-
-function policyScope(value: unknown): CatalogMaintenancePolicyScope {
-  if (!isRecord(value) || typeof value.type !== 'string') {
     throw new HttpError(400, 'Invalid maintenance policy scope');
   }
-  if (value.type === 'warehouse') {
-    return { type: 'warehouse' };
-  }
-  if (value.type === 'namespace' && isStringArray(value.namespace) &&
-    value.namespace.length > 0 && value.namespace.every(Boolean)) {
-    return { type: 'namespace', namespace: value.namespace };
-  }
-  if (value.type === 'table' && isRecord(value.identifier) &&
-    isStringArray(value.identifier.namespace) &&
-    value.identifier.namespace.length > 0 &&
-    value.identifier.namespace.every(Boolean) &&
-    typeof value.identifier.name === 'string' &&
-    value.identifier.name.length > 0) {
-    return {
-      type: 'table',
-      identifier: {
-        namespace: value.identifier.namespace,
-        name: value.identifier.name,
-      },
-    };
-  }
-  throw new HttpError(400, 'Invalid maintenance policy scope');
-}
-
-function policyContent(value: unknown): CatalogMaintenancePolicyContent {
-  if (
-    !isRecord(value) || value.version !== '1' ||
-    typeof value.enabled !== 'boolean' || !isRecord(value.config)
-  ) {
-    throw new HttpError(400, 'Invalid maintenance policy content');
-  }
-  const config: Record<string, string | number | boolean> = {};
-  for (const [key, entry] of Object.entries(value.config)) {
-    if (
-      typeof entry !== 'string' && typeof entry !== 'number' &&
-      typeof entry !== 'boolean'
-    ) {
-      throw new HttpError(400, `Invalid maintenance policy value: ${key}`);
-    }
-    config[key] = entry;
-  }
-  return { version: '1', enabled: value.enabled, config };
+  return scope;
 }
 
 function policyJson(policy: CatalogMaintenancePolicy): Record<string, unknown> {

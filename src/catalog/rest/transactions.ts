@@ -10,7 +10,7 @@ import type {
   MetastoreTableMetadataChange,
   MetastoreTableMetadataCheck,
   MetastoreTableMetadataTransactionEntry,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import {
   validateAndResolveWritePathProperties,
 } from '../../metadata/guard.js';

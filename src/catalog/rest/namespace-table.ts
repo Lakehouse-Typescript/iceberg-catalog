@@ -1,4 +1,4 @@
-import type { TableMetadataCommitResult } from 'iceberg-typescript/sql';
+import type { TableMetadataCommitResult } from 'iceberg-typescript/catalog-sql';
 import { withCatalogLocationLockRequests } from '../security.js';
 import {
   isLocationWithin,
@@ -161,12 +161,8 @@ async function getTable(
     id,
     metadata,
     table.metadataLocation,
-    request.method !== 'HEAD',
+    true,
   );
-  if (request.method === 'HEAD') {
-    empty(response);
-    return;
-  }
   if (
     builtResponse.etag !== undefined &&
     !builtResponse.hasVendedCredentials &&

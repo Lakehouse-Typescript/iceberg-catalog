@@ -12,7 +12,7 @@ import {
   tableResponse,
   withStorageCredentialRefreshEndpoint,
 } from 'iceberg-typescript/server';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 import type { CatalogTableEnrichment } from '../management-types.js';
 import type { NamespaceRouteContext } from './context.js';
 import { HttpError, sendJson } from '../../shared/http-utils.js';

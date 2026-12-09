@@ -1,4 +1,4 @@
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 
 export function sameNamespace(
   left: readonly string[],

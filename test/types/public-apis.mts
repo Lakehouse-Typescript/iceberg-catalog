@@ -4,7 +4,8 @@ import type {
   SupportsNamespaces,
   TableIdentifier,
 } from 'iceberg-typescript';
-import type { PostgreSQLCatalog, SQLiteCatalog } from 'iceberg-typescript/sql';
+import type { PostgreSQLCatalog, SQLiteCatalog } from
+  'iceberg-typescript/catalog-sql';
 import type { LocalTable } from 'iceberg-typescript/table';
 import {
   SqlSession,

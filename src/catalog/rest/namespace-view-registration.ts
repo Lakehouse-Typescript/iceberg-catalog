@@ -1,4 +1,4 @@
-import type { Namespace } from 'iceberg-typescript/sql';
+import type { Namespace } from 'iceberg-typescript/catalog-sql';
 import {
   HttpError,
   readJsonObject,

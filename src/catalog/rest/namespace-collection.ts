@@ -26,7 +26,6 @@ import {
   catalogServerRuntimeConfig,
 } from '../server/runtime-config.js';
 import {
-  nextPageTokenProperty,
   namespaceBody,
   namespaceQuery,
   noSuchResource,
@@ -109,7 +108,7 @@ async function listNamespaces(context: NamespaceRouteContext): Promise<void> {
   );
   sendJson(response, 200, {
     namespaces: page.values,
-    ...nextPageTokenProperty(page.nextPageToken),
+    'next-page-token': page.nextPageToken,
   });
 }
 

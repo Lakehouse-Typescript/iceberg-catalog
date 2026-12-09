@@ -1,4 +1,4 @@
-import type { Namespace } from 'iceberg-typescript/sql';
+import type { Namespace } from 'iceberg-typescript/catalog-sql';
 import type { NamespaceRouteContext } from './context.js';
 import { HttpError, readBody } from '../../shared/http-utils.js';
 import { authorizeReadOrWrite } from '../access-control.js';

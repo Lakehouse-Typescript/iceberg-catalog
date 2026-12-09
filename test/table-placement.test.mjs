@@ -9,7 +9,7 @@ import {
   PostgreSQLRestAuthorizationStore,
   SQLiteCatalog,
   SQLiteRestAuthorizationStore,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import { localFileIO } from 'iceberg-typescript/storage';
 import { Pool } from 'pg';
 import {
@@ -121,6 +121,14 @@ for (const postgres of [false, true]) {
       assert.deepEqual(movedGrant, {
         ...grant, resource: { type: 'table', identifier: renamed },
       });
+      const sameNamespaceRename = { ...renamed, name: 'orders_archive' };
+      await catalog.renameTable(renamed, sameNamespaceRename);
+      const [sameNamespaceGrant] = await grants.list(name);
+      assert.deepEqual(sameNamespaceGrant, {
+        ...grant,
+        resource: { type: 'table', identifier: sameNamespaceRename },
+      });
+      await catalog.renameTable(sameNamespaceRename, renamed);
 
       catalog = await open({});
       const loaded = await catalog.loadTable(renamed);

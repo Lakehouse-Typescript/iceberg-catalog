@@ -1,4 +1,5 @@
-import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
+import type { Namespace, TableIdentifier } from
+  'iceberg-typescript/catalog-sql';
 import {
   HttpError,
   readJsonObject,
@@ -23,7 +24,6 @@ import {
   empty,
   identifier,
   identifierFromPath,
-  nextPageTokenProperty,
   sameIdentifier,
   sameNamespace,
 } from './route-utils.js';
@@ -204,7 +204,7 @@ async function listViews(
   });
   sendJson(response, 200, {
     identifiers: page.values,
-    ...nextPageTokenProperty(page.nextPageToken),
+    'next-page-token': page.nextPageToken,
   });
 }
 

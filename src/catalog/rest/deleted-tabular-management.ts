@@ -1,4 +1,4 @@
-import type { DeletedCatalogTabular } from 'iceberg-typescript/sql';
+import type { DeletedCatalogTabular } from 'iceberg-typescript/catalog-sql';
 import type { CatalogPrincipal } from '../types.js';
 import type { CatalogServerRuntimeConfig } from
   '../server/runtime-config.js';

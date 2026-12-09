@@ -23,7 +23,7 @@ export class AuthenticationFailureLimiter {
     }
     const oldestFailure = failures[0];
     if (oldestFailure === undefined) {
-      return 1;
+      return;
     }
     return Math.max(
       1,

@@ -18,8 +18,7 @@ import { HttpError } from '../dist/shared/http-utils.js';
 import {
   delegatedAuthorization,
   delegatedCatalogAction,
-  enrichTableLocation,
-  validatedRestCatalog,
+  validatedTableAccess,
 } from '../dist/catalog/server/delegated-rest.js';
 
 function signedJwt(payload, protectedHeader, privateKey) {
@@ -199,6 +198,67 @@ test('matches only the configured bearer token', () => {
     }),
     { subject: 'bearer-token' },
   );
+  assert.deepEqual(authenticate({
+    headers: new Headers({
+      authorization:
+        'Bearer catalog-secret-0123456789abcdef0123456789abcdef',
+    }),
+  }), { subject: 'bearer-token' });
+});
+
+test('accepts only bounded OIDC role claim arrays', async () => {
+  const keyPair = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const issuer = 'https://issuer.example';
+  const keys = [publicJwk(keyPair, 'RS256', 'role-key')];
+  await withMockedFetch(async (input) => {
+    const url = new URL(input);
+    const body = url.pathname.endsWith('/.well-known/openid-configuration')
+      ? { issuer, jwks_uri: issuer + '/keys' }
+      : { keys };
+    return new Response(JSON.stringify(body), {
+      headers: { 'content-type': 'application/json' },
+    });
+  }, async () => {
+    const authenticate = await createOidcJwtAuthenticator({
+      issuer,
+      audience: 'iceberg',
+      algorithms: ['RS256'],
+      roleClaim: 'roles',
+    });
+    const authenticateClaims = async (claims) => await authenticate({
+      headers: {
+        authorization: 'Bearer ' + signedOidcJwt(
+          'RS256',
+          claims,
+          { kid: 'role-key', typ: 'at+jwt' },
+          keyPair.privateKey,
+        ),
+      },
+    });
+    const base = validOidcClaims(issuer);
+
+    const valid = await authenticateClaims({
+      ...base,
+      roles: ['reader', 'writer'],
+    });
+    assert.deepEqual(valid.roles, ['reader', 'writer']);
+    assert.equal(Object.isFrozen(valid.roles), true);
+
+    const empty = await authenticateClaims({ ...base, roles: [] });
+    assert.deepEqual(empty.roles, []);
+    for (const roles of [
+      'reader',
+      ['reader', ' '],
+      ['r'.repeat(257)],
+      Array(257).fill('reader'),
+    ]) {
+      assert.equal(
+        await authenticateClaims({ ...base, roles }),
+        undefined,
+      );
+    }
+    assert.equal(await authenticateClaims({ ...base, sub: 42 }), undefined);
+  });
 });
 
 test('maps only known delegated REST actions to catalog permissions', () => {
@@ -209,100 +269,59 @@ test('maps only known delegated REST actions to catalog permissions', () => {
   assert.equal(delegatedCatalogAction('table.unrecognized'), undefined);
 });
 
-test('validates and adapts delegated REST catalog methods', async () => {
-  for (const catalog of [undefined, null, [], { listNamespaces() {} }]) {
-    assert.throws(
-      () => validatedRestCatalog(catalog, async () => {}),
-      { icebergCode: 'UNSUPPORTED_FEATURE' },
-    );
-  }
-
-  const calls = [];
-  const namespace = ['analytics'];
+test('validates table access through the configured catalog backend', async () => {
+  const identifier = { namespace: ['analytics'], name: 'events' };
+  const table = {
+    metadata: { location: 'file:///warehouse/events' },
+    metadataLocation: 'file:///warehouse/events/metadata/1.json',
+  };
   let loadError;
   let validationError;
   const catalog = {
-    name: 'delegated-test',
-    listNamespaces(parent, options) {
-      calls.push(['listNamespaces', this === catalog, parent, options]);
-      return [namespace];
-    },
-    dropTable(identifier, purge) {
-      calls.push(['dropTable', this === catalog, identifier, purge]);
-      return true;
-    },
-    loadTable(identifier, options) {
-      calls.push(['loadTable', identifier, options]);
+    warehouse: 'file:///warehouse',
+    loadTable(id, options) {
+      assert.equal(this, catalog);
+      assert.equal(id, identifier);
       if (loadError) {
         throw loadError;
       }
-      return { metadata: { location: 'file:///warehouse/events' } };
+      assert.equal(options?.signal, signal);
+      return table;
     },
-    listTables() {
-      return this === catalog ? ['bound'] : ['unbound'];
+    loadStagedTableMetadata(id) {
+      assert.equal(this, catalog);
+      assert.equal(id, identifier);
+      return table.metadata;
     },
   };
-  for (const method of [
-    'createNamespace',
-    'loadNamespace',
-    'updateNamespaceProperties',
-    'dropNamespace',
-    'tableOrViewExists',
-    'createTable',
-    'prepareTableMetadata',
-    'commitTableMetadata',
-    'commitTableMetadataTransaction',
-    'renameTable',
-    'registerTable',
-  ]) {
-    catalog[method] = async () => {};
-  }
-  const validations = [];
-  const delegated = validatedRestCatalog(catalog, async (...args) => {
-    validations.push(args);
+  const signal = new AbortController().signal;
+  const access = validatedTableAccess(catalog, async (id, handle, options) => {
+    assert.equal(id, identifier);
+    assert.equal(handle, table);
+    assert.equal(options.signal, signal);
     if (validationError) {
       throw validationError;
     }
   });
-  assert.equal(await delegated.dropTable({ name: 'events' }, false), true);
-  assert.equal(await delegated.dropTable({ name: 'events' }, true), true);
-  const listedNamespaces = await delegated.listNamespaces(['analytics']);
-  assert.deepEqual(listedNamespaces, [['analytics']]);
-  assert.notStrictEqual(listedNamespaces[0], namespace);
-  assert.deepEqual(await delegated.listTables(), ['bound']);
-  const table = await delegated.loadTable(
-    { namespace: ['analytics'], name: 'events' },
-    { marker: true },
+  assert.equal(access.warehouse, catalog.warehouse);
+  assert.equal(await access.loadTable(identifier, { signal }), table);
+  assert.equal(
+    await access.loadStagedTableMetadata(identifier), table.metadata,
   );
-  assert.equal(table.metadata.location, 'file:///warehouse/events');
-  assert.equal(validations.length, 1);
-  assert.throws(() => delegated.listViews(),
-    /does not implement REST method listViews/u);
-  assert.equal(delegated.name, 'delegated-test');
 
   validationError = new HttpError(413, 'metadata too large');
-  await assert.rejects(
-    delegated.loadTable({ namespace, name: 'events' }),
-    { icebergCode: 'DATA_SIZE_LIMIT' },
-  );
+  await assert.rejects(access.loadTable(identifier, { signal }), {
+    icebergCode: 'DATA_SIZE_LIMIT',
+  });
   validationError = new HttpError(400, 'metadata invalid');
   await assert.rejects(
-    delegated.loadTable({ namespace, name: 'events' }),
-    validationError,
+    access.loadTable(identifier, { signal }), validationError,
   );
   loadError = new Error('catalog load failed');
-  await assert.rejects(
-    delegated.loadTable({ namespace, name: 'events' }),
-    loadError,
-  );
-  assert.deepEqual(calls.filter(([method]) => method === 'dropTable').map(
-    ([, , , purge]) => purge,
-  ), [false, true]);
-  assert.equal(calls.some(([method, bound]) =>
-    method === 'listNamespaces' && bound), true);
+  await assert.rejects(access.loadTable(identifier, { signal }), loadError);
 });
 
-test('maps delegated REST authorization and enriches loaded table locations', async () => {
+test('maps table access routes to catalog authorization', async () => {
   const identifier = { namespace: ['analytics'], name: 'events' };
   assert.equal(await delegatedAuthorization(async () => {}, {
     action: 'table.read',
@@ -336,46 +355,6 @@ test('maps delegated REST authorization and enriches loaded table locations', as
   assert.equal(await delegatedAuthorization(async () => {
     throw new HttpError(403, 'denied');
   }, { action: 'table.sign', identifier }), false);
-
-  const unchanged = new Response('{}', { status: 404 });
-  assert.strictEqual(await enrichTableLocation(
-    new Request('http://catalog/v1/namespaces/a/tables/t'),
-    unchanged,
-  ), unchanged);
-  const nonLoad = new Response('{}');
-  assert.strictEqual(await enrichTableLocation(
-    new Request('http://catalog/v1/namespaces/a/tables/t', {
-      method: 'POST',
-    }),
-    nonLoad,
-  ), nonLoad);
-  for (const body of ['not json', '{}', '{"metadata":{"location":3}}']) {
-    const response = new Response(body, { headers: { 'content-length': '7' } });
-    assert.strictEqual(await enrichTableLocation(
-      new Request('http://catalog/v1/namespaces/a/tables/t'),
-      response,
-    ), response);
-  }
-
-  const response = new Response(JSON.stringify({
-    metadata: { location: 's3://warehouse/events' },
-    config: { owner: 'team', 'table-location': 'old' },
-  }), {
-    headers: {
-      'content-length': '1',
-      'x-preserved': 'yes',
-    },
-  });
-  const enriched = await enrichTableLocation(
-    new Request('http://catalog/v1/namespaces/a/tables/t'),
-    response,
-  );
-  assert.deepEqual((await enriched.json()).config, {
-    owner: 'team',
-    'table-location': 's3://warehouse/events',
-  });
-  assert.equal(enriched.headers.has('content-length'), false);
-  assert.equal(enriched.headers.get('x-preserved'), 'yes');
 });
 
 test('rejects invalid OIDC authentication settings before discovery', async () => {
@@ -384,6 +363,7 @@ test('rejects invalid OIDC authentication settings before discovery', async () =
     audience: 'iceberg',
   };
   const invalidSettings = [
+    [{ issuer: '' }, /issuer must be a non-empty URL/u],
     [{ issuer: 'not-a-url' }, /absolute URL/u],
     [{ issuer: ' https://issuer.example' }, /surrounding whitespace/u],
     [{ issuer: 'http://issuer.example' }, /must use HTTPS/u],
@@ -395,6 +375,8 @@ test('rejects invalid OIDC authentication settings before discovery', async () =
     [{ audience: ['iceberg', ''] }, /audience/u],
     [{ algorithms: [] }, /algorithms/u],
     [{ algorithms: ['HS256'] }, /algorithms/u],
+    [{ acceptedTokenTypes: [] }, /acceptedTokenTypes/u],
+    [{ roleClaim: '' }, /roleClaim/u],
     [{ clockToleranceSeconds: -1 }, /clockToleranceSeconds/u],
     [{ clockToleranceSeconds: 301 }, /clockToleranceSeconds/u],
     [{ jwksTimeoutMs: 0 }, /jwksTimeoutMs/u],

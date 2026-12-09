@@ -31,6 +31,7 @@ import type {
   NamespaceRouteContext, TableRegistrationContext,
 } from './context.js';
 import { backendValidatesTableMetadata } from '../backend-validation.js';
+import { supportsTableRegistrationHistory } from '../table-capability.js';
 import { registerWithReservationRecovery } from
   './registration-location-reservation.js';
 import { runIdempotentMutation } from './idempotency.js';
@@ -206,7 +207,7 @@ async function assertSafeRegisterTableLocation(
   location: string,
   metadataLocation: string,
 ): Promise<void> {
-  if (context.options.softDelete === false) {
+  if (!supportsTableRegistrationHistory(context.options)) {
     throw new HttpError(
       501,
       'Safe table registration requires dropped table location history',

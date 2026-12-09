@@ -1,5 +1,5 @@
 import type { TableMetadata } from 'iceberg-typescript/metadata';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 import type { CatalogTableHandle } from '../types.js';
 import type { CatalogResource } from '../auth-types.js';
 import {

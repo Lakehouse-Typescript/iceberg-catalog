@@ -3,8 +3,14 @@ import type {
   Schema,
   TableMetadata,
 } from 'iceberg-typescript/metadata';
-import type { DeepReadonly } from 'iceberg-typescript';
 import type {
+  CatalogApplicableMaintenancePolicy,
+  CatalogMaintenancePolicy,
+  CatalogMaintenancePolicyContent,
+  CatalogMaintenancePolicyPage,
+  CatalogMaintenancePolicyScope,
+  CatalogMaintenancePolicyType,
+  CatalogTaskQueueStats,
   Namespace,
   NamespacePropertyResult,
   NamespacePropertyUpdate,
@@ -15,13 +21,14 @@ import type {
   TableMetadataCommitOptions,
   TableMetadataCommitResult,
   TableRegistrationOptions,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import type {
   RestMetricsReport,
 } from 'iceberg-typescript/rest';
 import type {
   IcebergRestServerCatalog,
   IcebergRestServerOptions,
+  IcebergRestTableAccessTable,
 } from 'iceberg-typescript/server';
 import type {
   LocalFunctionResponse,
@@ -50,6 +57,19 @@ export type {
   OidcJwtAuthenticatorOptions,
 } from './auth-types.js';
 export type { CatalogNamespaceLocation, CatalogTableLocation };
+export type {
+  CatalogApplicableMaintenancePolicy,
+  CatalogMaintenancePolicy,
+  CatalogMaintenancePolicyContent,
+  CatalogMaintenancePolicyPage,
+  CatalogMaintenancePolicyScope,
+  CatalogMaintenancePolicyType,
+  CatalogTaskQueueStats,
+};
+export type {
+  CatalogMaintenancePolicyValue,
+  CatalogTaskTypeStats as CatalogTaskQueueTypeStats,
+} from 'iceberg-typescript/catalog-sql';
 export type {
   CatalogLocationLock,
   CatalogLocationLockRequest,
@@ -95,74 +115,6 @@ export interface CatalogPageRequest extends CatalogRequestOptions {
 export interface CatalogPage<Value> {
   values: readonly Value[];
   nextPageToken: string | null;
-}
-
-export type CatalogMaintenancePolicyType =
-  | 'system.snapshot-expiry'
-  | 'system.orphan-file-removal'
-  | 'system.data-compaction'
-  | 'system.manifest-rewrite'
-  | 'system.position-delete-rewrite'
-  | 'system.equality-delete-conversion'
-  | 'system.dangling-delete-removal';
-
-export type CatalogMaintenancePolicyScope =
-  | { type: 'warehouse' }
-  | { type: 'namespace'; namespace: Namespace }
-  | { type: 'table'; identifier: TableIdentifier };
-
-export type CatalogMaintenancePolicyValue = string | number | boolean;
-
-export interface CatalogMaintenancePolicyContent {
-  version: '1';
-  enabled: boolean;
-  config: Readonly<Record<string, CatalogMaintenancePolicyValue>>;
-}
-
-export interface CatalogMaintenancePolicy {
-  id: string;
-  type: CatalogMaintenancePolicyType;
-  scope: CatalogMaintenancePolicyScope;
-  content: CatalogMaintenancePolicyContent;
-  updatedAt: number;
-}
-
-export interface CatalogMaintenancePolicyPage {
-  values: readonly CatalogMaintenancePolicy[];
-  nextPageToken: string | null;
-}
-
-export interface CatalogApplicableMaintenancePolicy {
-  type: CatalogMaintenancePolicyType;
-  enabled: boolean;
-  config: Readonly<Record<string, CatalogMaintenancePolicyValue>>;
-  appliedAt: CatalogMaintenancePolicyScope['type'];
-  policyId: string;
-  updatedAt: number;
-}
-
-export interface CatalogTaskQueueTypeStats {
-  type: string;
-  queued: number;
-  ready: number;
-  running: number;
-  succeeded: number;
-  failed: number;
-  cancelled: number;
-  oldestReadyAt?: number;
-}
-
-export interface CatalogTaskQueueStats {
-  catalogName: string;
-  sampledAt: number;
-  queued: number;
-  ready: number;
-  running: number;
-  succeeded: number;
-  failed: number;
-  cancelled: number;
-  oldestReadyAt?: number;
-  byType: readonly CatalogTaskQueueTypeStats[];
 }
 
 export interface CatalogMaintenancePolicyStore {
@@ -213,8 +165,7 @@ export interface CatalogScanPlanStore {
   delete(planId: string): Promise<void>;
 }
 
-export interface CatalogTableHandle {
-  readonly metadata: DeepReadonly<TableMetadata>;
+export interface CatalogTableHandle extends IcebergRestTableAccessTable {
   readonly metadataLocation: string;
 }
 
@@ -397,6 +348,8 @@ export interface IcebergCatalogBackend
     >> {
   readonly name: string;
   readonly warehouse: string;
+  /** True when the backend changes grants in the same resource transaction. */
+  readonly supportsAtomicResourceGrantMutations?: boolean;
   readonly allowsCrossNamespaceRegistration?: boolean;
   listNamespaces(
     parent: Namespace,
@@ -475,7 +428,7 @@ export interface IcebergCatalogBackend
     to: TableIdentifier,
     options?: CatalogRequestOptions & {
       expectedMetadataLocation?: string;
-      moveTableGrants?: boolean;
+      moveResourceGrants?: boolean;
     },
   ): CatalogAwaitable<void>;
   dropTable(
@@ -550,7 +503,6 @@ export interface SqlServiceOptions {
 }
 
 export type {
-  CatalogDelegatedRestCatalog,
   CatalogFetchRequestHandler,
   CatalogFetchRequestOptions,
   CatalogHttpLimits,

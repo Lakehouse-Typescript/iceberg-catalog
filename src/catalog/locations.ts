@@ -9,10 +9,9 @@ import {
   realPathOrResolve,
   remoteLocation,
   storageLocationsOverlap,
-  storageLocationLookupKeys,
   type RemoteLocation,
 } from './storage-location.js';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 import type {
   CatalogLocationLockRequest,
   IcebergCatalogBackend,
@@ -201,10 +200,6 @@ export function canonicalStorageLocation(location: string): string {
   } catch {
     return location;
   }
-}
-
-export function tableLocationLookupKeys(location: string): string[] {
-  return [...storageLocationLookupKeys(location)];
 }
 
 export function parentStorageLocation(

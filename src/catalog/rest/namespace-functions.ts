@@ -1,4 +1,5 @@
-import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
+import type { Namespace, TableIdentifier } from
+  'iceberg-typescript/catalog-sql';
 import type {
   LocalFunctionResponse,
 } from 'iceberg-typescript/catalog-metadata';
@@ -7,7 +8,6 @@ import { catalogFunctions } from '../function-capability.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
   identifierFromPath,
-  nextPageTokenProperty,
   noSuchResource,
 } from './route-utils.js';
 import { namespaceResourcePage } from './namespace-listing.js';
@@ -72,7 +72,7 @@ async function listNamespaceFunctions(
       ...parts,
       name,
     ]),
-    ...nextPageTokenProperty(page.nextPageToken),
+    'next-page-token': page.nextPageToken,
   });
 }
 

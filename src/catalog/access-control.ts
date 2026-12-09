@@ -1,5 +1,5 @@
 import { HttpError } from '../shared/http-utils.js';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 import type {
   CatalogAction,
   IcebergServerOptions,

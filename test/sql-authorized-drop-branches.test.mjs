@@ -41,12 +41,12 @@ function dropOptions({
   options,
   signal = new AbortController().signal,
   lockSet,
+  authorize = async () => {},
 }) {
   return dropAuthorizedSqlTable(
     catalog,
-    catalog.dropTable,
     backend,
-    async () => {},
+    authorize,
     async () => {},
     undefined,
     lockSet,
@@ -147,6 +147,38 @@ test('retries scoped purge after a location change and returns its result', asyn
     }), false);
     assert.equal(purges.length, 1);
     assert.equal(purges[0][1], movedLocation);
+  });
+});
+
+test('removes table grants after a successful scoped purge', async () => {
+  await withWarehouse(async ({ warehouse, location }) => {
+    const removed = [];
+    const authorize = async () => {};
+    authorize.removeResourceGrants = async (resource) => {
+      removed.push(resource);
+    };
+    const catalog = {
+      async loadTable() {
+        return sqlTable(location);
+      },
+      async dropTable() {
+        return true;
+      },
+    };
+    const backend = {
+      warehouse,
+      async purgeTableScoped() {
+        return true;
+      },
+    };
+
+    assert.equal(await dropOptions({
+      catalog,
+      backend,
+      options: { purge: true },
+      authorize,
+    }), true);
+    assert.deepEqual(removed, [{ type: 'table', identifier }]);
   });
 });
 

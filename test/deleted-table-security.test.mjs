@@ -34,6 +34,113 @@ test('checks deleted table locations and safely follows paginated results', asyn
     }, undefined, newRoot, undefined, signal),
     { status: 501 },
   );
+  await assert.rejects(
+    assertNoDeletedTableLocationOverlap({ warehouse }, undefined, newRoot,
+      undefined, signal, true),
+    { status: 501 },
+  );
+
+  const overlappingCatalog = {
+    name: 'deleted-overlap-test',
+    warehouse,
+    async listDeletedTabularsPage() {
+      return { values: [], nextPageToken: null };
+    },
+    async listDeletedTabularsOverlappingLocations({ locations }) {
+      assert.deepEqual(locations, [
+        newRoot,
+        `${deletedRoot}/metadata/new.json`,
+      ]);
+      return [{ type: 'view', location: newRoot }];
+    },
+  };
+  await assertNoDeletedTableLocationOverlap(
+    overlappingCatalog,
+    undefined,
+    newRoot,
+    `${deletedRoot}/metadata/new.json`,
+    signal,
+  );
+  overlappingCatalog.listDeletedTabularsOverlappingLocations = async () => [
+    { type: 'table', location: deletedRoot },
+  ];
+  await assert.rejects(
+    assertNoDeletedTableLocationOverlap(
+      overlappingCatalog,
+      undefined,
+      newRoot,
+      `${deletedRoot}/metadata/new.json`,
+      signal,
+    ),
+    { status: 400 },
+  );
+  overlappingCatalog.listDeletedTabularsOverlappingLocations = async () => {
+    throw new Error('overlap lookup unavailable');
+  };
+  await assert.rejects(
+    assertNoDeletedTableLocationOverlap(
+      overlappingCatalog,
+      undefined,
+      newRoot,
+      undefined,
+      signal,
+    ),
+    { status: 503 },
+  );
+
+  const tooManyDeletedTables = new Array(100_001).fill({
+    type: 'table',
+    location: deletedRoot,
+  });
+  overlappingCatalog.listDeletedTabularsOverlappingLocations = async () =>
+    tooManyDeletedTables;
+  await assert.rejects(
+    assertNoDeletedTableLocationOverlap(
+      overlappingCatalog,
+      undefined,
+      newRoot,
+      undefined,
+      signal,
+    ),
+    { status: 503 },
+  );
+  overlappingCatalog.listDeletedTabularsOverlappingLocations = async () =>
+    undefined;
+  overlappingCatalog.listDeletedTabularsPage = async () => ({
+    values: tooManyDeletedTables,
+    nextPageToken: null,
+  });
+  await assert.rejects(
+    assertNoDeletedTableLocationOverlap(
+      overlappingCatalog,
+      undefined,
+      newRoot,
+      undefined,
+      signal,
+    ),
+    { status: 503 },
+  );
+
+  const malformedLocationCatalog = {
+    name: 'malformed-location-test',
+    warehouse: 's3://bucket/warehouse',
+    async listDeletedTabularsPage() {
+      return { values: [], nextPageToken: null };
+    },
+    async listDeletedTabularsOverlappingLocations() {
+      return [{ type: 'table', location: 's3://bucket/warehouse/old' }];
+    },
+  };
+  await assert.rejects(
+    assertNoDeletedTableLocationOverlap(
+      malformedLocationCatalog,
+      undefined,
+      null,
+      undefined,
+      signal,
+    ),
+    { status: 503 },
+  );
 
   const requestedTokens = [];
   const catalog = {
@@ -57,6 +164,19 @@ test('checks deleted table locations and safely follows paginated results', asyn
     signal,
   );
   assert.deepEqual(requestedTokens, ['', 'next']);
+
+  catalog.listDeletedTabularsOverlappingLocations = async () => undefined;
+  catalog.listDeletedTabularsPage = async () => ({
+    values: [],
+    nextPageToken: null,
+  });
+  await assertNoDeletedTableLocationOverlap(
+    catalog,
+    undefined,
+    newRoot,
+    undefined,
+    signal,
+  );
 
   catalog.listDeletedTabularsPage = async () => ({
     values: [{ type: 'table', location: deletedRoot }],

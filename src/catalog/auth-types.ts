@@ -1,7 +1,7 @@
 import type {
   Namespace,
   TableIdentifier,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 
 export interface CatalogPrincipal {
   readonly subject: string;

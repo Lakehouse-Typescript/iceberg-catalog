@@ -1,7 +1,7 @@
 import type {
   DeletedCatalogTabular,
   DeletedCatalogTabularPage,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import type { FileIO } from 'iceberg-typescript/storage';
 import { parseViewMetadata } from 'iceberg-typescript/catalog-metadata';
 import { localFileIO } from 'iceberg-typescript/storage';

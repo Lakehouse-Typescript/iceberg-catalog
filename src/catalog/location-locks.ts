@@ -31,12 +31,7 @@ function localLockRelease(
   state: LocalLocationLockState,
   mode: 'shared' | 'exclusive',
 ): () => void {
-  let released = false;
   return () => {
-    if (released) {
-      return;
-    }
-    released = true;
     if (mode === 'shared') {
       state.readers -= 1;
     } else {
@@ -60,17 +55,18 @@ function grantLocalLocationLockWaiters(
   }
   if (state.readers === 0 && state.queue[0]?.mode === 'exclusive') {
     const waiter = state.queue.shift();
-    if (waiter) {
-      waiter.signal.removeEventListener('abort', waiter.onAbort);
-      state.writer = true;
-      waiter.resolve(localLockRelease(
-        catalog,
-        key,
-        locks,
-        state,
-        'exclusive',
-      ));
+    if (!waiter) {
+      return;
     }
+    waiter.signal.removeEventListener('abort', waiter.onAbort);
+    state.writer = true;
+    waiter.resolve(localLockRelease(
+      catalog,
+      key,
+      locks,
+      state,
+      'exclusive',
+    ));
   } else {
     while (state.queue[0]?.mode === 'shared') {
       const waiter = state.queue.shift();
@@ -116,16 +112,17 @@ async function acquireLocalLocationLock(
     state = { readers: 0, writer: false, queue: [] };
     locks.set(key, state);
   }
+  const activeState = state;
   if (
-    state.queue.length === 0 && !state.writer &&
-    (mode === 'shared' || state.readers === 0)
+    activeState.queue.length === 0 && !activeState.writer &&
+    (mode === 'shared' || activeState.readers === 0)
   ) {
     if (mode === 'shared') {
-      state.readers += 1;
+      activeState.readers += 1;
     } else {
-      state.writer = true;
+      activeState.writer = true;
     }
-    return localLockRelease(catalog, key, locks, state, mode);
+    return localLockRelease(catalog, key, locks, activeState, mode);
   }
   return await new Promise((resolve, reject) => {
     const waiter: LocalLocationLockWaiter = {
@@ -136,17 +133,15 @@ async function acquireLocalLocationLock(
       onAbort: () => {},
     };
     waiter.onAbort = () => {
-      const index = state?.queue.indexOf(waiter) ?? -1;
+      const index = activeState.queue.indexOf(waiter);
       if (index >= 0) {
-        state?.queue.splice(index, 1);
+        activeState.queue.splice(index, 1);
       }
       signal.removeEventListener('abort', waiter.onAbort);
       reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-      if (state) {
-        grantLocalLocationLockWaiters(catalog, key, locks, state);
-      }
+      grantLocalLocationLockWaiters(catalog, key, locks, activeState);
     };
-    state?.queue.push(waiter);
+    activeState.queue.push(waiter);
     signal.addEventListener('abort', waiter.onAbort, { once: true });
     if (signal.aborted) {
       waiter.onAbort();

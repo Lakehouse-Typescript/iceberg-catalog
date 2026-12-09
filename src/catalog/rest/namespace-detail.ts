@@ -1,7 +1,7 @@
 import type {
   Namespace,
   NamespacePropertyResult,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import {
   HttpError,
   getIcebergErrorCode,

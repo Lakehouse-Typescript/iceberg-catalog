@@ -1008,6 +1008,85 @@ test('keeps local shared location locks concurrent and queues writers fairly', a
   assert.equal(writerEntered, true);
 });
 
+test('removes aborted waiters and grants queued readers together', async () => {
+  const catalog = {};
+  const key = 'shared-namespace';
+  let releaseWriter;
+  let markWriterStarted;
+  const writerGate = new Promise((resolve) => { releaseWriter = resolve; });
+  const writerStarted = new Promise((resolve) => {
+    markWriterStarted = resolve;
+  });
+  const writer = withCatalogLocationLock(
+    catalog,
+    new AbortController().signal,
+    async () => {
+      markWriterStarted();
+      await writerGate;
+    },
+    undefined,
+    key,
+  );
+  await writerStarted;
+
+  const aborted = new AbortController();
+  const abortReason = new Error('queued lock waiter cancelled');
+  const canceledWaiter = withCatalogLocationLock(
+    catalog,
+    aborted.signal,
+    async () => assert.fail('aborted waiter must not enter the lock'),
+    undefined,
+    key,
+  );
+  aborted.abort(abortReason);
+  await assert.rejects(canceledWaiter, (error) => error === abortReason);
+
+  let releaseFirstReader;
+  let releaseSecondReader;
+  let markFirstReaderStarted;
+  let markSecondReaderStarted;
+  const firstReaderGate = new Promise((resolve) => {
+    releaseFirstReader = resolve;
+  });
+  const secondReaderGate = new Promise((resolve) => {
+    releaseSecondReader = resolve;
+  });
+  const firstReaderStarted = new Promise((resolve) => {
+    markFirstReaderStarted = resolve;
+  });
+  const secondReaderStarted = new Promise((resolve) => {
+    markSecondReaderStarted = resolve;
+  });
+  const firstReader = withCatalogLocationLock(
+    catalog,
+    new AbortController().signal,
+    async () => {
+      markFirstReaderStarted();
+      await firstReaderGate;
+    },
+    undefined,
+    key,
+    'shared',
+  );
+  const secondReader = withCatalogLocationLock(
+    catalog,
+    new AbortController().signal,
+    async () => {
+      markSecondReaderStarted();
+      await secondReaderGate;
+    },
+    undefined,
+    key,
+    'shared',
+  );
+
+  releaseWriter();
+  await Promise.all([writer, firstReaderStarted, secondReaderStarted]);
+  releaseFirstReader();
+  releaseSecondReader();
+  await Promise.all([firstReader, secondReader]);
+});
+
 test('falls back to ordered locks and completes actions that already started', async () => {
   const catalog = {};
   const signal = new AbortController().signal;

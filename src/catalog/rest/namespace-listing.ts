@@ -1,4 +1,5 @@
-import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
+import type { Namespace, TableIdentifier } from
+  'iceberg-typescript/catalog-sql';
 import { canAuthorize } from '../access-control.js';
 import type {
   CatalogAwaitable,

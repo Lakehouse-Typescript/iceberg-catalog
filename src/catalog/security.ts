@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { IcebergError } from 'iceberg-typescript';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 import { getIcebergErrorCode, HttpError } from '../shared/http-utils.js';
 import {
   canonicalStorageLocation,

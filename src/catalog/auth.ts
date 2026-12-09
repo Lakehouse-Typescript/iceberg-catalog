@@ -319,9 +319,6 @@ export async function createOidcJwtAuthenticator(
       return;
     }
     const subject = jwt.payload.sub;
-    if (typeof subject !== 'string') {
-      return;
-    }
     const mappedAttributes: [string, string][] = [];
     for (const [attribute, claim] of Object.entries(settings.claimMapping)) {
       const value = jwt.payload[claim];

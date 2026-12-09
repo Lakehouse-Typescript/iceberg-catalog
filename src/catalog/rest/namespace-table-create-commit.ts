@@ -1,5 +1,5 @@
 import { stringifyIcebergJson } from 'iceberg-typescript/metadata';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 import {
   validateOrRollbackPublication,
   withUniqueTableLocation,

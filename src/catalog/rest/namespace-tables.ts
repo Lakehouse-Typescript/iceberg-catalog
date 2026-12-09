@@ -38,7 +38,6 @@ import {
 import type { NamespaceRouteContext } from './context.js';
 import {
   identifier,
-  nextPageTokenProperty,
   noSuchResource,
 } from './route-utils.js';
 import { namespaceResourcePage } from './namespace-listing.js';
@@ -92,7 +91,7 @@ async function listNamespaceTables(
   });
   sendJson(response, 200, {
     identifiers: page.values,
-    ...nextPageTokenProperty(page.nextPageToken),
+    'next-page-token': page.nextPageToken,
   });
 }
 

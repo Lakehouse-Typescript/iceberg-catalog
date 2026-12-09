@@ -1,6 +1,6 @@
 import type {
   Namespace, TableIdentifier, TableStoragePlacement,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import type { CatalogAwaitable } from './types.js';
 
 export interface CatalogTableLocation {

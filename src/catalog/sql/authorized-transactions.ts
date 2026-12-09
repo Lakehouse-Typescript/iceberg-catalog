@@ -1,5 +1,5 @@
 import type { IcebergLocalCatalog } from 'iceberg-sql';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 import type {
   CatalogFileIO,
   CatalogLocationLock,

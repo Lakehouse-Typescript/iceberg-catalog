@@ -1,7 +1,7 @@
 import type { IcebergLocalCatalog } from 'iceberg-sql';
 import type { CatalogSqlCatalog } from './catalog-types.js';
 import { IcebergError } from 'iceberg-typescript';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 import { canAuthorize, filterAuthorized } from '../access-control.js';
 import type {
   CatalogFileIO,
@@ -279,7 +279,6 @@ export function authorizedSqlCatalog(
       async dropTable(identifier, options) {
         return await dropAuthorizedSqlTable(
           catalog,
-          dropTable,
           backend,
           authorize,
           validateTable,

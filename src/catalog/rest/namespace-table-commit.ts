@@ -1,7 +1,7 @@
 import { validateTableUpdate } from '../../metadata/validation.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { applyTableCommit } from 'iceberg-typescript/rest';
-import type { TableIdentifier } from 'iceberg-typescript/sql';
+import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
 import { withCatalogLocationLock } from '../security.js';
 import {
   validateAndResolveWritePathProperties,

@@ -3,7 +3,7 @@ import { IcebergError } from 'iceberg-typescript';
 import type {
   PostgreSQLClient,
   PostgreSQLPool,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import type {
   CatalogLocationLock,
   CatalogLocationLockRequest,
@@ -13,24 +13,6 @@ import type {
 import { awaitWithSignal } from '../shared/async-utils.js';
 
 const maximumLocationLocksPerQuery = 64;
-
-export async function acquireLocationLock(
-  client: PostgreSQLClient,
-  namespace: string,
-  catalogName: string,
-  lock: CatalogLocationLockRequest,
-  signal: AbortSignal,
-  onError: () => void,
-): Promise<void> {
-  await acquireLocationLocks(
-    client,
-    namespace,
-    catalogName,
-    [lock],
-    signal,
-    onError,
-  );
-}
 
 function locationLockStatement(
   namespace: string,
