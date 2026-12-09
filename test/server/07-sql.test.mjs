@@ -138,6 +138,9 @@ test('authorizes SQL writes per table and supports CTAS', async (t) => {
     typedParameters,
   );
   assert.equal(typedInsert.status, 200);
+  const insertResult = await typedInsert.json();
+  assert.deepEqual(insertResult.rowsWritten, { $type: 'bigint', value: '1' });
+  assert.equal(Object.hasOwn(insertResult, 'rowsAffected'), false);
   const typedQuery = await sql(
     'SELECT d = $1 AS same_date, b = $2 AS same_binary FROM typed_values',
     'query',

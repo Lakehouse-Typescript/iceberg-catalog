@@ -184,8 +184,10 @@ test('covers shared HTTP body parsing and error responses', async () => {
     ['COMMIT_BASE_REPLACED', 409],
     ['NAMESPACE_NOT_EMPTY', 409],
     ['UNSUPPORTED_FEATURE', 406],
-    ['THROTTLED', 503],
+    ['THROTTLED', 429],
+    ['DATA_SIZE_LIMIT', 413],
     ['SERVICE_UNAVAILABLE', 503],
+    ['TIMEOUT', 504],
     ['INTERNAL_ERROR', 500],
   ];
   for (const [code, status] of statusCases) {
@@ -207,6 +209,19 @@ test('covers shared HTTP body parsing and error responses', async () => {
     JSON.parse(unauthorized.body).error.type,
     'NotAuthorizedException',
   );
+  const sharedErrorCases = [
+    ['DATA_SIZE_LIMIT', 413, 'RequestEntityTooLargeException'],
+    ['FILE_NOT_FOUND', 404, 'NotFoundException'],
+    ['SCAN_PLAN_NOT_FOUND', 404, 'NoSuchPlanIdException'],
+    ['THROTTLED', 429, 'TooManyRequestsException'],
+    ['TIMEOUT', 504, 'GatewayTimeoutException'],
+  ];
+  for (const [code, status, type] of sharedErrorCases) {
+    const response = responseCapture();
+    sendIcebergError(response, new IcebergError(code));
+    assert.equal(response.statusCode, status, code);
+    assert.equal(JSON.parse(response.body).error.type, type, code);
+  }
   const tooLarge = responseCapture();
   sendIcebergError(
     tooLarge,
@@ -306,6 +321,7 @@ test('covers REST path, identifier, and entity-tag helpers', () => {
   const featureCatalog = {
     name: 'feature-catalog',
     warehouse: '/warehouse',
+    createTable() {},
     unregisterTable() {},
     commitTableMetadataTransaction() {},
     listFunctions() {},
@@ -347,6 +363,10 @@ test('covers REST path, identifier, and entity-tag helpers', () => {
   assert.ok(fullConfigBody.endpoints.includes(
     'POST /v1/{prefix}/views/rename',
   ));
+  const tableCreation = 'POST /v1/{prefix}/namespaces/{namespace}/tables';
+  const tableRegistration = 'POST /v1/{prefix}/namespaces/{namespace}/register';
+  assert.ok(fullConfigBody.endpoints.includes(tableCreation));
+  assert.ok(!fullConfigBody.endpoints.includes(tableRegistration));
 
   const basicConfig = responseCapture();
   sendConfig(basicConfig, {
@@ -365,6 +385,27 @@ test('covers REST path, identifier, and entity-tag helpers', () => {
   );
   assert.equal(basicConfigBody.endpoints.some((endpoint) =>
     endpoint.includes('/views/')), false);
+  assert.ok(!basicConfigBody.endpoints.includes(tableCreation));
+  assert.ok(!basicConfigBody.endpoints.includes(tableRegistration));
+
+  const options = { catalog: featureCatalog };
+  featureCatalog.softDeleteTabular = () => {};
+  featureCatalog.listDeletedTabularsPage = () => {};
+  const endpoints = () => {
+    const config = responseCapture();
+    sendConfig(config, options);
+    return JSON.parse(config.body).endpoints;
+  };
+  assert.ok(!endpoints().includes(tableRegistration));
+  featureCatalog.registerTable = () => {};
+  assert.ok(endpoints().includes(tableRegistration));
+  options.softDelete = false;
+  assert.ok(!endpoints().includes(tableRegistration));
+  assert.ok(endpoints().includes(tableCreation));
+  delete options.softDelete;
+  delete featureCatalog.listDeletedTabularsPage;
+  assert.ok(!endpoints().includes(tableCreation));
+  assert.ok(!endpoints().includes(tableRegistration));
 
   const selectiveConfig = responseCapture();
   sendConfig(selectiveConfig, {

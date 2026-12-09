@@ -10,6 +10,7 @@ import {
   stringifyIcebergJson,
   type IcebergErrorCode,
 } from 'iceberg-typescript';
+import { catalogErrorResponseDetails } from 'iceberg-typescript/rest';
 import { isRecord } from './value-utils.js';
 import {
   assertJsonNestingBounded,
@@ -336,32 +337,7 @@ export function icebergStatus(error: unknown): number {
   if (filesystemStatus !== undefined) {
     return filesystemStatus;
   }
-  switch (getIcebergErrorCode(error)) {
-    case 'INVALID_ARGUMENT':
-    case 'INVALID_METADATA':
-    case 'INVALID_OPERATION':
-    case 'IDEMPOTENCY_KEY_REUSED':
-      return 400;
-    case 'AUTHENTICATION_FAILED':
-      return 401;
-    case 'ACCESS_DENIED':
-      return 403;
-    case 'CATALOG_NOT_FOUND':
-    case 'FILE_NOT_FOUND':
-      return 404;
-    case 'CATALOG_ALREADY_EXISTS':
-    case 'COMMIT_BASE_REPLACED':
-    case 'COMMIT_CONFLICT':
-    case 'NAMESPACE_NOT_EMPTY':
-      return 409;
-    case 'UNSUPPORTED_FEATURE':
-      return 406;
-    case 'SERVICE_UNAVAILABLE':
-    case 'THROTTLED':
-      return 503;
-    default:
-      return 500;
-  }
+  return catalogErrorResponseDetails(error, 'catalog.read').status;
 }
 
 export function sendIcebergError(
@@ -424,26 +400,8 @@ function icebergErrorType(error: unknown, status: number): string {
 }
 
 function icebergErrorTypeForCode(error: unknown): string | undefined {
-  switch (getIcebergErrorCode(error)) {
-    case 'ACCESS_DENIED':
-      return 'ForbiddenException';
-    case 'AUTHENTICATION_FAILED':
-      return 'NotAuthorizedException';
-    case 'CATALOG_ALREADY_EXISTS':
-      return 'AlreadyExistsException';
-    case 'CATALOG_NOT_FOUND':
-      return 'NotFoundException';
-    case 'COMMIT_BASE_REPLACED':
-    case 'COMMIT_CONFLICT':
-      return 'CommitFailedException';
-    case 'NAMESPACE_NOT_EMPTY':
-      return 'NamespaceNotEmptyException';
-    case 'IDEMPOTENCY_KEY_REUSED':
-      return 'IdempotencyKeyReused';
-    case 'UNSUPPORTED_FEATURE':
-      return 'UnsupportedOperationException';
-    case 'SERVICE_UNAVAILABLE':
-      return 'ServiceUnavailableException';
+  if (getIcebergErrorCode(error) !== undefined) {
+    return catalogErrorResponseDetails(error, 'catalog.read').type;
   }
 }
 

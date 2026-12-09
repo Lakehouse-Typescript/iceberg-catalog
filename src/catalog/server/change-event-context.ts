@@ -1,4 +1,4 @@
-import * as icebergSql from 'iceberg-typescript/sql';
+import * as icebergSql from 'iceberg-typescript/catalog-sql';
 
 interface CatalogChangeEventContext {
   principal: { id: string };

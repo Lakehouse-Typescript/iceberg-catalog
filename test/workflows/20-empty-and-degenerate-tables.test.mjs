@@ -96,7 +96,7 @@ test('20 empty, all-deleted, zero-column, wide, and many-commit tables', async (
     assert.equal(appended.metadata.snapshots?.length ?? 0, 0);
     const statements = [
       ['INSERT INTO pending_orders SELECT * FROM pending_orders',
-        'rowsAffected'],
+        'rowsWritten'],
       ['INSERT OVERWRITE pending_orders PARTITIONS SELECT * FROM ' +
         'pending_orders WHERE id < 0', 'rowsWritten'],
       ["DELETE FROM pending_orders WHERE region = 'eu'"],

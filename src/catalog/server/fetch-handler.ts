@@ -29,7 +29,8 @@ const fetchHopByHopHeaders = new Set([
 
 const bodylessStatuses = new Set([204, 205, 304]);
 
-class FetchResponseWriter extends Writable implements HttpStreamingResponse {
+export class FetchResponseWriter extends Writable
+  implements HttpStreamingResponse {
   private readonly headers = new Headers();
   private readonly output = new TransformStream<Uint8Array, Uint8Array>();
   private readonly outputWriter = this.output.writable.getWriter();
@@ -155,13 +156,6 @@ class FetchResponseWriter extends Writable implements HttpStreamingResponse {
         this.commitResponse();
       }
       this.finalized = true;
-      if (!this.bodyAllowed) {
-        void this.outputWriter.close().then(
-          () => callback(),
-          (error: unknown) => callback(asError(error)),
-        );
-        return;
-      }
       void this.outputWriter.close().then(
         () => callback(),
         (error: unknown) => callback(asError(error)),
@@ -189,9 +183,6 @@ class FetchResponseWriter extends Writable implements HttpStreamingResponse {
   }
 
   private commitResponse(): void {
-    if (this.committed) {
-      return;
-    }
     this.bodyAllowed = this.requestMethod !== 'HEAD' &&
       !bodylessStatuses.has(this.statusCode);
     const body = this.bodyAllowed ? this.output.readable : null;
@@ -210,7 +201,7 @@ function asError(error: unknown): Error {
     : new HttpError(500, String(error), 'InternalServerError');
 }
 
-class FetchIncomingMessage extends IncomingMessage {
+export class FetchIncomingMessage extends IncomingMessage {
   private readonly bodyReader:
     ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> | undefined;
   private ended = false;

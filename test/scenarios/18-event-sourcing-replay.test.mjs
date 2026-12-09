@@ -849,7 +849,7 @@ test('18 Delta event feed to Iceberg replay: gaps, duplicates, poison events, in
       assert.deepEqual(responses.map(({ status }) => status),
         [200, 200, 200]);
       const reported = responses.reduce((sum, { body }) =>
-        sum + BigInt(body.rowsAffected.value), 0n);
+        sum + BigInt(body.rowsWritten.value), 0n);
       const [[inserted]] = await lake.rows(
         "SELECT COUNT(*) FROM events WHERE aggregate_id = 'acct-race'", sql);
       assert.equal(inserted, reported);

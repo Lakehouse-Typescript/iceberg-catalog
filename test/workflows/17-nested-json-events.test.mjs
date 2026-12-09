@@ -210,7 +210,7 @@ test('17 nested SDK events: UNNEST, map lookups, JSON, VARIANT, and nested evolu
         ],
       },
     );
-    assert.equal(written.rowsAffected, 1n);
+    assert.equal(written.rowsWritten, 1n);
     const [[count]] = await lake.rows('SELECT COUNT(*) FROM events', sql);
     assert.equal(count, BigInt(all.length));
     firstSnapshot = (await catalog.loadTableMetadata(events))
@@ -385,7 +385,7 @@ test('17 nested SDK events: UNNEST, map lookups, JSON, VARIANT, and nested evolu
       sql,
     );
     const documents = all.filter(({ json }) => json);
-    assert.equal(stored.rowsAffected, BigInt(documents.length));
+    assert.equal(stored.rowsWritten, BigInt(documents.length));
     const [[users, prices]] = await lake.rows(
       "SELECT SUM(try_variant_get(doc, '$.user.id', 'bigint')), " +
         "COUNT(try_variant_get(doc, '$.price', 'decimal(10,2)')) " +

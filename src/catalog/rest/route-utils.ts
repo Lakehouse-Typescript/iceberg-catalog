@@ -1,5 +1,7 @@
 import type { IncomingMessage } from 'node:http';
-import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
+import { icebergRestEndpointList } from 'iceberg-typescript/server';
+import type { Namespace, TableIdentifier } from
+  'iceberg-typescript/catalog-sql';
 import type { CatalogTableHandle, IcebergServerOptions } from '../types.js';
 import type { TableMetadataValidator } from '../../metadata/guard.js';
 import { validateLatestTable } from '../../metadata/latest-validation.js';
@@ -14,6 +16,7 @@ import { isRecord, isStringArray } from '../../shared/value-utils.js';
 import { assertSafeIdentifier } from '../locations.js';
 import { catalogFunctions } from '../function-capability.js';
 import { catalogViews } from '../view-capability.js';
+import { catalogTableCapabilities } from '../table-capability.js';
 import type { CatalogServerRuntimeConfig } from
   '../server/runtime-config.js';
 import {
@@ -53,23 +56,6 @@ export function matchesIfNoneMatch(
   return false;
 }
 
-const baseRestEndpoints = [
-  'GET /v1/{prefix}/namespaces',
-  'POST /v1/{prefix}/namespaces',
-  'GET /v1/{prefix}/namespaces/{namespace}',
-  'HEAD /v1/{prefix}/namespaces/{namespace}',
-  'DELETE /v1/{prefix}/namespaces/{namespace}',
-  'POST /v1/{prefix}/namespaces/{namespace}/properties',
-  'GET /v1/{prefix}/namespaces/{namespace}/tables',
-  'POST /v1/{prefix}/namespaces/{namespace}/tables',
-  'GET /v1/{prefix}/namespaces/{namespace}/tables/{table}',
-  'HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}',
-  'POST /v1/{prefix}/namespaces/{namespace}/tables/{table}',
-  'DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}',
-  'POST /v1/{prefix}/namespaces/{namespace}/register',
-  'POST /v1/{prefix}/tables/rename',
-];
-
 interface CachedConfigResponse {
   signature: ConfigResponseSignature;
   body: Buffer;
@@ -86,6 +72,8 @@ interface ConfigResponseSignature {
   remoteSigningEnabled: boolean;
   reportsMetrics: boolean;
   loadsStorageCredentials: boolean;
+  createsTables: boolean;
+  registersTables: boolean;
   unregistersTables: boolean;
   commitsMetadataTransactions: boolean;
   hasFunctions: boolean;
@@ -96,68 +84,6 @@ const cachedConfigResponses = new WeakMap<
   IcebergServerOptions,
   CachedConfigResponse
 >();
-
-function restEndpoints(options: IcebergServerOptions): string[] {
-  const scanPlanning = options.scanPlanning || undefined;
-  return [
-    ...baseRestEndpoints,
-    ...(options.reportMetrics
-      ? [
-          'POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/metrics',
-        ]
-      : []),
-    ...(options.loadStorageCredentials
-      ? [
-          'GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials',
-        ]
-      : []),
-    ...(options.signStorageRequest
-      ? [
-          'POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/sign',
-        ]
-      : []),
-    ...(scanPlanning
-      ? [
-          'POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/plan',
-          ...(scanPlanning.store
-            ? [
-                'GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/' +
-                  'plan/{plan-id}',
-                'DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}/' +
-                  'plan/{plan-id}',
-                'POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/tasks',
-              ]
-            : []),
-        ]
-      : []),
-    ...(options.catalog.unregisterTable
-      ? [
-          'POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/unregister',
-        ]
-      : []),
-    ...(catalogFunctions(options.catalog)
-      ? [
-          'GET /v1/{prefix}/namespaces/{namespace}/functions',
-          'GET /v1/{prefix}/namespaces/{namespace}/functions/{function}',
-        ]
-      : []),
-    ...(options.catalog.commitTableMetadataTransaction
-      ? ['POST /v1/{prefix}/transactions/commit']
-      : []),
-    ...(catalogViews(options.catalog)
-      ? [
-          'GET /v1/{prefix}/namespaces/{namespace}/views',
-          'POST /v1/{prefix}/namespaces/{namespace}/views',
-          'GET /v1/{prefix}/namespaces/{namespace}/views/{view}',
-          'HEAD /v1/{prefix}/namespaces/{namespace}/views/{view}',
-          'POST /v1/{prefix}/namespaces/{namespace}/views/{view}',
-          'DELETE /v1/{prefix}/namespaces/{namespace}/views/{view}',
-          'POST /v1/{prefix}/namespaces/{namespace}/register-view',
-          'POST /v1/{prefix}/views/rename',
-        ]
-      : []),
-  ];
-}
 
 export function decodeSegment(encodedSegment: string): string {
   try {
@@ -370,6 +296,7 @@ export function sendConfig(
     options,
     runtimeConfig,
   )) {
+    const signature = configResponseSignature(options, runtimeConfig);
     const payload = {
       overrides: options.prefix ? { prefix: options.prefix } : {},
       ...(options.idempotency && {
@@ -391,10 +318,22 @@ export function sendConfig(
           's3.remote-signing-enabled': 'true',
         }),
       },
-      endpoints: restEndpoints(options),
+      endpoints: icebergRestEndpointList({
+        createTable: signature.createsTables,
+        registerTable: signature.registersTables,
+        unregisterTable: signature.unregistersTables,
+        views: signature.hasViews,
+        functions: signature.hasFunctions,
+        multiTableCommit: signature.commitsMetadataTransactions,
+        scanPlanning: signature.hasScanPlanning,
+        deferredScanPlanning: signature.hasPlanStore,
+        metricsReporting: signature.reportsMetrics,
+        credentialVending: signature.loadsStorageCredentials,
+        remoteSigning: signature.remoteSigningEnabled,
+      }),
     };
     cached = {
-      signature: configResponseSignature(options, runtimeConfig),
+      signature,
       body: Buffer.from(JSON.stringify(payload)),
     };
     cachedConfigResponses.set(options, cached);
@@ -425,6 +364,7 @@ function configResponseSignature(
     remoteSigningEnabled: Boolean(options.signStorageRequest),
     reportsMetrics: Boolean(options.reportMetrics),
     loadsStorageCredentials: Boolean(options.loadStorageCredentials),
+    ...catalogTableCapabilities(options),
     unregistersTables: Boolean(options.catalog.unregisterTable),
     commitsMetadataTransactions: Boolean(
       options.catalog.commitTableMetadataTransaction,
@@ -483,7 +423,10 @@ function matchesConfigCatalogCapabilities(
   signature: ConfigResponseSignature,
   options: IcebergServerOptions,
 ): boolean {
-  return signature.unregistersTables ===
+  const { createsTables, registersTables } = catalogTableCapabilities(options);
+  return signature.createsTables === createsTables &&
+    signature.registersTables === registersTables &&
+    signature.unregistersTables ===
       Boolean(options.catalog.unregisterTable) &&
     signature.commitsMetadataTransactions ===
       Boolean(options.catalog.commitTableMetadataTransaction) &&

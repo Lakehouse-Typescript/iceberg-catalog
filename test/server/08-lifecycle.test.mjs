@@ -68,7 +68,10 @@ test('serves catalog requests through the Fetch handler', async (t) => {
   );
 
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { namespaces: [] });
+  assert.deepEqual(await response.json(), {
+    namespaces: [],
+    'next-page-token': null,
+  });
 });
 
 test('reads JSON and chunked SQL POST bodies through Fetch', async (t) => {

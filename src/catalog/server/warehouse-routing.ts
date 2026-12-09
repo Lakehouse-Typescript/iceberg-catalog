@@ -115,12 +115,7 @@ export function warehouseManagementActionReference(
   ) {
     return;
   }
-  let url: URL;
-  try {
-    url = new URL(request.url ?? '/', 'http://catalog.local');
-  } catch {
-    return;
-  }
+  const url = new URL(request.url ?? '/', 'http://catalog.local');
   const reference = url.pathname.split('/').filter(Boolean)[3];
   return reference === undefined ? undefined : decodeReference(reference);
 }

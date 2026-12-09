@@ -76,7 +76,7 @@ import { tableEtag, tableResponse } from 'iceberg-typescript/server';
 
 
 
-import { SQLiteCatalog } from 'iceberg-typescript/sql';
+import { SQLiteCatalog } from 'iceberg-typescript/catalog-sql';
 
 
 

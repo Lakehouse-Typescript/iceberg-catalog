@@ -1025,14 +1025,18 @@ test('continues keyset page tokens across catalog changes', async (t) => {
   const secondRequest = await fetch(secondUrl, { headers: app.headers });
   const second = await secondRequest.json();
   assert.deepEqual(second.namespaces, [['c']]);
-  assert.equal(second['next-page-token'] ?? null, null);
+  assert.equal(second['next-page-token'], null);
 
   const initialAll = await fetch(`${app.base}/v1/namespaces`, {
     headers: app.headers,
   });
   const all = await initialAll.json();
   assert.equal(all.namespaces.length, 3);
-  assert.equal(all['next-page-token'] ?? null, null);
+  assert.equal(all['next-page-token'], null);
+  const bounded = await fetch(`${app.base}/v1/namespaces?pageSize=1`, {
+    headers: app.headers,
+  });
+  assert.deepEqual(await bounded.json(), all);
 });
 
 test('authorizes only the visible listing window with bounded concurrency', async (t) => {
@@ -1137,7 +1141,8 @@ test('logs rejected requests with internal error details', async (t) => {
   assert.equal(denied.status, 403);
   assert.ok(logs.some((entry) =>
     entry.level === 'warn' && entry.status === 403 &&
-    entry.errorName === 'HttpError' && entry.message,
+    entry.errorName === 'HttpError' && entry.message &&
+    entry.stack === undefined,
   ));
 });
 

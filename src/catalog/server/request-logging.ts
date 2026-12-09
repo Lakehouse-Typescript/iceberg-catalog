@@ -40,15 +40,25 @@ export function logError(
   statusOverride?: number,
 ): void {
   const status = statusOverride ?? icebergStatus(error);
+  let level: ServerLogEntry['level'];
+  if (status >= 500 && status !== 501) {
+    level = 'error';
+  } else if (status === 401 || status === 403 || status === 429) {
+    level = 'warn';
+  } else {
+    level = 'info';
+  }
   writeLog(options, {
-    level: status >= 500 && status !== 501 ? 'error' : 'warn',
+    level,
     requestId,
     method: request.method ?? 'UNKNOWN',
     path: url?.pathname ?? '/',
     status,
     errorName: error instanceof Error ? error.name : 'UnknownError',
     message: error instanceof Error ? error.message : String(error),
-    ...(error instanceof Error && error.stack && { stack: error.stack }),
+    ...(status >= 500 && error instanceof Error && error.stack && {
+      stack: error.stack,
+    }),
   });
 }
 

@@ -2,9 +2,9 @@ import { createServer } from 'node:http';
 import { IcebergError } from 'iceberg-typescript';
 import { localFileIO } from 'iceberg-typescript/storage';
 import {
-  createIcebergRestHandler,
+  createIcebergRestTableAccessHandler,
   type IcebergRestAuthorizationContext,
-  type IcebergRestServerCatalog,
+  type IcebergRestTableAccessCatalog,
   type IcebergRestServerOptions,
 } from 'iceberg-typescript/server';
 import { createTableMetadataValidator } from '../../metadata/guard.js';
@@ -23,8 +23,7 @@ import type { IcebergMultiWarehouseServerOptions } from
 import { validateServerOptions } from './config.js';
 import {
   delegatedAuthorization,
-  enrichTableLocation,
-  validatedRestCatalog,
+  validatedTableAccess,
 } from './delegated-rest.js';
 import {
   createServerLifecycle,
@@ -55,10 +54,10 @@ export type { ResourceAuthorizer } from '../types.js';
 function createCatalogRestHandler(
   options: IcebergServerOptions,
   runtimeConfig: ReturnType<typeof resolveCatalogServerRuntimeConfig>,
-  restCatalog: IcebergRestServerCatalog | undefined,
+  tableAccess: IcebergRestTableAccessCatalog | undefined,
   scanPlanning: IcebergServerOptions['scanPlanning'],
 ): CatalogServerRestHandler | undefined {
-  if (!restCatalog) {
+  if (!tableAccess) {
     return undefined;
   }
   const planning = scanPlanning === false ? undefined : scanPlanning;
@@ -90,9 +89,16 @@ function createCatalogRestHandler(
           }
         },
       }),
-      ...(options.loadTableEnrichment && {
-        loadTableEnrichment: options.loadTableEnrichment,
-      }),
+      loadTableEnrichment: async (context) => {
+        const enrichment = await options.loadTableEnrichment?.(context);
+        return {
+          ...enrichment,
+          config: {
+            ...enrichment?.config,
+            'table-location': context.metadata.location,
+          },
+        };
+      },
       ...(signStorageRequest && {
         signStorageRequest: (context) =>
           signStorageRequest({
@@ -115,8 +121,10 @@ function createCatalogRestHandler(
         },
       }),
     };
-    const handler = createIcebergRestHandler(restCatalog, restOptions);
-    return await enrichTableLocation(request, await handler(request));
+    const handler = createIcebergRestTableAccessHandler(
+      tableAccess, restOptions,
+    );
+    return await handler(request);
   };
 }
 
@@ -152,20 +160,19 @@ function prepareCatalogRuntime(
     options.snapshotValidationCache,
     options.catalog,
   );
-  const scanPlanning = options.scanPlanning === false
-    ? undefined
-    : options.scanPlanning ?? (options.delegatedRestCatalog ? {} : undefined);
+  const scanPlanning = options.scanPlanning || undefined;
   const { signStorageRequest, loadStorageCredentials } = options;
   const restFeaturesEnabled = scanPlanning !== undefined ||
     loadStorageCredentials !== undefined ||
-    signStorageRequest !== undefined;
-  const restCatalog = restFeaturesEnabled
-    ? validatedRestCatalog(options.delegatedRestCatalog, validateTable)
+    signStorageRequest !== undefined ||
+    options.loadTableEnrichment !== undefined;
+  const tableAccess = restFeaturesEnabled
+    ? validatedTableAccess(options.catalog, validateTable)
     : undefined;
   const serverRestHandler = createCatalogRestHandler(
     options,
     runtimeConfig,
-    restCatalog,
+    tableAccess,
     scanPlanning,
   );
   const requestContext = createRequestContext(

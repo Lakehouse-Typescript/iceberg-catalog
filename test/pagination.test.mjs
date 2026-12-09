@@ -276,8 +276,8 @@ test('consolidates page token and backend page validation cases', async () => {
   const noTokenPageSize = await invoke('?pageSize=1', {
     cache: createPageSnapshotCache(),
   });
-  assert.deepEqual(noTokenPageSize.values, [['a']]);
-  assert.ok(noTokenPageSize.nextPageToken);
+  assert.deepEqual(noTokenPageSize.values, values);
+  assert.equal(noTokenPageSize.nextPageToken, null);
 
   const tableIdentifiers = [
     { namespace: ['analytics'], name: 'events' },

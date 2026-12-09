@@ -82,17 +82,12 @@ async function healthCheck(
           }
         }));
         return results.every(Boolean);
-      } catch {
-        return false;
       } finally {
         clearTimeout(timeout);
       }
     })();
     state.healthProbe = probe;
     void probe.then((ready) => {
-      if (state.healthProbe !== probe) {
-        return;
-      }
       state.healthProbePending = false;
       state.healthProbeExpiresAt = Date.now() + (
         ready ? healthProbeSuccessTtlMs : healthProbeFailureTtlMs

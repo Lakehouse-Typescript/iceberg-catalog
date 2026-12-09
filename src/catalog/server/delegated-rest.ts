@@ -1,151 +1,51 @@
 import { validateLatestTable } from '../../metadata/latest-validation.js';
-import {
-  IcebergError,
-  parseIcebergJson,
-  stringifyIcebergJson,
-} from 'iceberg-typescript';
+import { IcebergError } from 'iceberg-typescript';
 import type {
   IcebergRestAuthorizationContext,
-  IcebergRestServerCatalog,
+  IcebergRestTableAccessCatalog,
 } from 'iceberg-typescript/server';
 import type {
   CatalogAction,
-  CatalogDelegatedRestCatalog,
+  IcebergCatalogBackend,
   ResourceAuthorizer,
 } from '../types.js';
 import type { TableMetadataValidator } from '../../metadata/guard.js';
 import { HttpError } from '../../shared/http-utils.js';
-import { isRecord } from '../../shared/value-utils.js';
 import { authorizeReadOrWrite, canAuthorize } from '../access-control.js';
 
-const requiredRestCatalogMethods = [
-  'listNamespaces',
-  'createNamespace',
-  'loadNamespace',
-  'updateNamespaceProperties',
-  'dropNamespace',
-  'listTables',
-  'tableOrViewExists',
-  'loadTable',
-  'createTable',
-  'prepareTableMetadata',
-  'commitTableMetadata',
-  'commitTableMetadataTransaction',
-  'renameTable',
-  'dropTable',
-  'registerTable',
-];
-
-const optionalRestCatalogMethods = new Set([
-  'unregisterTable',
-  'listViews',
-  'loadView',
-  'createView',
-  'registerView',
-  'commitViewMetadata',
-  'renameView',
-  'dropView',
-  'listFunctions',
-  'loadFunction',
-]);
-
-function hasRequiredRestCatalogMethods(
-  catalog: CatalogDelegatedRestCatalog,
-): catalog is IcebergRestServerCatalog {
-  return requiredRestCatalogMethods.every((method) =>
-    typeof Reflect.get(catalog, method) === 'function');
-}
-
-export function validatedRestCatalog(
-  catalog: CatalogDelegatedRestCatalog | undefined,
+export function validatedTableAccess(
+  catalog: IcebergCatalogBackend,
   validateTable: TableMetadataValidator,
-): IcebergRestServerCatalog {
-  if (
-    catalog === undefined ||
-    typeof catalog !== 'object' ||
-    catalog === null ||
-    Array.isArray(catalog) ||
-    !hasRequiredRestCatalogMethods(catalog)
-  ) {
-    throw new IcebergError(
-      'UNSUPPORTED_FEATURE',
-      'A delegated REST catalog is required for the requested REST features',
-    );
-  }
-  // Normalize catalog method signatures to the REST server contract.
-  const target: IcebergRestServerCatalog = catalog;
-  return new Proxy(target, {
-    get(source, property): unknown {
-      if (property === 'dropTable') {
-        return async (
-          identifier: Parameters<IcebergRestServerCatalog['dropTable']>[0],
-          purge?: Parameters<IcebergRestServerCatalog['dropTable']>[1],
-        ) => {
-          return await catalog.dropTable(identifier, purge);
-        };
-      }
-      if (property === 'listNamespaces') {
-        return async (
-          parent?: Parameters<
-            IcebergRestServerCatalog['listNamespaces']
-          >[0],
-          listOptions?: Parameters<
-            IcebergRestServerCatalog['listNamespaces']
-          >[1],
-        ) => {
-          const namespaces = await catalog.listNamespaces(parent, listOptions);
-          return namespaces.map((namespace) => [...namespace]);
-        };
-      }
-      if (property === 'loadTable') {
-        return async (
-          identifier: Parameters<
-            IcebergRestServerCatalog['loadTable']
-          >[0],
-          loadOptions?: Parameters<
-            IcebergRestServerCatalog['loadTable']
-          >[1],
-        ) => {
-          const load = () => source.loadTable(identifier, loadOptions);
-          const table = await load();
-          const signal = loadOptions?.signal;
-          try {
-            return await validateLatestTable(
-              table,
-              (candidate) => validateTable(identifier, candidate, { signal }),
-              load,
-            );
-          } catch (error) {
-            if (error instanceof HttpError && error.status === 413) {
-              throw new IcebergError(
-                'DATA_SIZE_LIMIT',
-                error.message,
-                { cause: error },
-              );
-            }
-            throw error;
-          }
-        };
-      }
-      const value: unknown = Reflect.get(source, property, source);
-      if (typeof value !== 'function') {
-        if (
-          typeof property === 'string' &&
-          optionalRestCatalogMethods.has(property)
-        ) {
-          return () => {
-            throw new IcebergError(
-              'UNSUPPORTED_FEATURE',
-              `The catalog does not implement REST method ${property}`,
-            );
-          };
+): IcebergRestTableAccessCatalog {
+  const loadStagedTableMetadata =
+    catalog.loadStagedTableMetadata?.bind(catalog);
+  return {
+    warehouse: catalog.warehouse,
+    ...(catalog.supportsAtomicResourceGrantMutations && {
+      supportsAtomicResourceGrantMutations: true,
+    }),
+    ...(loadStagedTableMetadata && { loadStagedTableMetadata }),
+    async loadTable(identifier, options) {
+      const load = async () => await catalog.loadTable(identifier, options);
+      const table = await load();
+      try {
+        return await validateLatestTable(
+          table,
+          (candidate) => validateTable(
+            identifier, candidate, { signal: options?.signal },
+          ),
+          load,
+        );
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 413) {
+          throw new IcebergError('DATA_SIZE_LIMIT', error.message, {
+            cause: error,
+          });
         }
-        return value;
+        throw error;
       }
-      const bound: unknown = value.bind(source);
-      return bound;
     },
-  });
+  };
 }
 
 export function delegatedCatalogAction(
@@ -198,43 +98,4 @@ export async function delegatedAuthorization(
     catalogAction,
     context.action,
   );
-}
-
-function isTableLoadRequest(request: Request): boolean {
-  if (request.method !== 'GET') {
-    return false;
-  }
-  const segments = new URL(request.url).pathname.split('/').filter(Boolean);
-  return segments.length >= 4 && segments.at(-4) === 'namespaces' &&
-    segments.at(-2) === 'tables';
-}
-
-export async function enrichTableLocation(
-  request: Request,
-  response: Response,
-): Promise<Response> {
-  if (response.status !== 200 || !isTableLoadRequest(request)) {
-    return response;
-  }
-  let payload: unknown;
-  try {
-    payload = parseIcebergJson(await response.clone().text());
-  } catch {
-    return response;
-  }
-  if (!isRecord(payload) || !isRecord(payload.metadata) ||
-    typeof payload.metadata.location !== 'string') {
-    return response;
-  }
-  const config = isRecord(payload.config) ? payload.config : {};
-  const headers = new Headers(response.headers);
-  headers.delete('content-length');
-  return new Response(stringifyIcebergJson({
-    ...payload,
-    config: { ...config, 'table-location': payload.metadata.location },
-  }), {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
 }

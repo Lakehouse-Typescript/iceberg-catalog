@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import * as icebergSql from 'iceberg-typescript/sql';
+import * as icebergSql from 'iceberg-typescript/catalog-sql';
 import test from 'node:test';
 
 test('runs mutations without the optional SQL change-event runner', async () => {

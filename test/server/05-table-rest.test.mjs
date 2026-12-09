@@ -2689,7 +2689,7 @@ test('covers maintenance policy and task management routes', async () => {
     content: {
       version: '1',
       enabled: true,
-      config: { days: 7, enabled: true, label: 'daily' },
+      config: { 'interval-ms': 60_000 },
     },
   });
 
@@ -2739,7 +2739,7 @@ test('covers maintenance policy and task management routes', async () => {
     route('maintenance-policies', 'PUT', policyBody('invalid', {
       type: 'warehouse',
     })),
-    { status: 400 },
+    { icebergCode: 'INVALID_ARGUMENT' },
   );
   await assert.rejects(
     route('maintenance-policies', 'PUT', policyBody(policyTypes[0], {
@@ -2764,7 +2764,7 @@ test('covers maintenance policy and task management routes', async () => {
         version: '1', enabled: true, config: { nested: {} },
       },
     }),
-    { status: 400 },
+    { icebergCode: 'INVALID_ARGUMENT' },
   );
 
   await assert.rejects(
@@ -2795,7 +2795,7 @@ test('covers maintenance policy and task management routes', async () => {
     'namespace');
   await assert.rejects(
     route('maintenance-policies/resolve', 'POST', { scope: null }),
-    { status: 400 },
+    { icebergCode: 'INVALID_ARGUMENT' },
   );
   await assert.rejects(
     route('maintenance-policies/resolve', 'POST', {
