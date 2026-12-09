@@ -3,9 +3,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   PostgreSQLCatalog,
-} from 'iceberg-typescript/sql';
+  SQLiteCatalog,
+} from 'iceberg-typescript/catalog-sql';
 import { localFileIO } from 'iceberg-typescript/storage';
 import {
   assertStorageDoesNotOverlapConfigured,
@@ -191,10 +193,10 @@ test('resolves active SQLite and PostgreSQL warehouses by ID and catalog name',
     const sqliteOptions = await byId.load();
     assert.equal(sqliteOptions.closeCatalog, true);
     assert.deepEqual(sqliteOptions.scanPlanning, {});
-    assert.equal(sqliteOptions.delegatedRestCatalog.name, 'dynamic-catalog');
+    assert.equal(sqliteOptions.catalog.name, 'dynamic-catalog');
     assert.deepEqual(allowed, [warehouse.storageLocation]);
     await sqliteOptions.snapshotValidationCache?.close();
-    sqliteOptions.delegatedRestCatalog.close();
+    sqliteOptions.catalog.close();
 
     const originalOpen = Object.getOwnPropertyDescriptor(
       PostgreSQLCatalog,
@@ -244,7 +246,7 @@ test('resolves active SQLite and PostgreSQL warehouses by ID and catalog name',
       assert.equal(opened.options.fileIO, localFileIO);
       assert.equal(postgresOptions.closeCatalog, false);
       assert.deepEqual(postgresOptions.scanPlanning, {});
-      assert.equal(postgresOptions.delegatedRestCatalog, postgresCatalog);
+      assert.equal(postgresOptions.catalog.name, postgresCatalog.name);
       assert.equal(typeof postgresOptions.catalogLocationLock, 'function');
       assert.equal(typeof postgresOptions.catalogLocationLockSet, 'function');
       assert.deepEqual(allowed, [
@@ -260,3 +262,108 @@ test('resolves active SQLite and PostgreSQL warehouses by ID and catalog name',
     }
   },
 );
+
+test('cleans up catalogs when dynamic warehouse options fail to prepare',
+  async (t) => {
+    const directory = await mkdtemp(
+      join(tmpdir(), 'iceberg-warehouse-setup-failure-'),
+    );
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const warehouse = {
+      id: 'dynamic-1',
+      projectId: 'project-1',
+      name: 'dynamic',
+      status: 'active',
+      storageLocation: join(directory, 'dynamic'),
+      catalogName: 'dynamic-catalog',
+      createdAt: 1,
+    };
+    const registry = {
+      async getWarehouse(id) {
+        return id === warehouse.id ? warehouse : undefined;
+      },
+      async resolveWarehouse() { return undefined; },
+      async listProjects() { return []; },
+    };
+    const setupFailure = new Error('server options failed to prepare');
+    const serverOptions = {
+      logger() {},
+      get scanPlanning() { throw setupFailure; },
+    };
+
+    const originalSQLiteOpen = Object.getOwnPropertyDescriptor(
+      SQLiteCatalog,
+      'open',
+    );
+    let sqliteCloseCalls = 0;
+    Object.defineProperty(SQLiteCatalog, 'open', {
+      configurable: true,
+      value: async (_database, options) => ({
+        name: options.name,
+        warehouse: options.warehouse,
+        async close() { sqliteCloseCalls += 1; },
+      }),
+    });
+    try {
+      const sqliteResolver = createSQLiteWarehouseResolver({
+        registry,
+        database: join(directory, 'dynamic.sqlite'),
+        busyTimeoutMs: 500,
+        fileIO: localFileIO,
+        serverOptions,
+        authorizationManagement: false,
+        async assertStorageLocation() {},
+      });
+      const sqliteResolution = await sqliteResolver(warehouse.id);
+      assert.ok(sqliteResolution);
+      await assert.rejects(sqliteResolution.load(), (error) =>
+        error === setupFailure);
+      assert.equal(sqliteCloseCalls, 1);
+    } finally {
+      if (originalSQLiteOpen) {
+        Object.defineProperty(SQLiteCatalog, 'open', originalSQLiteOpen);
+      } else {
+        Reflect.deleteProperty(SQLiteCatalog, 'open');
+      }
+    }
+
+    const originalPostgreSQLOpen = Object.getOwnPropertyDescriptor(
+      PostgreSQLCatalog,
+      'open',
+    );
+    Object.defineProperty(PostgreSQLCatalog, 'open', {
+      configurable: true,
+      value: async (_pool, options) => ({
+        name: options.name,
+        warehouse: options.warehouse,
+      }),
+    });
+    try {
+      const postgresResolver = createPostgreSQLWarehouseResolver({
+        registry,
+        pool: {
+          async query() { throw new Error('cache database unavailable'); },
+          async connect() { throw new Error('database unavailable'); },
+        },
+        lockScope: new AsyncLocalStorage(),
+        fileIO: localFileIO,
+        serverOptions,
+        authorizationManagement: false,
+        async assertStorageLocation() {},
+      });
+      const postgresResolution = await postgresResolver(warehouse.id);
+      assert.ok(postgresResolution);
+      await assert.rejects(postgresResolution.load(), (error) =>
+        error === setupFailure);
+    } finally {
+      if (originalPostgreSQLOpen) {
+        Object.defineProperty(
+          PostgreSQLCatalog,
+          'open',
+          originalPostgreSQLOpen,
+        );
+      } else {
+        Reflect.deleteProperty(PostgreSQLCatalog, 'open');
+      }
+    }
+  });

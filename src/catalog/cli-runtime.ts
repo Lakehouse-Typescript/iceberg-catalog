@@ -15,11 +15,12 @@ import { localFileIO } from 'iceberg-typescript/storage';
 import type { WritableFileIO } from 'iceberg-typescript/storage';
 import type {
   PostgreSQLPool,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import type {
   Authenticate,
   Authorize,
   CatalogFileIO,
+  CatalogManagementAuthorizer,
   CatalogMetricsReporter,
   CatalogStorageCredentialVendor,
   CatalogStorageRequestSigner,
@@ -46,6 +47,10 @@ export interface IcebergCatalogCliExtension {
   ) => WritableFileIO & CatalogFileIO | Promise<WritableFileIO & CatalogFileIO>;
   authenticate?: Authenticate;
   authorize?: Authorize;
+  /** Approves management actions after catalog read/write authorization. */
+  authorizationManagement?: {
+    authorize: CatalogManagementAuthorizer;
+  };
   logger?: ServerLogger;
   loadStorageCredentials?: CatalogStorageCredentialVendor;
   signStorageRequest?: CatalogStorageRequestSigner;
@@ -60,6 +65,10 @@ export interface CliExtensionContext {
   warehouses: readonly CliWarehouse[];
 }
 
+type CliExtensionFactory = (
+  context: CliExtensionContext,
+) => unknown;
+
 export async function loadCliExtension(
   modulePath: string | undefined,
   context: CliExtensionContext,
@@ -71,18 +80,18 @@ export async function loadCliExtension(
   const loaded: unknown = await import(moduleUrl);
   if (!isRecord(loaded)) {
     throw new IcebergError(
-      'INVALID_ARGUMENT', 'ICEBERG_CONFIG_MODULE must export a config object',
+      'INVALID_ARGUMENT', 'CLI config module must export an object',
     );
   }
   const factory = loaded.default ?? loaded.configure;
-  if (typeof factory !== 'function' && !isRecord(factory)) {
+  if (!isCliExtensionFactory(factory) && !isRecord(factory)) {
     throw new IcebergError(
       'INVALID_ARGUMENT',
       'ICEBERG_CONFIG_MODULE must default-export a config object or factory',
     );
   }
-  const configured: unknown = typeof factory === 'function'
-    ? await Reflect.apply(factory, undefined, [context])
+  const configured: unknown = isCliExtensionFactory(factory)
+    ? await factory(context)
     : factory;
   if (!isCliExtension(configured)) {
     throw new IcebergError(
@@ -90,6 +99,12 @@ export async function loadCliExtension(
     );
   }
   return configured;
+}
+
+function isCliExtensionFactory(
+  value: unknown,
+): value is CliExtensionFactory {
+  return typeof value === 'function';
 }
 
 function isCliExtension(
@@ -108,9 +123,15 @@ function isCliExtension(
     'reportMetrics',
     'close',
   ];
+  const authorizationManagement = value.authorizationManagement;
+  const validAuthorizationManagement =
+    authorizationManagement === undefined ||
+    (isRecord(authorizationManagement) &&
+      typeof authorizationManagement.authorize === 'function');
   return optionalFunctions.every((name) =>
     value[name] === undefined || typeof value[name] === 'function'
   ) && (value.fileIO === undefined || isWritableCatalogFileIO(value.fileIO)) &&
+    validAuthorizationManagement &&
     (value.meterProvider === undefined || isMeterProvider(value.meterProvider));
 }
 
@@ -359,7 +380,7 @@ function createR2Adapter(
     io = createR2FileIO({ s3Endpoint: endpoint, credentials });
   } else {
     throw new IcebergError(
-      'INVALID_ARGUMENT', 'R2 requires an account or endpoint',
+      'INVALID_ARGUMENT', 'R2 requires an account ID or S3 endpoint',
     );
   }
   closeMethods.add(() => io.destroy());

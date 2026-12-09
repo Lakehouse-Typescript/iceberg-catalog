@@ -2,9 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   PostgreSQLCatalog,
   SQLiteCatalog,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import { IcebergError } from 'iceberg-typescript';
-import type { PostgreSQLPool } from 'iceberg-typescript/sql';
+import type { PostgreSQLPool } from 'iceberg-typescript/catalog-sql';
 import * as icebergMaintenance from 'iceberg-typescript/maintenance';
 import type {
   CatalogMaintenanceWorkerCatalog,

@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { compareKeyParts } from '../../shared/key-order.js';
 import { LruMap } from '../../shared/lru-map.js';
 import { filterAuthorized } from '../access-control.js';
-import type { Namespace, TableIdentifier } from 'iceberg-typescript/sql';
+import type { Namespace, TableIdentifier } from
+  'iceberg-typescript/catalog-sql';
 import type {
   CatalogPage,
   CatalogPageRequest,
@@ -174,23 +175,18 @@ function readPageRequest(
   url: URL,
   limits: CatalogRestLimits | undefined,
 ): PageRequest | undefined {
-  const hasToken = url.searchParams.has('pageToken') ||
-    url.searchParams.has('page-token');
-  const hasSize = url.searchParams.has('pageSize') ||
-    url.searchParams.has('page-size');
   const sizeValue = url.searchParams.has('pageSize')
     ? url.searchParams.get('pageSize')
     : url.searchParams.get('page-size');
-  if (!hasToken) {
-    if (hasSize) {
-      return { token: '', size: pageSize(sizeValue, limits) };
-    }
+  const size = pageSize(sizeValue, limits);
+  if (!url.searchParams.has('pageToken') &&
+    !url.searchParams.has('page-token')) {
     return;
   }
   const token = url.searchParams.has('pageToken')
     ? url.searchParams.get('pageToken')
     : url.searchParams.get('page-token');
-  return { token, size: pageSize(sizeValue, limits) };
+  return { token, size };
 }
 
 function sortedSnapshot<T>(

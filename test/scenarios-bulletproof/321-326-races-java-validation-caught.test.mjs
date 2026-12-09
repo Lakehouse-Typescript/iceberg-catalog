@@ -621,7 +621,7 @@ test('325 Idempotency-Key retries replay the first answer', async (t) => {
   assert.equal(first.status, 504);
   const retried = await send('INSERT INTO facts VALUES (42)');
   assert.equal(retried.status, 200);
-  assert.equal((await retried.json()).rowsAffected.value, '1');
+  assert.equal((await retried.json()).rowsWritten.value, '1');
   assert.deepEqual(await lake.rows('SELECT n FROM facts', sql), [[42]]);
   const reused = await send('INSERT INTO facts VALUES (43)');
   assert.ok(reused.status >= 400 && reused.status < 500, `${reused.status}`);

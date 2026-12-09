@@ -8,7 +8,6 @@ import { validateAuthorizationManagementStores } from
 
 const serverOptionNames: readonly string[] = [
   'catalog',
-  'delegatedRestCatalog',
   'sqlCatalog',
   'prefix',
   'authenticate',

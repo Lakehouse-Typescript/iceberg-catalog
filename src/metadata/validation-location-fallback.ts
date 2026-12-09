@@ -1,6 +1,6 @@
 import { IcebergError } from 'iceberg-typescript';
 import type { TableIdentifier, TableStoragePlacement } from
-  'iceberg-typescript/sql';
+  'iceberg-typescript/catalog-sql';
 import { sameIdentifier } from '../catalog/identifier-utils.js';
 import type { CatalogTableLocation } from '../catalog/types.js';
 import { isLocationWithin, locationsOverlap } from '../catalog/locations.js';

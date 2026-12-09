@@ -144,6 +144,39 @@ test('decodes offset timestamps with the formatting marker', () => {
   }
 });
 
+test('decodes expanded Gregorian dates and rejects duplicate map keys', () => {
+  assert.deepEqual(decodeSqlValue({
+    $type: 'date',
+    value: '+010000-01-01',
+  }), { kind: 'date', day: 2_932_897 });
+  assert.deepEqual(decodeSqlValue({
+    $type: 'date',
+    value: '-000001-12-31',
+  }), { kind: 'date', day: -719_529 });
+  assert.deepEqual(decodeSqlValue({
+    $type: 'date',
+    value: '+010000-02-29',
+  }), { kind: 'date', day: 2_932_956 });
+
+  for (const value of [
+    '+009999-01-01',
+    '-000000-01-01',
+    '+010000-13-01',
+    '+010000-02-30',
+    '+999999999999999-01-01',
+  ]) {
+    assert.throws(
+      () => decodeSqlValue({ $type: 'date', value }),
+      { status: 400 },
+    );
+  }
+
+  assert.throws(() => decodeSqlValue({
+    $type: 'map',
+    entries: [[1, 'first'], [1, 'second']],
+  }), { status: 400, message: 'Duplicate map key in SQL parameter' });
+});
+
 test('encodes structured SQL values and preserves unmatched record shapes', () => {
   const decimalValue = encodeSqlValue({
     kind: 'decimal',
@@ -215,7 +248,10 @@ test('rejects malformed tagged and record SQL parameters', () => {
     { $type: 'binary', base64: '@@==' },
     { $type: 'bigint', value: '01' },
     { $type: 'bigint', value: '1', extra: true },
+    { $type: 'bigint', value: '9223372036854775808' },
+    { $type: 'bigint', value: '-9223372036854775809' },
     { $type: 'date', value: 1 },
+    { $type: 'date', value: 'not-a-date' },
     { $type: 'date', value: '1970-01-01', extra: true },
     { $type: 'decimal', value: 1 },
     { $type: 'decimal', value: 'not-a-decimal' },

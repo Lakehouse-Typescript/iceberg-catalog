@@ -1,12 +1,4 @@
-import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { ValidationContext } from './validation-context.js';
-import { canonicalStoragePath } from './validation-support.js';
-import { localPath as storageLocalPath } from '../catalog/storage-location.js';
-
-const watchedPathIndexes = new WeakMap<
-  ValidationContext,
-  Map<string, Map<string, Set<string>>>
->();
 const watchedPathPruneCounts = new WeakMap<
   ValidationContext,
   Map<string, number>
@@ -61,69 +53,8 @@ export function shouldPruneWatchedPaths(
   return true;
 }
 
-export function getWatchedPathIndex(
-  context: ValidationContext,
-  key: string,
-): Map<string, Set<string>> {
-  let indexes = watchedPathIndexes.get(context);
-  if (!indexes) {
-    indexes = new Map();
-    watchedPathIndexes.set(context, indexes);
-  }
-  let index = indexes.get(key);
-  if (!index) {
-    index = new Map();
-    indexes.set(key, index);
-  }
-  return index;
-}
-
-export function addWatchedPathToIndex(
-  index: Map<string, Set<string>>,
-  rootPath: string | undefined,
-  dependency: string,
-): void {
-  if (!rootPath) {
-    return;
-  }
-  const root = resolve(rootPath);
-  const local = storageLocalPath(dependency);
-  if (!local) {
-    return;
-  }
-  const localPath = resolve(local);
-  const relativePath = relative(root, localPath);
-  if (
-    relativePath === '..' || relativePath.startsWith(`..${sep}`) ||
-    isAbsolute(relativePath)
-  ) {
-    return;
-  }
-  let indexedPath = root;
-  addIndexedDependency(index, indexedPath, dependency);
-  for (const segment of relativePath.split(sep).filter(Boolean)) {
-    indexedPath = resolve(indexedPath, segment);
-    addIndexedDependency(index, indexedPath, dependency);
-  }
-}
-
 export function disposeValidationWatchIndexes(
   context: ValidationContext,
 ): void {
-  watchedPathIndexes.delete(context);
   watchedPathPruneCounts.delete(context);
-}
-
-function addIndexedDependency(
-  index: Map<string, Set<string>>,
-  path: string,
-  dependency: string,
-): void {
-  const key = canonicalStoragePath(path);
-  let dependencies = index.get(key);
-  if (!dependencies) {
-    dependencies = new Set();
-    index.set(key, dependencies);
-  }
-  dependencies.add(dependency);
 }

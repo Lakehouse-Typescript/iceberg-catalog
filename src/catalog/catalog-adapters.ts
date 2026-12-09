@@ -3,7 +3,7 @@ import type {
   PostgreSQLCatalog,
   SQLiteCatalog,
   TableIdentifier,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import type { WritableFileIO } from 'iceberg-typescript/storage';
 import type {
   IcebergLocalCatalog,

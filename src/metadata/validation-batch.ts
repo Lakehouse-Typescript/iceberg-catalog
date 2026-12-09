@@ -370,13 +370,15 @@ function getCompleteBatchDependencies(
     }
     const manifestList = snapshot['manifest-list'];
     if (typeof manifestList === 'string') {
-      if (!addManifestListDependencies(
-        readPaths,
-        root,
-        manifestList,
-        manifestListBytes,
-      )) {
+      const key = canonicalStoragePath(
+        resolveTableLocation(root, manifestList),
+      );
+      const bytes = manifestListBytes.get(key);
+      if (bytes === undefined) {
         return;
+      }
+      for (const manifest of readManifestList(bytes)) {
+        readPaths.add(resolveTableLocation(root, manifest.path));
       }
     } else {
       for (const path of snapshot.manifests ?? []) {
@@ -385,25 +387,4 @@ function getCompleteBatchDependencies(
     }
   }
   return readPaths;
-}
-
-function addManifestListDependencies(
-  paths: Set<string>,
-  root: string,
-  manifestList: string,
-  bytesByPath: ReadonlyMap<string, Uint8Array>,
-): boolean {
-  const key = canonicalStoragePath(resolveTableLocation(root, manifestList));
-  const bytes = bytesByPath.get(key);
-  if (!bytes) {
-    return false;
-  }
-  try {
-    for (const manifest of readManifestList(bytes)) {
-      paths.add(resolveTableLocation(root, manifest.path));
-    }
-  } catch {
-    return false;
-  }
-  return true;
 }

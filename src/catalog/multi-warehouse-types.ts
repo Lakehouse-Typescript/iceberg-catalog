@@ -1,5 +1,5 @@
 import type { WritableFileIO } from 'iceberg-typescript';
-import type { PostgreSQLPool } from 'iceberg-typescript/sql';
+import type { PostgreSQLPool } from 'iceberg-typescript/catalog-sql';
 import type { BuiltInCatalogServerOptions } from './server-types.js';
 import type {
   CatalogFileIO,

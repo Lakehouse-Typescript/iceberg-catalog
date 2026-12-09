@@ -5,6 +5,7 @@ import { createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { Pool } from 'pg';
 import { localFileIO } from 'iceberg-typescript/storage';
 import {
   createCliFileIORuntime,
@@ -544,6 +545,21 @@ test('loads static and factory CLI extensions and rejects invalid exports', asyn
   const staticConfig = await loadCliExtension(staticModule, context);
   assert.equal(typeof staticConfig.authorize, 'function');
 
+  const authorizationManagementModule = join(
+    directory,
+    'authorization-management.mjs',
+  );
+  await writeFile(authorizationManagementModule,
+    'export default { authorizationManagement: { authorize() {} } };');
+  const authorizationManagementConfig = await loadCliExtension(
+    authorizationManagementModule,
+    context,
+  );
+  assert.equal(
+    typeof authorizationManagementConfig.authorizationManagement.authorize,
+    'function',
+  );
+
   const factoryModule = join(directory, 'factory.mjs');
   await writeFile(
     factoryModule,
@@ -588,6 +604,17 @@ test('loads static and factory CLI extensions and rejects invalid exports', asyn
   );
   await assert.rejects(
     loadCliExtension(invalidMeterProvider, context),
+    { icebergCode: 'INVALID_ARGUMENT' },
+  );
+
+  const invalidAuthorizationManagement = join(
+    directory,
+    'invalid-authorization-management.mjs',
+  );
+  await writeFile(invalidAuthorizationManagement,
+    'export default { authorizationManagement: { authorize: true } };');
+  await assert.rejects(
+    loadCliExtension(invalidAuthorizationManagement, context),
     { icebergCode: 'INVALID_ARGUMENT' },
   );
 });
@@ -944,6 +971,97 @@ test('routes and closes CLI storage and metrics adapters', async () => {
   assert.equal(prometheusMetrics.endpoint,
     `http://127.0.0.1:${port}/metrics`);
   await prometheusMetrics.close();
+});
+
+test('forwards PostgreSQL pool and client queries and logs client errors', async () => {
+  const prototype = Pool.prototype;
+  const originalMethods = {
+    query: prototype.query,
+    connect: prototype.connect,
+    end: prototype.end,
+    on: prototype.on,
+  };
+  const calls = [];
+  let handlePoolError;
+  let stderr = '';
+  const originalWrite = process.stderr.write;
+  const client = {
+    async query(...args) {
+      calls.push(['client.query', ...args]);
+      return { rows: [] };
+    },
+    release(destroy) {
+      calls.push(['client.release', destroy]);
+    },
+  };
+  try {
+    prototype.query = async function (...args) {
+      calls.push(['pool.query', ...args]);
+      return { rows: [] };
+    };
+    prototype.connect = async function () {
+      calls.push(['pool.connect']);
+      return client;
+    };
+    prototype.end = async function () {
+      calls.push(['pool.end']);
+    };
+    prototype.on = function (event, listener) {
+      if (event === 'error') {
+        handlePoolError = listener;
+      }
+      return originalMethods.on.call(this, event, listener);
+    };
+    process.stderr.write = (chunk) => {
+      stderr += chunk;
+      return true;
+    };
+
+    const adapter = createPostgreSQLPool(
+      'postgresql://127.0.0.1/catalog',
+    );
+    await adapter.pool.query('pool sql', [1]);
+    await adapter.pool.queryNamed('pool named', 'select $1', [2]);
+    await adapter.pool.queryNamed('pool unnamed', 'select 1');
+    const connection = await adapter.pool.connect();
+    await connection.query('client sql', [3]);
+    await connection.queryNamed('client named', 'select $1', [4]);
+    await connection.queryNamed('client unnamed', 'select 1');
+    connection.release(true);
+    handlePoolError(new Error('client disconnected'));
+    handlePoolError(Object.assign(new Error('client reset'), {
+      code: 'ECONNRESET',
+    }));
+    await adapter.close();
+
+    assert.deepEqual(calls, [
+      ['pool.query', 'pool sql', [1]],
+      ['pool.query', {
+        name: 'pool named',
+        text: 'select $1',
+        values: [2],
+      }],
+      ['pool.query', { name: 'pool unnamed', text: 'select 1' }],
+      ['pool.connect'],
+      ['client.query', 'client sql', [3]],
+      ['client.query', {
+        name: 'client named',
+        text: 'select $1',
+        values: [4],
+      }],
+      ['client.query', { name: 'client unnamed', text: 'select 1' }],
+      ['client.release', true],
+      ['pool.end'],
+    ]);
+    assert.match(stderr, /PostgreSQL pool client error\n/u);
+    assert.match(stderr, /PostgreSQL pool client error \(ECONNRESET\)/u);
+  } finally {
+    prototype.query = originalMethods.query;
+    prototype.connect = originalMethods.connect;
+    prototype.end = originalMethods.end;
+    prototype.on = originalMethods.on;
+    process.stderr.write = originalWrite;
+  }
 });
 
 test('selects CLI credential vendors and consolidates their cleanup cases', async () => {

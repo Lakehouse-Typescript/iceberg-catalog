@@ -15,22 +15,17 @@ type CatalogServerBaseOptions = Omit<
 >;
 
 export function assertBuiltInCatalogAdapters(options: object): void {
-  for (const key of ['delegatedRestCatalog', 'sqlCatalog']) {
-    if (Object.hasOwn(options, key)) {
-      throw new TypeError(
-        'Use createIcebergServer() or createIcebergMultiWarehouseServer() ' +
-          'to set ' + key,
-      );
-    }
+  if (Object.hasOwn(options, 'sqlCatalog')) {
+    throw new TypeError(
+      'Use createIcebergServer() or createIcebergMultiWarehouseServer() ' +
+        'to set sqlCatalog',
+    );
   }
 }
 
-type ServerCatalog = LocalCatalog &
-  NonNullable<IcebergServerOptions['delegatedRestCatalog']>;
-
-interface CatalogServerOptionValues<Catalog extends ServerCatalog> {
+interface CatalogServerOptionValues {
   authorizationManagement: IcebergServerOptions['authorizationManagement'];
-  catalog: Catalog;
+  catalog: LocalCatalog;
   fileIO: WritableFileIO & NonNullable<IcebergServerOptions['fileIO']>;
   snapshotValidationCache: IcebergServerOptions['snapshotValidationCache'];
   routeOptions?: Partial<Pick<
@@ -42,9 +37,9 @@ interface CatalogServerOptionValues<Catalog extends ServerCatalog> {
   >>;
 }
 
-export function createCatalogServerOptions<Catalog extends ServerCatalog>(
+export function createCatalogServerOptions(
   serverOptions: CatalogServerBaseOptions,
-  values: CatalogServerOptionValues<Catalog>,
+  values: CatalogServerOptionValues,
 ): IcebergServerOptions {
   return {
     ...serverOptions,
@@ -53,7 +48,6 @@ export function createCatalogServerOptions<Catalog extends ServerCatalog>(
     }),
     scanPlanning: serverOptions.scanPlanning ?? {},
     catalog: scopedPurgeBackend(values.catalog, values.fileIO),
-    delegatedRestCatalog: values.catalog,
     fileIO: values.fileIO,
     ...(values.snapshotValidationCache && {
       snapshotValidationCache: values.snapshotValidationCache,

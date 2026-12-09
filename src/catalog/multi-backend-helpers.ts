@@ -4,8 +4,8 @@ import type { WritableFileIO } from 'iceberg-typescript';
 import {
   PostgreSQLCatalog,
   SQLiteCatalog,
-} from 'iceberg-typescript/sql';
-import type { PostgreSQLPool } from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
+import type { PostgreSQLPool } from 'iceberg-typescript/catalog-sql';
 import type {
   CatalogFileIO,
 } from './types.js';

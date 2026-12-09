@@ -17,7 +17,7 @@ import type {
   IcebergCatalogProject,
   IcebergCatalogRegistry,
   IcebergCatalogWarehouse,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import type { CatalogPrincipal } from './types.js';
 
 export interface CatalogRegistryProject extends IcebergCatalogProject {}

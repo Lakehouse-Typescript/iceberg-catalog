@@ -32,7 +32,6 @@ export type {
   CatalogAuditPrincipalResolver,
   CatalogAuthorizationManagementOptions,
   CatalogAwaitable,
-  CatalogDelegatedRestCatalog,
   CatalogFetchRequestHandler,
   CatalogFetchRequestOptions,
   CatalogHttpLimits,

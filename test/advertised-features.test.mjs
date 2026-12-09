@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import {
   createAuthorizationManagementStoreFixtures,
@@ -10,10 +11,12 @@ import {
 import {
   PostgreSQLCatalog,
   SQLiteCatalog,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
+import { createIcebergRestHandler } from 'iceberg-typescript/server';
 import { localFileIO } from 'iceberg-typescript/storage';
 import {
   bearerToken,
+  createIcebergServer,
   createSQLiteCatalogServer,
   createSQLiteMultiWarehouseServer,
   createPostgreSQLMultiWarehouseServer,
@@ -26,6 +29,68 @@ import {
 } from '../dist/catalog/rest/metrics-report.js';
 
 const token = 'advertised-features-test-token-0123456789abcdef0123456789';
+
+test('both REST servers advertise the same endpoints and page namespaces',
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'iceberg-rest-contract-'));
+    const database = join(directory, 'catalog.sqlite');
+    const catalog = await SQLiteCatalog.open(database, {
+      warehouse: join(directory, 'warehouse'),
+    });
+    const prefix = 'tenant';
+    const standalone = createIcebergRestHandler(catalog, {
+      prefix,
+      allowUnauthenticated: true,
+    });
+    const service = createIcebergServer({
+      catalog,
+      prefix,
+      authenticate: bearerToken(token),
+      scanPlanning: {},
+      logger: () => {},
+    });
+    t.after(async () => {
+      await service.close();
+      catalog.close();
+      await rm(directory, { recursive: true, force: true });
+    });
+    await catalog.createNamespace(['alpha']);
+    await catalog.createNamespace(['beta']);
+    const endpointLists = [];
+    for (const fetch of [standalone, (request) => service.fetch(request)]) {
+      const get = async (path) => {
+        const response = await fetch(new Request(
+          new URL(path, 'http://127.0.0.1'),
+          { headers: { authorization: `Bearer ${token}` } },
+        ));
+        const body = await response.json();
+        assert.equal(response.status, 200, JSON.stringify(body));
+        return body;
+      };
+      const config = await get('/v1/config');
+      assert.equal(config.overrides.prefix, prefix);
+      assert.ok(config.endpoints.includes(
+        'POST /v1/{prefix}/namespaces/{namespace}/register',
+      ));
+      assert.equal(new Set(config.endpoints).size, config.endpoints.length);
+      endpointLists.push(config.endpoints.toSorted());
+
+      const listing = `/v1/${prefix}/namespaces?pageSize=1`;
+      const first = await get(listing + '&pageToken=');
+      assert.deepEqual(first.namespaces, [['alpha']]);
+      assert.ok(first['next-page-token']);
+      assert.deepEqual(
+        await get(listing + '&pageToken=' +
+          encodeURIComponent(first['next-page-token'])),
+        { namespaces: [['beta']], 'next-page-token': null },
+      );
+      assert.deepEqual(await get(listing), {
+        namespaces: [['alpha'], ['beta']],
+        'next-page-token': null,
+      });
+    }
+    assert.deepEqual(endpointLists[0], endpointLists[1]);
+  });
 
 async function startServer(options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-feature-test-'));
@@ -377,6 +442,52 @@ test('rejects invalid and unsupported maintenance management requests', async (t
     ),
     { status: 404 },
   );
+});
+
+test('validates maintenance policies before calling a custom store', async () => {
+  const calls = [];
+  const route = '/management/v1/warehouse/plain/maintenance-policies';
+  const context = managementContext(route, 'PUT', {
+    name: 'plain',
+    putMaintenancePolicy(type, scope, content, options) {
+      calls.push({ type, scope, content, options });
+      return { id: 'policy', type, scope, content, updatedAt: 0 };
+    },
+  });
+  const type = 'system.data-compaction';
+  const scope = { type: 'warehouse' };
+  const applyPolicy = (content) => maintenanceManagementRoute({
+    ...context,
+    request: Object.assign(Readable.from([
+      Buffer.from(JSON.stringify({ type, scope, content })),
+    ]), {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+    }),
+    response: {
+      setHeader() {},
+      writeHead(status) { assert.equal(status, 200); },
+      end() {},
+    },
+  });
+
+  const content = { version: '1', enabled: true };
+  await assert.rejects(applyPolicy({
+    ...content,
+    config: { 'misspelled-setting': 3 },
+  }), {
+    icebergCode: 'INVALID_ARGUMENT',
+    message: 'Unknown maintenance policy setting misspelled-setting',
+  });
+  assert.equal(calls.length, 0);
+
+  assert.equal(await applyPolicy(content), true);
+  assert.deepEqual(calls, [{
+    type,
+    scope,
+    content: { ...content, config: {} },
+    options: { signal: context.signal },
+  }]);
 });
 
 test('denies maintenance management when its callback is missing', async (t) => {

@@ -1,5 +1,4 @@
 import type { WritableFileIO } from 'iceberg-typescript';
-import type { IcebergRestServerCatalog } from 'iceberg-typescript/server';
 import type { SqlLimits } from 'iceberg-sql';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type {
@@ -72,18 +71,8 @@ export interface CatalogServerLimits {
   metadata?: CatalogMetadataLimits;
 }
 
-/** Iceberg REST catalog capability accepted by delegated REST routes. */
-export type CatalogDelegatedRestCatalog =
-  | IcebergRestServerCatalog
-  | (
-    Omit<IcebergRestServerCatalog, 'listNamespaces' | 'dropTable'> &
-      Pick<IcebergCatalogBackend, 'listNamespaces' | 'dropTable'>
-  );
-
 export interface IcebergServerOptions {
   catalog: IcebergCatalogBackend;
-  /** Catalog used to delegate REST scan, credential, and signing routes. */
-  delegatedRestCatalog?: CatalogDelegatedRestCatalog;
   sqlCatalog?: CatalogSqlCatalog;
   prefix?: string;
   authenticate: Authenticate;
@@ -130,7 +119,7 @@ export interface IcebergServerOptions {
 
 export type BuiltInCatalogServerOptions = Omit<
   IcebergServerOptions,
-  'catalog' | 'closeCatalog' | 'delegatedRestCatalog' | 'sqlCatalog'
+  'catalog' | 'closeCatalog' | 'sqlCatalog'
 >;
 
 export interface SQLiteCatalogServerOptions
@@ -146,7 +135,7 @@ export interface SQLiteCatalogServerOptions
 
 export interface PostgreSQLCatalogServerOptions
   extends BuiltInCatalogServerOptions {
-  pool: import('iceberg-typescript/sql').PostgreSQLPool;
+  pool: import('iceberg-typescript/catalog-sql').PostgreSQLPool;
   warehouse: string | URL;
   fileIO?: WritableFileIO & CatalogFileIO;
   name?: string;

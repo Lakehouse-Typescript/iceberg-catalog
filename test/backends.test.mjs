@@ -7,8 +7,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import * as icebergSql from 'iceberg-typescript/sql';
-import { PostgreSQLCatalog } from 'iceberg-typescript/sql';
+import * as icebergSql from 'iceberg-typescript/catalog-sql';
+import { PostgreSQLCatalog } from 'iceberg-typescript/catalog-sql';
 import { localFileIO } from 'iceberg-typescript/storage';
 import { awaitWithSignal } from '../dist/shared/async-utils.js';
 import {
@@ -16,10 +16,12 @@ import {
   sqlCatalogAdapter,
 } from '../dist/catalog/catalog-adapters.js';
 import {
+  createPostgreSQLCatalogLocationLocks,
   postgreSQLLocationLock,
   postgreSQLLocationLockSet,
   scopedPostgreSQLPool,
   wrapPostgreSQLLocationLock,
+  wrapPostgreSQLLocationLockSet,
 } from '../dist/catalog/postgres-location-lock.js';
 import { runWithCatalogChangeEventContext } from
   '../dist/catalog/server/change-event-context.js';
@@ -36,13 +38,18 @@ import {
 } from '../dist/index.js';
 import { bearerToken } from '../dist/catalog/auth.js';
 import {
+  isWarehouseManagementActionRequest,
   isValidWarehouseRouteId,
   routeIdForRequest,
   validateWarehouseConfigSelection,
+  warehouseManagementActionReference,
+  warehouseReferenceForRequest,
 } from '../dist/catalog/server/warehouse-routing.js';
 import {
+  backendValidatesTableLocationOverlaps,
   backendValidatesTableMetadata,
   inheritBackendTableMetadataValidation,
+  markBackendTableLocationOverlapValidation,
   markBackendTableMetadataValidation,
 } from '../dist/catalog/backend-validation.js';
 import {
@@ -411,6 +418,54 @@ test('routes multi-warehouse requests and validates config selections', () => {
     { status: 400 },
   );
 
+  const request = (url, method = 'GET') => ({ url, method });
+  assert.equal(warehouseReferenceForRequest(
+    request('/v1/config?warehouse=alpha'),
+  ), 'alpha');
+  assert.equal(warehouseReferenceForRequest(
+    request('/v1/config?warehouse=alpha&warehouse=beta'),
+  ), undefined);
+  assert.equal(warehouseReferenceForRequest(
+    request('/v1/alpha/namespaces'),
+  ), 'alpha');
+  assert.equal(warehouseReferenceForRequest(
+    request('/v1/namespaces/analytics'),
+  ), undefined);
+  assert.equal(warehouseReferenceForRequest(
+    request('/management/v1/catalog/catalog%20alpha/audit-events'),
+  ), 'catalog alpha');
+  assert.equal(warehouseReferenceForRequest(
+    request('/management/v1/audit-events?catalogId=catalog%20alpha'),
+  ), 'catalog alpha');
+  assert.equal(warehouseReferenceForRequest(
+    request('/management/v1/audit-events?catalogId=alpha&catalogId=beta'),
+  ), undefined);
+  assert.equal(warehouseReferenceForRequest(
+    request('/management/v1/warehouse/warehouse%20one/tables'),
+  ), 'warehouse one');
+  assert.equal(warehouseReferenceForRequest(request('http://[')), undefined);
+
+  const actionRequest = request(
+    '/management/v1/warehouse/warehouse%20one/activate',
+    'POST',
+  );
+  assert.equal(isWarehouseManagementActionRequest(actionRequest), true);
+  assert.equal(
+    warehouseManagementActionReference(actionRequest),
+    'warehouse one',
+  );
+  assert.equal(isWarehouseManagementActionRequest(
+    request('/management/v1/warehouse/warehouse%20one/tables'),
+  ), false);
+  assert.equal(isWarehouseManagementActionRequest(request('http://[')), false);
+  assert.equal(warehouseManagementActionReference(request(
+    '/management/v1/warehouse/warehouse%20one/activate',
+  )), undefined);
+  assert.equal(warehouseManagementActionReference(request(
+    '/management/v1/warehouse/%ZZ/activate',
+    'POST',
+  )), undefined);
+
   assert.equal(isValidWarehouseRouteId('catalog-1'), true);
   assert.equal(isValidWarehouseRouteId(''), false);
   assert.equal(isValidWarehouseRouteId('../catalog'), false);
@@ -448,6 +503,11 @@ test('routes multi-warehouse requests and validates config selections', () => {
     selected,
     { method: 'POST' },
     new URL('http://catalog/v1/config?warehouse=default'),
+  );
+  validateWarehouseConfigSelection(
+    { ...selected, registryManaged: true },
+    { method: 'GET' },
+    new URL('http://catalog/v1/config?warehouse=other'),
   );
 });
 
@@ -491,13 +551,14 @@ test('built-in catalog factories reject custom adapter options', async () => {
     createPostgreSQLMultiWarehouseServer,
   ];
   for (const createServer of factories) {
-    for (const key of ['delegatedRestCatalog', 'sqlCatalog']) {
-      await assert.rejects(createServer({ database: ':memory:', [key]: {} }), {
+    await assert.rejects(
+      createServer({ database: ':memory:', sqlCatalog: {} }),
+      {
         name: 'TypeError',
         message: 'Use createIcebergServer() or ' +
-          'createIcebergMultiWarehouseServer() to set ' + key,
-      });
-    }
+          'createIcebergMultiWarehouseServer() to set sqlCatalog',
+      },
+    );
   }
 });
 
@@ -772,27 +833,69 @@ test('routes PostgreSQL pool calls through the active lock scope', async () => {
 test('adapts local SQL tables and scopes table purges', async () => {
   const calls = [];
   const transactionAppends = [];
+  const validStatistics = {
+    'snapshot-id': 1n,
+    'blob-metadata': [{
+      type: 'apache-datasketches',
+      'snapshot-id': 1n,
+      'sequence-number': 1n,
+      fields: [1],
+      properties: { format: 'parquet' },
+    }],
+  };
   const fileIO = {
     async read() {
       return new Uint8Array();
     },
   };
   const tableMethods = new Set([
-    'append', 'replacePartitions', 'deleteWhere', 'updateWhere', 'mergeInto',
+    'append', 'replacePartitions', 'deleteWhere', 'deletePositions',
+    'updateWhere', 'mergeInto', 'removeOrphanFiles',
     'updateSchema', 'updateProperties', 'updateConstraints',
     'validateConstraints', 'upgrade', 'updatePartitionSpec', 'createRef',
+    'removeRef',
     'fastForwardBranch', 'rollback', 'rollbackToTime', 'compact',
     'rewriteManifests', 'expireSnapshots',
   ]);
   const table = new Proxy({
     schema: { type: 'struct' },
-    metadata: { location: '/warehouse/analytics/events' },
+    metadata: {
+      location: '/warehouse/analytics/events',
+      statistics: [
+        validStatistics,
+        null,
+        'invalid',
+        { 'snapshot-id': 'invalid' },
+        { 'snapshot-id': 1, 'blob-metadata': 'invalid' },
+        { 'snapshot-id': 1, 'blob-metadata': [null] },
+        { 'snapshot-id': 1, 'blob-metadata': [{ type: 1 }] },
+        { 'snapshot-id': 1, 'blob-metadata': [{ fields: ['invalid'] }] },
+        {
+          'snapshot-id': 1,
+          'blob-metadata': [{ properties: { format: 1 } }],
+        },
+      ],
+    },
     metadataLocation: new URL('file:///warehouse/analytics/metadata.json'),
     exactColumnPredicates: true,
     supportsUnmatchedNullMergeKeys: false,
     async *scanColumns(options) {
       calls.push(['scanColumns', options, this.io !== fileIO]);
       yield { id: 1 };
+    },
+    async *scanAppends(options) {
+      calls.push(['scanAppends', options]);
+      yield { snapshotId: 1n };
+    },
+    async *scanChanges(options) {
+      calls.push(['scanChanges', options]);
+      yield {
+        row: { id: 1 },
+        type: 'insert',
+        snapshotId: 1n,
+        ordinal: 0n,
+        extra: 'removed by adapter',
+      };
     },
     async countRows(options) {
       calls.push(['countRows', options]);
@@ -830,6 +933,14 @@ test('adapts local SQL tables and scopes table purges', async () => {
       calls.push(['loadTable', id, options]);
       return table;
     },
+    async loadView(...args) {
+      calls.push(['loadView', ...args]);
+      return { view: 'loaded' };
+    },
+    async createView(...args) {
+      calls.push(['createView', ...args]);
+      return { view: 'created' };
+    },
     createNamespace(...args) {
       calls.push(['createNamespace', ...args]);
       return {};
@@ -853,6 +964,24 @@ test('adapts local SQL tables and scopes table purges', async () => {
   await adapter.listNamespaces([], { signal });
   await adapter.listTables(['analytics']);
   await adapter.createNamespace(['analytics'], { owner: 'team' }, { signal });
+  assert.equal(
+    await adapter.dropTable({ namespace: ['analytics'], name: 'old' }), false,
+  );
+  assert.equal(await adapter.dropTable(
+    { namespace: ['analytics'], name: 'purged' },
+    { purge: true, signal },
+  ), false);
+  assert.deepEqual(
+    await adapter.loadView(
+      { namespace: ['analytics'], name: 'view' }, { signal },
+    ), {
+    view: 'loaded',
+  });
+  assert.deepEqual(await adapter.createView(
+    { namespace: ['analytics'], name: 'view' },
+    { schema: { type: 'struct', fields: [] }, representations: [] },
+    { signal },
+  ), { view: 'created' });
   const schema = { type: 'struct', fields: [] };
   const definition = {
     constraints: [],
@@ -884,6 +1013,7 @@ test('adapts local SQL tables and scopes table purges', async () => {
     namespace: ['analytics'],
     name: 'events',
   }, { signal });
+  assert.deepEqual(sqlTable.metadata.statistics, [validStatistics]);
   assert.equal(
     sqlTable.metadataLocation,
     'file:///warehouse/analytics/metadata.json',
@@ -897,12 +1027,33 @@ test('adapts local SQL tables and scopes table purges', async () => {
     ref: 'main',
     asOf: 1,
     decimalRepresentation: 'string',
+    readObserver: () => {},
+    dataFileObserver: () => {},
+    metricsReporter: () => {},
+    partitionRows: true,
   })) {
     scanned.push(row);
   }
   assert.deepEqual(scanned, [{ id: 1 }]);
   assert.equal(await sqlTable.countRows(), 2);
   assert.equal(await sqlTable.countRows({ where: { id: 1 }, signal }), 2);
+  const appends = [];
+  for await (const row of sqlTable.scanAppends({ from: 1n, to: 2n, signal })) {
+    appends.push(row);
+  }
+  assert.deepEqual(appends, [{ snapshotId: 1n }]);
+  const changes = [];
+  for await (const change of sqlTable.scanChanges({
+    from: 1n, to: 2n, signal,
+  })) {
+    changes.push(change);
+  }
+  assert.deepEqual(changes, [{
+    row: { id: 1 },
+    type: 'insert',
+    snapshotId: 1n,
+    ordinal: 0n,
+  }]);
   const metadataRows = [];
   for await (const row of sqlTable.scanMetadata('snapshots', {
     snapshotId: 1n,
@@ -913,17 +1064,35 @@ test('adapts local SQL tables and scopes table purges', async () => {
     metadataRows.push(row);
   }
   assert.deepEqual(metadataRows, [{ snapshotId: 1n }]);
+  const unreadableMetadataRows = [];
+  for await (const row of sqlTable.scanMetadata('properties', { signal })) {
+    unreadableMetadataRows.push(row);
+  }
+  assert.deepEqual(unreadableMetadataRows, []);
 
   for (const method of [
-    'append', 'replacePartitions', 'deleteWhere', 'updateWhere', 'mergeInto',
+    'append', 'replacePartitions', 'deleteWhere', 'deletePositions',
+    'updateWhere', 'mergeInto',
     'updateSchema', 'updateProperties', 'validateConstraints',
-    'updatePartitionSpec', 'createRef', 'fastForwardBranch', 'rollback',
+    'updatePartitionSpec', 'createRef', 'removeRef',
+    'fastForwardBranch', 'rollback',
     'rollbackToTime', 'compact', 'rewriteManifests', 'expireSnapshots',
   ]) {
     await sqlTable[method]();
   }
+  await sqlTable.append([], { branch: 'audit', signal });
   await sqlTable.updateConstraints([]);
   await sqlTable.upgrade(2);
+  await sqlTable.removeOrphanFiles({
+    olderThan: 12n,
+    location: '/warehouse/analytics/events/data',
+    dryRun: true,
+    signal,
+  });
+  await assert.rejects(
+    () => sqlTable.removeOrphanFiles({ olderThan: 1.5 }),
+    { name: 'RangeError' },
+  );
   const aborted = new AbortController();
   aborted.abort(new Error('cancelled'));
   await assert.rejects(
@@ -935,6 +1104,16 @@ test('adapts local SQL tables and scopes table purges', async () => {
     name === 'scanColumns' && options.snapshotId === 1n && scopedIO));
   assert.ok(calls.some(([name, id, options]) =>
     name === 'loadTable' && id.name === 'events' && options.signal === signal));
+  assert.ok(calls.some(([name, id, options]) =>
+    name === 'dropTable' && id.name === 'old' && options.purge === false));
+  assert.ok(calls.some(([name, id, options]) =>
+    name === 'dropTable' && id.name === 'purged' &&
+    options.purge === true && options.fileIO === fileIO &&
+    options.signal === signal));
+  assert.ok(calls.some(([name, options]) =>
+    name === 'removeOrphanFiles' && options.olderThan === 12 &&
+    options.trustedLocation === table.metadata.location &&
+    options.signal === signal));
 
   let purgeOptions;
   const purgeCatalog = {
@@ -1130,6 +1309,95 @@ test('uses the catalog lock for an empty set and single-lock defaults', async ()
   ]);
 });
 
+test('drains scoped PostgreSQL queries and closes the lock scope', async () => {
+  const calls = [];
+  let resolveHeldQuery;
+  let notifyHeldQueryStarted;
+  const heldQueryStarted = new Promise((resolve) => {
+    notifyHeldQueryStarted = resolve;
+  });
+  const heldQuery = new Promise((resolve) => {
+    resolveHeldQuery = resolve;
+  });
+  let destroyed = false;
+  const client = {
+    async query(sql) {
+      calls.push(['client.query', sql]);
+      if (sql === 'held query') {
+        notifyHeldQueryStarted();
+        return await heldQuery;
+      }
+      if (sql === 'failed query') {
+        throw new Error('query failed');
+      }
+      return { rows: [] };
+    },
+    async queryNamed(name, sql, values) {
+      calls.push(['client.queryNamed', name, sql, values]);
+      return { rows: [] };
+    },
+    release(shouldDestroy) {
+      destroyed = shouldDestroy;
+    },
+  };
+  const pool = {
+    async query(sql) {
+      calls.push(['pool.query', sql]);
+      return { rows: [] };
+    },
+    async queryNamed(name, sql, values) {
+      calls.push(['pool.queryNamed', name, sql, values]);
+      return { rows: [] };
+    },
+    async connect() {
+      return client;
+    },
+  };
+  const scope = new AsyncLocalStorage();
+  const scopedPool = scopedPostgreSQLPool(pool, scope);
+  const lockSet = postgreSQLLocationLockSet(pool, scope, 'catalog');
+  let capturedScope;
+  let finished = false;
+  const result = lockSet(new AbortController().signal, async () => {
+    capturedScope = scope.getStore();
+    await scopedPool.query('scoped query');
+    await scopedPool.queryNamed('scoped', 'named query', [1]);
+    client.queryNamed = undefined;
+    await scopedPool.queryNamed('fallback', 'fallback named query', [2]);
+    await assert.rejects(scopedPool.query('failed query'), /query failed/u);
+    const scopedClient = await scopedPool.connect();
+    await scopedClient.queryNamed('scoped-client', 'client named query');
+    scopedClient.release(true);
+    void capturedScope.query('held query');
+    return 'complete';
+  }, [{ key: 'table', mode: 'exclusive' }]).then((value) => {
+    finished = true;
+    return value;
+  });
+
+  await heldQueryStarted;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(capturedScope.active, false);
+  assert.equal(finished, false);
+  resolveHeldQuery({ rows: [] });
+  assert.equal(await result, 'complete');
+  assert.equal(destroyed, true);
+  await assert.rejects(capturedScope.query('late query'), /no longer active/u);
+  await assert.rejects(
+    capturedScope.queryNamed('late', 'late query'),
+    /no longer active/u,
+  );
+
+  await scopedPool.query('outside query');
+  await scopedPool.queryNamed('outside', 'outside named query');
+  const outsideClient = await scopedPool.connect();
+  outsideClient.release();
+  assert.ok(calls.some(([kind, sql]) =>
+    kind === 'pool.query' && sql === 'outside query'));
+  assert.ok(calls.some(([kind, name]) =>
+    kind === 'pool.queryNamed' && name === 'outside'));
+});
+
 test('aborts while waiting for a PostgreSQL lock and releases the client', async () => {
   let destroyed;
   const client = {
@@ -1243,6 +1511,123 @@ test('uses a supplied lock wrapper and falls back to the PostgreSQL lock', async
   ]);
 });
 
+test('wraps PostgreSQL lock sets with supplied lock providers', async () => {
+  const calls = [];
+  const postgresLockSet = async (_signal, action, locks) => {
+    calls.push(['postgres', locks.map(({ key }) => key)]);
+    return await action();
+  };
+  const suppliedLock = async (_signal, action, key, mode) => {
+    calls.push(['lock', key, mode]);
+    return await action();
+  };
+  const suppliedLockSet = async (_signal, action, locks) => {
+    calls.push(['lock-set', locks.map(({ key }) => key)]);
+    return await action();
+  };
+  const signal = new AbortController().signal;
+  const locks = [
+    { key: 'first', mode: 'shared' },
+    { key: 'second', mode: 'exclusive' },
+  ];
+
+  const wrappedSet = wrapPostgreSQLLocationLockSet(
+    postgresLockSet,
+    suppliedLock,
+    suppliedLockSet,
+  );
+  assert.equal(
+    await wrappedSet(signal, async () => 'set result', locks),
+    'set result',
+  );
+  const wrappedLocks = wrapPostgreSQLLocationLockSet(
+    postgresLockSet,
+    suppliedLock,
+    undefined,
+  );
+  assert.equal(
+    await wrappedLocks(signal, async () => 'locks result', locks),
+    'locks result',
+  );
+  assert.equal(
+    await wrappedLocks(signal, async () => 'empty result', []),
+    'empty result',
+  );
+  const directSet = wrapPostgreSQLLocationLockSet(
+    postgresLockSet,
+    undefined,
+    undefined,
+  );
+  assert.equal(
+    await directSet(signal, async () => 'direct result', locks),
+    'direct result',
+  );
+
+  assert.deepEqual(calls, [
+    ['lock-set', ['first', 'second']],
+    ['postgres', ['first', 'second']],
+    ['lock', 'first', 'shared'],
+    ['lock', 'second', 'exclusive'],
+    ['postgres', ['first', 'second']],
+    ['lock', 'catalog', 'exclusive'],
+    ['postgres', []],
+    ['postgres', ['first', 'second']],
+  ]);
+});
+
+test('uses nested PostgreSQL lock providers ahead of top-level defaults', async () => {
+  const calls = [];
+  const client = {
+    async query() {
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const pool = { async connect() { return client; } };
+  const nestedLock = async (_signal, action, key, mode) => {
+    calls.push(['nested-lock', key, mode]);
+    return await action();
+  };
+  const nestedLockSet = async (_signal, action, locks) => {
+    calls.push(['nested-set', locks.map(({ key }) => key)]);
+    return await action();
+  };
+  const unusedFallback = async () => {
+    calls.push(['top-level fallback']);
+  };
+  const locks = createPostgreSQLCatalogLocationLocks(
+    pool,
+    new AsyncLocalStorage(),
+    'catalog',
+    {
+      catalogLocationLock: unusedFallback,
+      catalogLocationLockSet: unusedFallback,
+      locking: {
+        catalogLocation: nestedLock,
+        catalogLocationSet: nestedLockSet,
+      },
+    },
+  );
+  const signal = new AbortController().signal;
+
+  assert.equal(
+    await locks.catalogLocationLock(signal, async () => 'single', 'table'),
+    'single',
+  );
+  assert.equal(
+    await locks.catalogLocationLockSet(
+      signal,
+      async () => 'set',
+      [{ key: 'other', mode: 'shared' }],
+    ),
+    'set',
+  );
+  assert.deepEqual(calls, [
+    ['nested-lock', 'table', undefined],
+    ['nested-set', ['other']],
+  ]);
+});
+
 test('handles work rejection when the signal is already aborted', async () => {
   const controller = new AbortController();
   const abortReason = new Error('request already cancelled');
@@ -1290,6 +1675,22 @@ test('marks metadata-validating backends and carries that capability to wrappers
     },
   });
   assert.equal(backendValidatesTableMetadata(unreadable), false);
+});
+
+test('marks backends that validate table location overlaps', () => {
+  assert.equal(backendValidatesTableLocationOverlaps(null), false);
+  assert.equal(backendValidatesTableLocationOverlaps('backend'), false);
+  assert.equal(backendValidatesTableLocationOverlaps({}), false);
+
+  const backend = {};
+  assert.equal(markBackendTableLocationOverlapValidation(backend), backend);
+  assert.equal(backendValidatesTableLocationOverlaps(backend), true);
+  const unreadable = new Proxy({}, {
+    get() {
+      throw new Error('property access denied');
+    },
+  });
+  assert.equal(backendValidatesTableLocationOverlaps(unreadable), false);
 });
 
 test('logs persistent cache failures without letting logging break startup', () => {

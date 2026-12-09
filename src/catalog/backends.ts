@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   PostgreSQLCatalog,
   SQLiteCatalog,
-} from 'iceberg-typescript/sql';
+} from 'iceberg-typescript/catalog-sql';
 import { localFileIO } from 'iceberg-typescript/storage';
 import type {
   PostgreSQLCatalogServerOptions,

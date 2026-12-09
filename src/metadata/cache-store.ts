@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads';
 import { IcebergError } from 'iceberg-typescript';
-import type { PostgreSQLPool } from 'iceberg-typescript/sql';
+import type { PostgreSQLPool } from 'iceberg-typescript/catalog-sql';
 import { isRecord, isUnknownArray } from '../shared/value-utils.js';
 import { splitIntoChunks } from '../shared/array-utils.js';
 import type {

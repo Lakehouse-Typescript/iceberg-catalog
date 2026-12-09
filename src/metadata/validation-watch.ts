@@ -225,11 +225,7 @@ async function buildWarehouseWatchPlan(
       if (directory === root) {
         break;
       }
-      const parent = dirname(directory);
-      if (parent === directory) {
-        break;
-      }
-      directory = parent;
+      directory = dirname(directory);
     }
   }
   let realRootPath: string | undefined;

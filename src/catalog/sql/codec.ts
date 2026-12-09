@@ -137,13 +137,15 @@ function decodeExpandedDate(
   if (!match) {
     return;
   }
-  const sign = match[1];
-  const digits = match[2];
-  const month = Number(match[3]);
-  const day = Number(match[4]);
-  if (!sign || !digits) {
-    throw new HttpError(400, 'Invalid date SQL parameter');
+  const [, sign, digits, monthText, dayText] = match;
+  if (
+    sign === undefined || digits === undefined || monthText === undefined ||
+    dayText === undefined
+  ) {
+    return;
   }
+  const month = Number(monthText);
+  const day = Number(dayText);
   let year = BigInt(digits);
   if ((sign === '+' && year <= 9_999n) ||
     (sign === '-' && year === 0n)) {
