@@ -474,7 +474,7 @@ test('15 compaction never resurrects rows deleted around it', async (t) => {
     assert.ok(sourceFile);
 
     const firstErase = await delta.delete({
-      where: ({ account_id: accountId }) => accountId === 2n,
+      where: { op: 'eq', column: 'account_id', value: 2n },
     });
     const firstFile = firstErase.files().find(({ path }) =>
       path === sourceFile.path);
@@ -483,7 +483,7 @@ test('15 compaction never resurrects rows deleted around it', async (t) => {
     const firstVector = firstFile.deletionVector;
 
     const secondErase = await firstErase.delete({
-      where: ({ account_id: accountId }) => accountId === 9n,
+      where: { op: 'eq', column: 'account_id', value: 9n },
     });
     const secondFile = secondErase.files().find(({ path }) =>
       path === sourceFile.path);
@@ -492,7 +492,7 @@ test('15 compaction never resurrects rows deleted around it', async (t) => {
       'the same data path must carry the newer logical-file identity');
 
     const updated = await secondErase.update({
-      where: ({ account_id: accountId }) => accountId === 4n,
+      where: { op: 'eq', column: 'account_id', value: 4n },
       values: { status: 'reviewed' },
     });
     const changes = await Array.fromAsync(updated.changes(1n, updated.version));
