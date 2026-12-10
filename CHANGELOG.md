@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-10
+
+- Persist CLI REST and SQL mutation responses in SQLite or PostgreSQL so
+  retries work across restarts and shared server instances.
+- Configure SQL statement length with `ICEBERG_SQL_MAX_LENGTH` and raise the
+  default SQL token limit to 4,096.
+- Add streaming-table maintenance guidance and a runnable Kafka-to-Iceberg
+  scenario suite.
+- Align scenario coverage with current Delta Lake write options and
+  maintenance-policy validation.
+
+## 0.5.0 — 2026-12-09
+
 ### Breaking changes
 
 - Route REST table access through `IcebergCatalogBackend.loadTable()` and use

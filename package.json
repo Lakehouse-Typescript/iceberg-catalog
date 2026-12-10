@@ -1,6 +1,6 @@
 {
   "name": "iceberg-catalog",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Self-host an Apache Iceberg REST catalog and HTTP SQL service with SQLite or PostgreSQL metadata and local or cloud storage.",
   "repository": {
     "type": "git",
@@ -63,6 +63,7 @@
     "test": "npm run build && node --test --test-concurrency=8 \"test/*.test.mjs\"",
     "test:workflows": "npm run build && node --test --test-concurrency=2 \"test/workflows/*.test.mjs\"",
     "test:scenarios": "npm run build && node --test \"test/scenarios/*.test.mjs\"",
+    "test:scenarios-pipelines": "node scripts/test-scenarios-pipelines.mjs",
     "test:scenarios-reference": "npm run build && node --test --test-concurrency=2 \"test/scenarios-reference/*.test.mjs\"",
     "test:spark-interop": "npm run build && node --test test/reference/31-spark-catalog-interoperability.test.mjs",
     "start": "node dist/cli.js",
