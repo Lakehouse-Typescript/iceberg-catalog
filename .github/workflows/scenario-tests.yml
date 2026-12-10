@@ -1,8 +1,6 @@
 name: Scenario tests
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 concurrency:
@@ -34,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Lakehouse-Typescript/delta-lake
-          ref: dc2b9933e0eed5e505413338ab557d2d4f45b3d7
+          ref: f3dae55f22b6d4d5a3d9f41e048b2c4caf85366f
           path: delta-lake-ts
       - uses: actions/setup-node@v4
         with:
