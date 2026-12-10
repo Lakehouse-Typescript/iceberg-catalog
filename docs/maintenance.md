@@ -76,6 +76,42 @@ For compaction, set `min-input-files` or `max-files-to-rewrite` to control the
 work. Set `target-file-size-bytes` to use a policy value instead of the
 table's target.
 
+## Streaming tables
+
+Set the Kafka sink's batch wait to match the table's freshness target. A flush
+can create a table commit and small writes can leave small data files. Schedule
+compaction to combine eligible files, then expire snapshots according to the
+time-travel and recovery window the table needs. Compaction and snapshot
+expiration address different growth: compaction rewrites data files, while
+expiration prunes snapshot history. Expiring snapshots does not compact files.
+
+For example, these table policies compact eligible files every 15 minutes and
+retain snapshots for at least seven days, with a floor of 100 snapshots. Adjust
+the interval and retention values to the table's write rate, time-travel needs,
+and recovery window:
+
+```sh
+POLICIES=http://127.0.0.1:8181/management/v1/warehouse/iceberg/maintenance-policies
+
+curl "$POLICIES" -X PUT \
+  -H "authorization: Bearer $ICEBERG_ACCESS_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"type":"system.data-compaction","scope":{"type":"table","identifier":{"namespace":["bronze"],"name":"events"}},"content":{"version":"1","enabled":true,"config":{"interval-ms":900000,"min-input-files":5}}}'
+
+curl "$POLICIES" -X PUT \
+  -H "authorization: Bearer $ICEBERG_ACCESS_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"type":"system.snapshot-expiry","scope":{"type":"table","identifier":{"namespace":["bronze"],"name":"events"}},"content":{"version":"1","enabled":true,"config":{"interval-ms":86400000,"max-snapshot-age-ms":604800000,"min-snapshots-to-keep":100,"cleanup-level":"metadata-only"}}}'
+```
+
+Snapshot retention preserves history needed for time travel and recovery. Choose
+`max-snapshot-age-ms` and `min-snapshots-to-keep` for that window; referenced
+branches and tags are handled by Iceberg retention. This example uses
+`metadata-only` cleanup. To reclaim unreferenced data files as well, review
+orphan-file candidates in dry-run mode, then enable removal after confirming
+the age cutoff and table garbage-collection setting. Run the worker described
+below to apply the policies.
+
 ## Run a worker
 
 Run the CLI worker in a separate process with the same database and warehouse
