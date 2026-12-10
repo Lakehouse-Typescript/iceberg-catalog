@@ -6,9 +6,7 @@ import {
   Topic,
   bronzeSchema,
   icebergSink,
-  kafkaCheckpoint,
   offsetPairs,
-  rejectsWithCode,
   snapshotSummaries,
   startLakehouse,
   withEnvelope,
@@ -154,8 +152,7 @@ test(
     );
 
     await t.test(
-      '68 over-eager retention wedges the stream until ops re-seed ' +
-        'the checkpoint',
+      '68 snapshot expiry resumes from the durable table-property checkpoint',
       async () => {
         const id = table('meter_bronze');
         await catalog.createTable(id, bronzeSchema([
@@ -172,8 +169,8 @@ test(
         const { adapter, sink } = icebergSink(catalog, id, topic.source(), map);
         await sink.processBatch(topic.burst(4, value));
         await sink.processBatch(topic.burst(4, (index) => value(index + 4)));
-        // A batch job backfills a legacy meter, then retention keeps one
-        // snapshot: the backfill, whose parent held the stream checkpoint.
+        // A batch job backfills a legacy meter, then retention expires the
+        // stream snapshot while keeping the durable table-property checkpoint.
         await lake.execute(
           "INSERT INTO meter_bronze VALUES ('legacy-csv', 0, 0, 'm-legacy', 1)",
           sql,
@@ -184,52 +181,30 @@ test(
             `older_than => ${everything})`,
           sql,
         );
-        const wedgedHead = await head(catalog, id);
-        const pending = topic.burst(4, (index) => value(index + 8));
-        await rejectsWithCode(
-          sink.processBatch(topic.log), 'CHECKPOINT_EXPIRED',
+        const retainedHead = await head(catalog, id);
+        const recovered = await adapter.checkpoint();
+        assert.deepEqual(
+          offsetPairs(recovered.nextOffsets), [[0, 4n], [1, 4n]],
         );
-        assert.equal(await head(catalog, id), wedgedHead);
+        const replay = await sink.processBatch(topic.log);
+        assert.equal(replay.statuses.get('iceberg').insertedRows, 0);
+        assert.deepEqual(
+          offsetPairs(replay.safeOffsets), [[0, 4n], [1, 4n]],
+        );
+        assert.equal(await head(catalog, id), retainedHead);
 
-        // Recovery: rebuild the offsets from the data itself and commit the
-        // next records together with a hand-written checkpoint.
-        const recovered = new Map((await lake.rows(
-          'SELECT kafka_partition, MAX(kafka_offset) + 1 FROM meter_bronze ' +
-            'WHERE topic_identity = $1 GROUP BY kafka_partition',
-          { ...sql, parameters: [topic.identity] },
-        )).map(([partition, next]) => [partition, next]));
-        assert.deepEqual(offsetPairs(recovered), [[0, 4n], [1, 4n]]);
-        const resolved = await adapter.resolvedSource();
-        const reseed = pending.filter((record) =>
-          record.offset >= recovered.get(record.partition));
-        const nextOffsets = kafkaCheckpoint.mergeNextOffsets(recovered, reseed);
-        await catalog.append(
-          id,
-          await Promise.all(reseed.map((record) => map(record, resolved))),
-          {
-            snapshotSummary: {
-              [kafkaCheckpoint.icebergCheckpointKey(resolved)]: JSON.stringify({
-                topicIdentity: resolved.topicIdentity,
-                nextOffsets: kafkaCheckpoint.sortedOffsetObject(nextOffsets),
-                writerEpoch: '0',
-                commitId: 'manual-reseed-after-retention-incident',
-              }),
-            },
-          },
-        );
-        const resumed = await sink.processBatch([
-          ...topic.log, ...topic.burst(2, (index) => value(index + 12)),
-        ]);
-        assert.equal(resumed.statuses.get('iceberg').insertedRows, 2);
-        assert.deepEqual(offsetPairs(resumed.safeOffsets), [[0, 7n], [1, 7n]]);
+        const pending = topic.burst(4, (index) => value(index + 8));
+        const resumed = await sink.processBatch(pending);
+        assert.equal(resumed.statuses.get('iceberg').insertedRows, 4);
+        assert.deepEqual(offsetPairs(resumed.safeOffsets), [[0, 6n], [1, 6n]]);
         assert.deepEqual(
           await lake.rows(
             'SELECT COUNT(*), COUNT(DISTINCT kafka_partition, kafka_offset), ' +
               'SUM(watts) FROM meter_bronze WHERE topic_identity = $1',
             { ...sql, parameters: [topic.identity] },
           ),
-          [[14n, 14n, BigInt(
-            Array.from({ length: 14 }, (_, index) => index * 10)
+          [[12n, 12n, BigInt(
+            Array.from({ length: 12 }, (_, index) => index * 10)
               .reduce((left, right) => left + right, 0),
           )]],
         );

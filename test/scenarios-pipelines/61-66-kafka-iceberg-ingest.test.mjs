@@ -82,7 +82,7 @@ test(
           ),
           [
             ['clicks|clicks-incarnation-1|0:0-4,1:0-2'],
-            ['clicks|clicks-incarnation-1|0:3-7,1:1-3'],
+            ['clicks|clicks-incarnation-1|0:5-7,1:3-3'],
           ],
         );
       },

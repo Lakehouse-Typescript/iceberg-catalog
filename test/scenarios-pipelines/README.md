@@ -7,7 +7,8 @@ Kafka topics are deterministic in-memory logs. The KafkaJS runner cases use the
 fake consumer from `../lakehouse-kafka-ts/test/support/fake-kafka.mjs`. Every
 catalog is a real SQLite-backed server on a loopback port.
 
-They are not part of `npm test`, any `package.json` script, or CI.
+Run `npm run test:scenarios-pipelines` to exercise the catalog and Kafka sink
+together across all thirty workflows.
 
 ## Cases
 
@@ -25,8 +26,8 @@ They are not part of `npm test`, any `package.json` script, or CI.
   - Unsafe integers, `decimal(38,9)`, tombstones, binary headers.
 - **67 — GDPR erasure under streaming**
   - Replay, rewrite, expiry, and a physical orphan sweep.
-- **68 — Over-eager retention**
-  - Fail-closed `CHECKPOINT_EXPIRED` and a hand re-seeded checkpoint.
+- **68 — Snapshot expiry with a durable checkpoint**
+  - Replays safely and resumes from the retained table-property checkpoint.
 - **69 — Debezium-style CDC into silver**
   - `MERGE` from `TABLE_APPENDS` with latest-per-key; idempotent rerun.
 - **70 — Incremental energy rollup**
@@ -74,17 +75,17 @@ They are not part of `npm test`, any `package.json` script, or CI.
 
 ## Run locally
 
-Build a private copy of the catalog so other checkouts' rebuilds of `dist/`
-cannot break a run. Point `TMPDIR` at a roomy disk:
+The script builds a private catalog copy so other checkouts' rebuilds of `dist/`
+cannot break a run. Build the sibling projects in dependency order, then run the
+pipeline suite:
 
 ```sh
-npx tsc -p tsconfig.json --outDir node_modules/.cache/pipelines-dist \
-  --noEmitOnError false --declaration false
-TMPDIR=$HOME/.cache/iceberg-scenario-tmp \
-ICEBERG_CATALOG_DIST=node_modules/.cache/pipelines-dist \
-  node --test --test-concurrency=2 "test/scenarios-pipelines/*.test.mjs"
+npm run build --prefix ../iceberg-typescript
+npm run build --prefix ../iceberg-sql
+npm run build --prefix ../delta-lake-ts
+npm run build --prefix ../lakehouse-kafka-ts
+npm run test:scenarios-pipelines
 ```
 
-`LAKEHOUSE_KAFKA_TS_DIST` selects another `lakehouse-kafka-ts` build, in the
-same way that `ICEBERG_CATALOG_DIST` and `DELTA_LAKE_TS_DIST` select other
-builds.
+`ICEBERG_CATALOG_DIST`, `DELTA_LAKE_TS_DIST`, and `LAKEHOUSE_KAFKA_TS_DIST` can
+select other builds for the corresponding projects.
