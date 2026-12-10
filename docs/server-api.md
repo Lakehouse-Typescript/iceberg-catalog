@@ -102,6 +102,8 @@ uses `defaultPageSize` if `pageSize` is omitted and caps the requested size at
 For SQL, `query` accepts the `SqlLimits` fields from `iceberg-sql`, such as
 `maxResultRows`, `maxScannedRows`, `maxSqlLength`, `maxSqlTokens`, and
 `maxWorkingMemoryBytes`.
+The catalog server allows up to 4,096 SQL tokens per statement by default;
+set `limits.sql.query.maxSqlTokens` to choose a different limit.
 
 SQL behavior options such as `enabled` and `writeEnabled` stay under `sql`;
 resource bounds are configured under `limits`.

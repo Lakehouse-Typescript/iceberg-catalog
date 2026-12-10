@@ -34,6 +34,7 @@ export interface CliSettings {
   sqlTimeoutMs: number;
   sqlMaxConcurrentRequests: number;
   sqlMaxQueuedRequests: number;
+  sqlMaxLength: number | undefined;
   sqlEnabled: boolean;
   sqlWrites: boolean;
   allowedHosts: string[] | undefined;
@@ -329,6 +330,13 @@ export function readSettings(environment: NodeJS.ProcessEnv): CliSettings {
       32,
       0,
       4096,
+    ),
+    sqlMaxLength: integerSetting(
+      environment,
+      'ICEBERG_SQL_MAX_LENGTH',
+      undefined,
+      1,
+      Number.MAX_SAFE_INTEGER,
     ),
     sqlEnabled: environment.ICEBERG_SQL_ENABLED !== 'false',
     sqlWrites: environment.ICEBERG_SQL_WRITES === 'true',

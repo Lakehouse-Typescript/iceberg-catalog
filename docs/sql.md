@@ -73,7 +73,9 @@ this procedure.
 To retry a write safely after a lost response, send the same UUIDv7
 `Idempotency-Key` header with each attempt. When the server has an
 idempotency store, the retry returns the first answer instead of writing
-again. See [Retry REST changes safely](advanced-rest.md#retry-rest-changes-safely).
+again. The `iceberg-catalog` CLI stores these responses in its catalog
+database for 30 minutes. See
+[Retry REST changes safely](advanced-rest.md#retry-rest-changes-safely).
 
 When a server has soft deletion enabled, `DROP TABLE` keeps table files for
 the configured retention period. `DROP TABLE ... PURGE` uses the catalog's

@@ -62,7 +62,7 @@ const defaultLimits = {
   maxResultRows: 10_000,
   maxScannedRows: 1_000_000,
   maxSqlLength: 16_384,
-  maxSqlTokens: 1_024,
+  maxSqlTokens: 4_096,
   maxWorkingMemoryBytes: 64 * 1024 * 1024,
 };
 const sqlErrorFrameWriteTimeoutMs = 1_000;

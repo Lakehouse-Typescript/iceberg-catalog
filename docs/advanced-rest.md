@@ -135,9 +135,10 @@ Successful responses and predictable client errors can be replayed; clients
 can also retry timeouts and server errors. The server checks authorization on
 every retry.
 
-The app owns the store. It must return a new `Response` for each call. Share
-the store across server instances that can receive the same retry. The
-default key lifetime is `PT30M`.
+For the TypeScript server API, the app owns the store and shares it across
+server instances that can receive the same retry. The store returns a new
+`Response` for each call. The default key lifetime is `PT30M`. The CLI
+configures a durable store in its SQLite or PostgreSQL catalog database.
 
 `POST /v1/sql` uses the same store for statements sent with
 `"mode": "execute"` and an `Idempotency-Key` header, so a retried `INSERT`

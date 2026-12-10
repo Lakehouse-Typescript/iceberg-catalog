@@ -55,6 +55,7 @@ availability without requiring a token.
 | `ICEBERG_SQL_ENABLED` | `true` | Enables the SQL endpoint |
 | `ICEBERG_SQL_WRITES` | `false` | Enables SQL mutations when `true` |
 | `ICEBERG_SQL_MAX_REQUEST_BYTES` | REST limit or 1 MiB | Maximum SQL request body size |
+| `ICEBERG_SQL_MAX_LENGTH` | `16384` UTF-16 code units | Maximum SQL statement length |
 | `ICEBERG_SQL_TIMEOUT_MS` | `30000` | Maximum SQL request duration |
 | `ICEBERG_SQL_MAX_CONCURRENT_REQUESTS` | `8` | Maximum concurrent SQL requests |
 | `ICEBERG_SQL_MAX_QUEUED_REQUESTS` | `32` | Maximum queued SQL requests; `0` disables the queue |
@@ -79,12 +80,19 @@ For a public service, use HTTPS and configure
 [authentication and authorization](authorization.md) for access checks and
 the [TypeScript server guide](server-api.md) for custom authentication.
 
+The CLI maps `ICEBERG_SQL_MAX_LENGTH` to `limits.sql.query.maxSqlLength`.
 The TypeScript server API groups resource settings under `limits.http`,
 `limits.rest`, `limits.sql`, and `limits.metadata`. The CLI maps the HTTP,
 REST pagination, SQL runtime, and metadata variables above into those groups.
 Configure SQL engine query limits through `limits.sql.query` in TypeScript.
 Set `limits.rest.maxTransactionTables` to choose the maximum table count in
 one atomic transaction; it defaults to 100.
+
+The CLI stores keyed REST and SQL mutation responses in the configured
+SQLite or PostgreSQL catalog database for 30 minutes. Reuse the same UUIDv7
+`Idempotency-Key` for a retry; each new write uses a new key. This keeps
+retries coordinated across CLI restarts and instances that share the catalog
+database.
 
 Snapshot validation dependencies stay warm for five minutes on local and
 remote storage. Repeated table loads during those windows reuse the validated

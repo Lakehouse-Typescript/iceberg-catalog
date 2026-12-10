@@ -19,7 +19,16 @@ import {
   runPostgreSQLCatalogMaintenanceWorker,
   runSQLiteCatalogMaintenanceWorker,
 } from './catalog/maintenance.js';
-import type { IcebergCatalogServer } from './catalog/types.js';
+import type {
+  CatalogRestIdempotencyStore,
+  IcebergCatalogServer,
+} from './catalog/types.js';
+import {
+  openSQLiteCatalogIdempotencyStore,
+} from './catalog/idempotency-store.js';
+import {
+  openPostgreSQLCatalogIdempotencyStore,
+} from './catalog/idempotency-postgres-store.js';
 import {
   createCliFileIORuntime,
   createCliMetricsRuntime,
@@ -119,11 +128,19 @@ async function serveCatalog(): Promise<void> {
     if (database) {
       closers.push(database.close);
     }
+    const idempotencyRuntime = database
+      ? await openPostgreSQLCatalogIdempotencyStore(database.pool)
+      : await openSQLiteCatalogIdempotencyStore(
+          settings.database,
+          settings.sqliteBusyTimeoutMs,
+        );
+    closers.push(idempotencyRuntime.close);
     const sharedServerOptions = createSharedServerOptions(
       settings,
       extension,
       authenticate,
       credentialVendor?.vendor,
+      idempotencyRuntime.store,
     );
     server = await createConfiguredServer(
       settings,
@@ -161,6 +178,7 @@ function createSharedServerOptions(
   loadStorageCredentials:
     | ReturnType<typeof createCliStorageCredentialVendor>['vendor']
     | undefined,
+  idempotencyStore: CatalogRestIdempotencyStore,
 ): SharedCliServerOptions {
   return {
     authenticate,
@@ -176,6 +194,7 @@ function createSharedServerOptions(
       signStorageRequest: extension.signStorageRequest,
     }),
     ...(extension.reportMetrics && { reportMetrics: extension.reportMetrics }),
+    idempotency: { store: idempotencyStore },
     shutdownTimeoutMs: settings.shutdownTimeoutMs,
     ...(settings.allowedHosts !== undefined && {
       allowedHosts: settings.allowedHosts,
@@ -200,6 +219,9 @@ function createSharedServerOptions(
         maxQueuedRequests: settings.sqlMaxQueuedRequests,
         ...(settings.sqlMaxRequestBytes !== undefined && {
           maxRequestBodyBytes: settings.sqlMaxRequestBytes,
+        }),
+        ...(settings.sqlMaxLength !== undefined && {
+          query: { maxSqlLength: settings.sqlMaxLength },
         }),
       },
     },
