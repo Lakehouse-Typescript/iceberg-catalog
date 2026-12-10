@@ -473,26 +473,28 @@ test('15 compaction never resurrects rows deleted around it', async (t) => {
     const [sourceFile] = delta.files();
     assert.ok(sourceFile);
 
-    const firstErase = await delta.delete(({ account_id: accountId }) =>
-      accountId === 2n);
+    const firstErase = await delta.delete({
+      where: ({ account_id: accountId }) => accountId === 2n,
+    });
     const firstFile = firstErase.files().find(({ path }) =>
       path === sourceFile.path);
     assert.ok(firstFile?.deletionVector,
       'a partial erasure should retain its Parquet file behind a DV');
     const firstVector = firstFile.deletionVector;
 
-    const secondErase = await firstErase.delete(({ account_id: accountId }) =>
-      accountId === 9n);
+    const secondErase = await firstErase.delete({
+      where: ({ account_id: accountId }) => accountId === 9n,
+    });
     const secondFile = secondErase.files().find(({ path }) =>
       path === sourceFile.path);
     assert.ok(secondFile?.deletionVector);
     assert.notDeepEqual(secondFile.deletionVector, firstVector,
       'the same data path must carry the newer logical-file identity');
 
-    const updated = await secondErase.update(
-      ({ account_id: accountId }) => accountId === 4n,
-      { status: 'reviewed' },
-    );
+    const updated = await secondErase.update({
+      where: ({ account_id: accountId }) => accountId === 4n,
+      values: { status: 'reviewed' },
+    });
     const changes = await Array.fromAsync(updated.changes(1n, updated.version));
     assert.deepEqual(changes.filter(({ _change_type: type }) =>
       type === 'delete').map(({ _commit_version: version, account_id: id }) =>
