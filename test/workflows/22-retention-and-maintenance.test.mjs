@@ -342,9 +342,9 @@ test('22 snapshot retention, orphan cleanup, and maintenance policies', async (t
     for (const [body, pattern] of [
       [policy('system.vacuum', warehouse, {}), /policy type/u],
       [{ ...policy('system.snapshot-expiry', warehouse, {}),
-        content: { version: '2', enabled: true, config: {} } }, /content/u],
+        content: { version: '2', enabled: true, config: {} } }, /version/u],
       [policy('system.snapshot-expiry', warehouse, { nested: { a: 1 } }),
-        /value: nested/u],
+        /setting nested/u],
       [policy('system.data-compaction', warehouse, { 'interval-ms': 10 }),
         /1 minute/u],
       [policy('system.snapshot-expiry', warehouse,
