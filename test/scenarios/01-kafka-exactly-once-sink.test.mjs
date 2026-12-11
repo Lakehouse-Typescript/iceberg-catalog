@@ -674,11 +674,11 @@ test('01 Kafka to Delta bronze to exactly-once Iceberg sink', async (t) => {
 // CI job. In the full local stack, also run the acceptance scenario from the
 // real lakehouse-kafka package against this catalog and Delta table.
 const kafkaPackageScenario = new URL(
-  '../../../lakehouse-kafka/test/scenarios/kafka-to-lakehouse.test.mjs',
+  '../../../lakehouse-kafka-ts/test/scenarios/kafka-to-lakehouse.test.mjs',
   import.meta.url,
 );
 const kafkaPackageBuild = new URL(
-  '../../../lakehouse-kafka/dist/index.js',
+  '../../../lakehouse-kafka-ts/dist/index.js',
   import.meta.url,
 );
 
@@ -687,7 +687,7 @@ if (existsSync(fileURLToPath(kafkaPackageScenario)) &&
   await import(kafkaPackageScenario.href);
 } else {
   test('01b Kafka TypeScript package dual-sink acceptance scenario', {
-    skip: 'Build the sibling lakehouse-kafka package to include its ' +
+    skip: 'Build the sibling lakehouse-kafka-ts package to include its ' +
       'acceptance fixture',
   }, () => {});
 }
