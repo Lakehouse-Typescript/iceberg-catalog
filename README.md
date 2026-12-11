@@ -39,6 +39,7 @@ curl http://127.0.0.1:8181/v1/config \
 - [REST API](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/rest-api.md)
 - [Authentication and authorization](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/authorization.md)
 - [Scheduled maintenance](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/maintenance.md)
+- [Backup and restore](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/recovery.md)
 - [Advanced REST features](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/advanced-rest.md)
 - [SQL and TypeScript clients](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/sql.md)
 - [Upgrade to 0.6.0](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/upgrade-0.6.md)

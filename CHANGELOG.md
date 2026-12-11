@@ -2,16 +2,18 @@
 
 ## Unreleased
 
+- Report metadata validation duration and in-memory cache lookups.
+- Document coordinated catalog database and warehouse backup and recovery.
+
 ## 0.6.0 — 2026-12-10
 
 - Persist CLI REST and SQL mutation responses in SQLite or PostgreSQL so
-  retries work across restarts and shared server instances.
+  retries work across restarts and instances that share the catalog database.
 - Configure SQL statement length with `ICEBERG_SQL_MAX_LENGTH` and raise the
   default SQL token limit to 4,096.
-- Add streaming-table maintenance guidance and a runnable Kafka-to-Iceberg
-  scenario suite.
-- Align scenario coverage with current Delta Lake write options and
-  maintenance-policy validation.
+- Report Iceberg file-not-found errors as SQL table-not-found errors.
+- Document maintenance for streaming tables and add runnable Kafka-to-Iceberg
+  scenarios.
 
 ## 0.5.0 — 2026-12-09
 
