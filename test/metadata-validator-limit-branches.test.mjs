@@ -8,6 +8,9 @@ import { createMetadata } from 'iceberg-typescript/metadata';
 import {
   createTableMetadataValidator,
 } from '../dist/metadata/guard.js';
+import {
+  assertMetadataSnapshotLimit,
+} from '../dist/metadata/snapshot-limits.js';
 
 const identifier = { namespace: ['tenant-a'], name: 'events' };
 const schema = {
@@ -42,6 +45,14 @@ async function withValidator(t, warehouse) {
   t.after(() => validate.dispose?.());
   return validate;
 }
+
+test('allows missing and boundary-sized snapshot lists', () => {
+  assert.doesNotThrow(() => assertMetadataSnapshotLimit(1, {}));
+  assert.doesNotThrow(() =>
+    assertMetadataSnapshotLimit(1, { snapshots: [] }));
+  assert.doesNotThrow(() =>
+    assertMetadataSnapshotLimit(1, { snapshots: [{}] }));
+});
 
 test('rejects snapshot arrays that exceed the configured validation limit',
   async (t) => {

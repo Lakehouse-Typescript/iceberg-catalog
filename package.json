@@ -61,6 +61,7 @@
     "lint:names": "node scripts/check-names.mjs",
     "lint:types": "node scripts/check-types.mjs",
     "test": "npm run build && node --test --test-concurrency=8 \"test/*.test.mjs\"",
+    "test:coverage": "npm run build && node --experimental-test-coverage --test --test-concurrency=2 --test-skip-pattern='keep commit latency flat as snapshot history grows' --test-coverage-include='dist/**/*.js' \"test/*.test.mjs\" \"test/workflows/*.test.mjs\" \"test/scenarios/*.test.mjs\"",
     "test:workflows": "npm run build && node --test --test-concurrency=2 \"test/workflows/*.test.mjs\"",
     "test:scenarios": "npm run build && node --test \"test/scenarios/*.test.mjs\"",
     "test:scenarios-pipelines": "node scripts/test-scenarios-pipelines.mjs",

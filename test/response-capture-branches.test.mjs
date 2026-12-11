@@ -11,6 +11,13 @@ import {
 
 test('captures headers, body state, and empty or bodyless responses', async () => {
   const capture = createResponseCapture();
+  assert.equal(capture.response.statusCode, 200);
+  assert.equal(capture.response.headersSent, false);
+  assert.equal(capture.response.destroyed, false);
+  assert.equal(capture.response.writableEnded, false);
+  assert.equal(capture.response.shouldKeepAlive, true);
+  capture.response.shouldKeepAlive = false;
+  assert.equal(capture.response.shouldKeepAlive, false);
   capture.response.setHeader('X-Catalog', ['primary', 'tenant-a']);
   capture.response.writeHead(201, {
     'Content-Type': 'text/plain',
@@ -19,6 +26,8 @@ test('captures headers, body state, and empty or bodyless responses', async () =
   assert.equal(capture.response.getHeader('x-catalog'), 'primary, tenant-a');
   capture.response.end('created');
   assert.equal(capture.ended, true);
+  assert.equal(capture.response.headersSent, true);
+  assert.equal(capture.response.writableEnded, true);
   assert.equal(capture.destroyed, false);
   const created = capture.toResponse();
   assert.equal(created.status, 201);
@@ -30,6 +39,7 @@ test('captures headers, body state, and empty or bodyless responses', async () =
   assert.equal(await empty.toResponse().text(), '');
   empty.response.destroy();
   assert.equal(empty.destroyed, true);
+  assert.equal(empty.response.destroyed, true);
 
   for (const status of [204, 205, 304]) {
     const bodyless = createResponseCapture();

@@ -197,6 +197,14 @@ test('prints configuration errors without a stack trace', () => {
   assert.doesNotMatch(result.stderr, /\n\s+at /u);
 });
 
+test('prints usage for unsupported CLI commands', () => {
+  const result = runCli(['inspect']);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr.trim(),
+    'Usage: iceberg-catalog [serve | worker]');
+});
+
 test('requires an authorization policy with CLI custom authentication', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-cli-auth-policy-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
