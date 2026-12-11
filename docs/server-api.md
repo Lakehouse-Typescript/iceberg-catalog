@@ -197,6 +197,11 @@ API. Configure a meter provider and exporter in your app. The instruments are:
 | `iceberg.catalog.sql.active_requests` | UpDownCounter | SQL requests running |
 | `iceberg.catalog.sql.queued_requests` | UpDownCounter | SQL requests waiting |
 | `iceberg.catalog.sql.queue_rejections` | Counter | Requests rejected because the SQL queue is full |
+| `iceberg.catalog.metadata.validation.duration` | Histogram | Elapsed time per metadata validation request, including time waiting for shared in-flight validation |
+| `iceberg.catalog.metadata.validation.cache_lookups` | Counter | In-memory metadata-cache lookups, with `result` set to `hit` or `miss` |
+
+Metadata validation metrics use bounded `outcome` and `result` attributes and
+omit catalog, warehouse, namespace, and table identifiers.
 
 Configure OTLP or Prometheus export with the
 [OpenTelemetry JavaScript exporter options](https://opentelemetry.io/docs/languages/js/exporters/).

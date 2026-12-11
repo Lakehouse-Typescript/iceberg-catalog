@@ -52,6 +52,14 @@ import type {
 } from './validation-support.js';
 import { isMissingFileError } from './latest-validation.js';
 import {
+  recordMetadataValidationCacheLookup,
+  withMetadataValidationMetrics,
+} from './validation-metrics.js';
+import {
+  estimatedMetadataRecordBytes,
+  estimatedSnapshotRecordBytes,
+} from './validation-cache-sizing.js';
+import {
   namespaceBoundaryForTable,
   validatedIndexedTableLocation,
 } from './validation-location-fallback.js';
@@ -68,36 +76,6 @@ import {
 const maximumCachedMetadataEntries = 10_000;
 const maximumSnapshotValidationCacheBytes = 32 * 1024 * 1024;
 const maximumMetadataValidationCacheBytes = 16 * 1024 * 1024;
-
-function estimatedDependencyBytes(
-  dependencies: readonly SnapshotValidationDependency[] | undefined,
-): number {
-  let bytes = 64 + (dependencies?.length ?? 0) * 64;
-  for (const dependency of dependencies ?? []) {
-    bytes += (dependency.path.length + dependency.version.length) * 2;
-  }
-  return bytes;
-}
-
-function estimatedSnapshotRecordBytes(
-  record: SnapshotValidationRecord,
-  key: string,
-): number {
-  return 64 + key.length * 2 + (record.root?.length ?? 0) * 2 +
-    record.snapshotCount * 8 +
-    64 + (record.dependencies?.length ?? 0) * 8;
-}
-
-function estimatedMetadataRecordBytes(
-  record: MetadataValidationRecord,
-  key: string,
-): number {
-  return 64 + key.length * 2 + record.root.length * 2 +
-    estimatedDependencyBytes(record.dependencies) +
-    record.guardedPaths.reduce((bytes, path) => bytes + path.length * 2, 0) +
-    record.snapshotKeys.reduce((bytes, snapshotKey) =>
-      bytes + snapshotKey.length * 2, 0);
-}
 
 export type MissingSnapshotPolicy = boolean | ReadonlySet<bigint>;
 
@@ -172,6 +150,24 @@ export function createTableMetadataValidator(
 }
 
 async function validateTableMetadata(
+  context: ValidationContext,
+  identifier: TableIdentifier,
+  table: CatalogTableHandle,
+  signal: AbortSignal | undefined,
+  allowMissing: MissingSnapshotPolicy,
+): Promise<void> {
+  return withMetadataValidationMetrics(() =>
+    validateTableMetadataRequest(
+      context,
+      identifier,
+      table,
+      signal,
+      allowMissing,
+    ),
+  );
+}
+
+async function validateTableMetadataRequest(
   context: ValidationContext,
   identifier: TableIdentifier,
   table: CatalogTableHandle,
@@ -288,11 +284,13 @@ async function validateTableMetadataUnshared(
     metadataDirectory ? [metadataDirectory] : [],
   );
   await settleValidationWatchEvents(context, context.warehouse);
-  if (await hasValidMetadataCache(
+  const metadataCacheHit = await hasValidMetadataCache(
     context,
     metadataCacheKey,
     root,
-  )) {
+  );
+  recordMetadataValidationCacheLookup(metadataCacheHit);
+  if (metadataCacheHit) {
     return;
   }
   await assertPathsWithin(root, referencedPaths, withinRoot, signal);
