@@ -4,7 +4,7 @@ These opt-in cases (309–320) follow the JVM edge cases in
 `../scenarios-jvm-edge/`. The same data engineer now replaces the whole Java
 streaming platform:
 
-- a real `kafka-typescript` KRaft broker instead of Confluent Kafka;
+- a real `kafka-platform` KRaft broker instead of Confluent Kafka;
 - `lakehouse-kafka` instead of Kafka Connect;
 - `flink-typescript` jobs instead of Flink;
 - this catalog instead of Polaris.
@@ -81,16 +81,10 @@ through `restIcebergCheckpointedAppendSink` to this catalog.
   before the end-of-input watermark fires the last windows. Case 317
   closes the windows with a far-future sentinel event instead.
 
-The kafka-typescript working tree also needs two fixes before a broker
-starts at all. Apply them to a private build until they land:
-
-- `loadKafkaStorageIdentity` returns no `path`, so
-  `KafkaLogManager.open` reports that the primary log directory
-  "conflicts with a static controller voter". Compare against the first
-  configured directory instead.
-- The KRaft `LeaderChange` control batch goes through the client append
-  path, which refuses control batches (`flink-kafka-workloads` finding K0).
-  Append it through a broker-internal path.
+The kafka-platform working tree includes the storage identity path lookup and
+the broker-internal `LeaderChange` control-batch append path required to start
+the KRaft broker. Build it locally and point `KAFKA_PLATFORM_DIST` at that
+output.
 
 ## Run locally
 
@@ -100,7 +94,7 @@ the JVM edge cases, and point the dist variables at them:
 ```sh
 TMPDIR=$HOME/.cache/iceberg-scenario-tmp \
 ICEBERG_CATALOG_DIST=node_modules/.cache/jvm-edge-dist \
-KAFKA_TS_DIST=<kafka-typescript build>/dist \
+KAFKA_PLATFORM_DIST=<kafka-platform build>/dist \
 FLINK_TS_DIST=<flink-typescript build>/dist \
   node --test --test-concurrency=2 "test/scenarios-streaming-ts/*.test.mjs"
 ```

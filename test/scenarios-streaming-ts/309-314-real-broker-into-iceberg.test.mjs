@@ -6,7 +6,7 @@ import {
   brokerOffsetBounds,
   createTopic,
   icebergSink,
-  kafkaTs,
+  kafkaPlatform,
   produceAll,
   readAll,
   realKafkaJsConsumer,
@@ -20,7 +20,7 @@ import {
   withEnvelope,
 } from './streaming.mjs';
 
-// The Kafka Connect replacement on a real broker: a kafka-typescript KRaft
+// The Kafka Connect replacement on a real broker: a kafka-platform KRaft
 // broker feeds the lakehouse-kafka runner, which commits into this catalog.
 // Every case checks Iceberg against what the broker says it holds.
 
@@ -444,7 +444,7 @@ test('309-314 operational expectations of the broker', async (t) => {
       assert.ok(kafka.startupMs < 5_000,
         `broker startup took ${Math.round(kafka.startupMs)} ms`);
     });
-  await t.test('a kafka-typescript group consumer polls and commits',
+  await t.test('a kafka-platform group consumer polls and commits',
     { todo: 'the client sends OffsetFetch v9 with a non-flexible header' },
     async () => {
       const consumer = (await kafka.client()).consumer({
@@ -462,5 +462,5 @@ test('309-314 operational expectations of the broker', async (t) => {
         await consumer.close().catch(() => {});
       }
     });
-  assert.ok(kafkaTs.KafkaClient);
+  assert.ok(kafkaPlatform.KafkaClient);
 });

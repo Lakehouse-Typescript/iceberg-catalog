@@ -1,12 +1,12 @@
 // Shared helpers for the opt-in all-TypeScript streaming cases (309-320).
 //
 // These cases replace the Java streaming platform end to end: a real
-// `kafka-typescript` KRaft broker instead of Confluent Kafka,
+// `kafka-platform` KRaft broker instead of Confluent Kafka,
 // `flink-typescript` jobs instead of Flink, `lakehouse-kafka` instead of
 // Kafka Connect, and this catalog instead of Polaris. They reuse the JVM
 // edge-case harness for the catalog side.
 //
-// KAFKA_TS_DIST and FLINK_TS_DIST select other builds of the siblings, like
+// KAFKA_PLATFORM_DIST and FLINK_TS_DIST select other sibling builds, like
 // ICEBERG_CATALOG_DIST, LAKEHOUSE_KAFKA_TS_DIST, and DELTA_LAKE_TS_DIST.
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -23,8 +23,8 @@ function siblingDist(variable, name) {
     : new URL(`../../../${name}/dist/`, import.meta.url);
 }
 
-export const kafkaTs = await import(
-  new URL('index.js', siblingDist('KAFKA_TS_DIST', 'kafka-typescript')).href
+export const kafkaPlatform = await import(
+  new URL('index.js', siblingDist('KAFKA_PLATFORM_DIST', 'kafka-platform')).href
 );
 export const flink = await import(
   new URL('index.js', siblingDist('FLINK_TS_DIST', 'flink-typescript')).href
@@ -44,7 +44,7 @@ const {
   encodeListOffsetsRequestV1,
   formatKafkaStorage,
   generateKafkaUuid,
-} = kafkaTs;
+} = kafkaPlatform;
 
 const fetchApiKey = 1;
 const listOffsetsApiKey = 2;

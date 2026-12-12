@@ -31,5 +31,5 @@ bash test/scenarios-stack-adversarial/run.sh
 
 Pass one or more test files to run a subset. Node test flags may precede
 the file arguments. The live broker file also uses the sibling
-`kafka-typescript` and `flink-typescript` builds. Set `KAFKA_TS_DIST` and
+`kafka-platform` and `flink-typescript` builds. Set `KAFKA_PLATFORM_DIST` and
 `FLINK_TS_DIST` to select alternate build directories.

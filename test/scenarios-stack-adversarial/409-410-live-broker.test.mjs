@@ -9,7 +9,7 @@ import {
   brokerOffsetBounds,
   createTopic,
   realKafkaJsConsumer,
-  kafkaTs,
+  kafkaPlatform,
   text,
 } from '../scenarios-streaming-ts/streaming.mjs';
 import {
@@ -29,7 +29,7 @@ let admin;
 const clients = [];
 
 async function connect(options) {
-  const client = new kafkaTs.KafkaClient({ brokers, ...options });
+  const client = new kafkaPlatform.KafkaClient({ brokers, ...options });
   clients.push(client);
   await client.connect();
   return client;
