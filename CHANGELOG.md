@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 — 2026-12-12
 
 - Report metadata validation duration and in-memory cache lookups.
 - Document coordinated catalog database and warehouse backup and recovery.
+- Support `iceberg-sql` 0.6.x and 0.7.x with `iceberg-typescript` 0.7.x and
+  0.8.x.
+- Verify packed-package and PyIceberg REST interoperability.
 
 ## 0.6.0 — 2026-12-10
 

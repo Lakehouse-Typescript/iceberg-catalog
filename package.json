@@ -1,6 +1,6 @@
 {
   "name": "iceberg-catalog",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Self-host an Apache Iceberg REST catalog and HTTP SQL service with SQLite or PostgreSQL metadata and local or cloud storage.",
   "repository": {
     "type": "git",
@@ -70,12 +70,14 @@
     "start": "node dist/cli.js",
     "docs:api": "node scripts/build-api-docs.mjs",
     "prepack": "npm run build",
-    "test:packed-stack": "node scripts/test-packed-stack.mjs"
+    "test:packed-stack": "node scripts/test-packed-stack.mjs",
+    "test:published-stack": "node scripts/test-published-stack.mjs",
+    "test:pyiceberg-interop": "node scripts/test-pyiceberg-interop.mjs"
   },
   "peerDependencies": {
     "@opentelemetry/api": ">=1.10.0 <1.11.0",
-    "iceberg-sql": "^0.6.0",
-    "iceberg-typescript": "^0.7.0"
+    "iceberg-sql": "^0.6.0 || ^0.7.0",
+    "iceberg-typescript": "^0.7.0 || ^0.8.0"
   },
   "dependencies": {
     "@opentelemetry/exporter-prometheus": "^0.301.2",
