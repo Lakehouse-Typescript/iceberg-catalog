@@ -81,6 +81,8 @@ jobs:
         env:
           ICEBERG_TEST_POSTGRES_URL: postgres://iceberg:iceberg@localhost:5432/iceberg
           TMPDIR: ${{ runner.temp }}
+      - run: npm run test:published-stack
+        working-directory: iceberg-catalog
 
   workflows:
     name: Workflow suite
@@ -146,3 +148,50 @@ jobs:
           ref: ${{ vars.ICEBERG_SQL_REF || 'main' }}
           path: iceberg-sql
       - run: docker build --file iceberg-catalog/Dockerfile --tag iceberg-catalog-ci .
+
+  pyiceberg-interop:
+    name: PyIceberg REST interoperability
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: iceberg-catalog
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-typescript
+          ref: ${{ vars.ICEBERG_TYPESCRIPT_REF || 'main' }}
+          path: iceberg-typescript
+      - uses: actions/checkout@v4
+        with:
+          repository: Lakehouse-Typescript/iceberg-sql
+          ref: ${{ vars.ICEBERG_SQL_REF || 'main' }}
+          path: iceberg-sql
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            iceberg-catalog/package-lock.json
+            iceberg-typescript/package-lock.json
+            iceberg-sql/package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --upgrade pip 'pyiceberg[pyarrow]'
+      - run: npm ci
+        working-directory: iceberg-typescript
+      - run: npm run build
+        working-directory: iceberg-typescript
+      - run: npm ci
+        working-directory: iceberg-sql
+      - run: npm run build
+        working-directory: iceberg-sql
+      - run: npm ci
+        working-directory: iceberg-catalog
+      - run: npm run build
+        working-directory: iceberg-catalog
+      - run: npm run test:pyiceberg-interop
+        working-directory: iceberg-catalog
+        env:
+          TMPDIR: ${{ runner.temp }}

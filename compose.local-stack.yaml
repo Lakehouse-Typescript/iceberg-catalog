@@ -1,0 +1,57 @@
+name: lakehouse-local
+
+services:
+  kafka:
+    build:
+      context: ../kafka-platform
+    restart: unless-stopped
+    ports:
+      - "${LAKEHOUSE_LOCAL_BIND_ADDRESS:-127.0.0.1}:9092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - --input-type=module
+        - -e
+        - "import net from 'node:net'; const socket = net.connect(9092, '127.0.0.1'); socket.once('connect', () => { socket.destroy(); process.exit(0); }); socket.once('error', () => process.exit(1));"
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+
+  catalog:
+    image: iceberg-catalog:local
+    build:
+      context: ..
+      dockerfile: iceberg-catalog/Dockerfile
+    environment:
+      ICEBERG_DATABASE: ${LAKEHOUSE_LOCAL_DATA:?Set LAKEHOUSE_LOCAL_DATA}/catalog.sqlite
+      ICEBERG_WAREHOUSE: ${LAKEHOUSE_LOCAL_DATA:?Set LAKEHOUSE_LOCAL_DATA}/warehouse
+      ICEBERG_HOST: 0.0.0.0
+      ICEBERG_ALLOWED_HOSTS: catalog,localhost,127.0.0.1
+      ICEBERG_BEARER_TOKEN: ${ICEBERG_BEARER_TOKEN:-local-lakehouse-token}
+      ICEBERG_METRICS_HOST: 0.0.0.0
+      ICEBERG_METRICS_PORT: "9090"
+    ports:
+      - "${LAKEHOUSE_LOCAL_BIND_ADDRESS:-127.0.0.1}:8181:8181"
+      - "${LAKEHOUSE_LOCAL_BIND_ADDRESS:-127.0.0.1}:9090:9090"
+    volumes:
+      - type: bind
+        source: ${LAKEHOUSE_LOCAL_DATA:?Set LAKEHOUSE_LOCAL_DATA}
+        target: ${LAKEHOUSE_LOCAL_DATA:?Set LAKEHOUSE_LOCAL_DATA}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - --input-type=module
+        - -e
+        - "fetch('http://127.0.0.1:8181/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+volumes:
+  kafka-data:
