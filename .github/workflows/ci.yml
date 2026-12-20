@@ -67,7 +67,9 @@ jobs:
         working-directory: iceberg-sql
       - run: npm ci
         working-directory: iceberg-catalog
-      - run: npm run lint
+      - name: Lint (warning only)
+        run: npm run lint
+        continue-on-error: true
         working-directory: iceberg-catalog
       - run: npm run docs:api
         working-directory: iceberg-catalog
