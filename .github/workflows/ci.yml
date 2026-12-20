@@ -81,8 +81,35 @@ jobs:
         env:
           ICEBERG_TEST_POSTGRES_URL: postgres://iceberg:iceberg@localhost:5432/iceberg
           TMPDIR: ${{ runner.temp }}
-      - run: npm run test:published-stack
+      - name: Check the published stack after release
+        if: matrix.node-version == '24' && startsWith(github.ref, 'refs/tags/')
         working-directory: iceberg-catalog
+        run: npm run test:published-stack
+      - name: Pack Iceberg
+        id: pack-iceberg
+        if: matrix.node-version == '24'
+        working-directory: iceberg-typescript
+        run: |
+          archive=$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP")
+          echo "archive=$RUNNER_TEMP/$archive" >> "$GITHUB_OUTPUT"
+      - name: Pack SQL
+        id: pack-sql
+        if: matrix.node-version == '24'
+        working-directory: iceberg-sql
+        run: |
+          archive=$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP")
+          echo "archive=$RUNNER_TEMP/$archive" >> "$GITHUB_OUTPUT"
+      - name: Check README installs with sibling candidates
+        if: matrix.node-version == '24'
+        working-directory: iceberg-catalog
+        env:
+          README_ICEBERG_SQL_PACK: ${{ steps.pack-sql.outputs.archive }}
+          README_ICEBERG_TYPESCRIPT_PACK: ${{ steps.pack-iceberg.outputs.archive }}
+        run: npm run test:readme-installs
+      - name: Check README installs with published siblings
+        if: matrix.node-version == '24' && (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag')
+        working-directory: iceberg-catalog
+        run: npm run test:readme-installs
 
   workflows:
     name: Workflow suite

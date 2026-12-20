@@ -1,6 +1,6 @@
 {
   "name": "iceberg-catalog",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Self-host an Apache Iceberg REST catalog and HTTP SQL service with SQLite or PostgreSQL metadata and local or cloud storage.",
   "repository": {
     "type": "git",
@@ -53,6 +53,7 @@
     "iceberg-catalog": "./dist/cli.js"
   },
   "scripts": {
+    "test:readme-installs": "node scripts/check-readme-installs.mjs",
     "build": "tsc --noEmit -p tsconfig.json && node scripts/clean-dist.mjs && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "npm run lint:code && npm run lint:lines && npm run lint:names && npm run lint:types",
@@ -75,40 +76,41 @@
     "test:pyiceberg-interop": "node scripts/test-pyiceberg-interop.mjs"
   },
   "peerDependencies": {
-    "@opentelemetry/api": ">=1.10.0 <1.11.0",
+    "@opentelemetry/api": ">=1.10.0",
     "iceberg-sql": ">=0.6.0",
     "iceberg-typescript": ">=0.7.0"
   },
   "dependencies": {
-    "@opentelemetry/exporter-prometheus": "^0.301.2",
-    "@opentelemetry/sdk-metrics": "^3.1.1",
-    "pg": "^8.23.1"
+    "@opentelemetry/exporter-prometheus": ">=0.301.2",
+    "@opentelemetry/sdk-metrics": ">=3.1.1",
+    "pg": ">=8.23.1"
   },
   "optionalDependencies": {
-    "@aws-sdk/client-s3": "^3.1183.0",
-    "@aws-sdk/client-sts": "^3.1183.0",
-    "@aws-sdk/credential-provider-node": "^3.972.100",
-    "@azure/identity": "^4.14.1",
-    "@azure/storage-blob": "^12.34.0",
-    "@azure/storage-file-datalake": "^12.31.0",
-    "@smithy/hash-node": "^4.5.2",
-    "@smithy/protocol-http": "^5.6.2",
-    "@smithy/signature-v4": "^5.7.5",
-    "google-auth-library": "^11.3.4"
+    "@aws-sdk/client-s3": ">=3.1183.0",
+    "@aws-sdk/client-sts": ">=3.1183.0",
+    "@aws-sdk/credential-provider-node": ">=3.972.100",
+    "@azure/identity": ">=4.14.1",
+    "@azure/storage-blob": ">=12.34.0",
+    "@azure/storage-file-datalake": ">=12.31.0",
+    "@smithy/hash-node": ">=4.5.2",
+    "@smithy/protocol-http": ">=5.6.2",
+    "@smithy/signature-v4": ">=5.7.5",
+    "google-auth-library": ">=11.3.4"
   },
   "devDependencies": {
-    "@opentelemetry/api": "1.10.0",
-    "@types/node": "22.20.5",
-    "@types/pg": "8.23.1",
+    "@cedar-policy/cedar-wasm": ">=4.15.0",
+    "@opentelemetry/api": ">=1.10.0",
+    "@types/node": ">=22.20.5",
+    "@types/pg": ">=8.23.1",
     "iceberg-sql": "file:../iceberg-sql",
     "iceberg-typescript": "file:../iceberg-typescript",
-    "oxlint": "1.95.0",
-    "typedoc": "0.28.20",
-    "typescript": "5.9.3"
+    "oxlint": ">=1.95.0",
+    "typedoc": ">=0.28.20",
+    "typescript": ">=5.9.3"
   },
   "overrides": {
     "typedoc": {
-      "minimatch": "11.0.10"
+      "minimatch": ">=11.0.10"
     }
   }
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0 — 2026-12-20
+
+- Add atomic REST metadata checks for table transactions and property commits.
+- Reuse validated metadata and coalesce persistent cache updates.
+- Improve REST and SQL transaction validation, path checks, and interop tests.
+- Use lower-bound-only dependency ranges, including the Iceberg SQL and
+  Iceberg TypeScript peer dependencies.
+
 ## 0.6.1 — 2026-12-12
 
 - Report metadata validation duration and in-memory cache lookups.
