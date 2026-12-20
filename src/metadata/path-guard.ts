@@ -1,4 +1,5 @@
 import type { FileIO, WritableFileIO } from 'iceberg-typescript/storage';
+import type { TableMetadata } from 'iceberg-typescript/metadata';
 import { IcebergError } from 'iceberg-typescript';
 import { pathToFileURL } from 'node:url';
 import type {
@@ -110,7 +111,9 @@ async function assertNamespaceContainsTableLocation(
 
 export async function validateTableStorageLocations(
   warehouse: string,
-  table: CatalogTableHandle,
+  table: Pick<CatalogTableHandle, 'metadataLocation'> & {
+    metadata: Pick<TableMetadata, 'location' | 'properties'>;
+  },
   namespaceLocation?: string,
   indexedTableLocation?: string,
 ): Promise<LocationChecker> {

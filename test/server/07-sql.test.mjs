@@ -22,6 +22,26 @@ import {
   token,
 } from './support.mjs';
 
+test('explains how to submit SQL writes', async (t) => {
+  const app = await startServer({ sql: { writeEnabled: true } });
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  const response = await fetch(`${app.base}/v1/sql`, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify({ query: 'CREATE NAMESPACE example' }),
+  });
+  assert.equal(response.status, 400);
+  assert.deepEqual((await response.json()).error, {
+    code: 400,
+    sqlCode: 'INVALID_OPERATION',
+    type: 'IllegalStateException',
+    message: 'Use mode "execute" for SQL writes',
+  });
+});
+
 test('reports an unknown SQL commit outcome after the write or timeout',
   async (t) => {
     const directory = await mkdtemp(join(tmpdir(), 'iceberg-sql-commit-'));

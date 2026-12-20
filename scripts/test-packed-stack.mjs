@@ -32,8 +32,12 @@ try {
   ];
   writeFileSync(join(consumer, 'package.json'), '{"private":true}\n');
   execFileSync(npm, [
-    'install', '--omit=optional', '--no-audit', '--no-fund', ...archives,
+    'install', '--strict-peer-deps', '--omit=optional', '--no-audit',
+    '--no-fund', ...archives,
   ], { cwd: consumer, stdio: 'inherit' });
+  execFileSync(npm, ['ls', '--all', '--json'], {
+    cwd: consumer, stdio: ['ignore', 'pipe', 'inherit'],
+  });
   const smoke = readFileSync(join(root, 'test/package/packed-stack.mjs'));
   execFileSync(process.execPath, ['--input-type=module'], {
     cwd: consumer, input: smoke, stdio: ['pipe', 'inherit', 'inherit'],

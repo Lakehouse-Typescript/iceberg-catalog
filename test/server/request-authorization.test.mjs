@@ -6,7 +6,7 @@ import {
   isPromiseLike,
 } from '../../dist/catalog/server/request-authorization.js';
 
-const identity = { subject: 'alice', roles: ['reader'] };
+const identity = { subject: 'user03', roles: ['reader'] };
 const table = {
   kind: 'table',
   identifier: { namespace: ['org', 'analytics'], name: 'orders' },

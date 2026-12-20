@@ -5,7 +5,6 @@ import type { MeterProvider as ApiMeterProvider } from '@opentelemetry/api';
 import { PrometheusExporter } from '@opentelemetry/exporter-prometheus';
 import { MeterProvider } from '@opentelemetry/sdk-metrics';
 import { Pool } from 'pg';
-import type { PoolConfig } from 'pg';
 import { IcebergError } from 'iceberg-typescript';
 import { createAzureFileIO } from 'iceberg-typescript/azure';
 import { createGcsFileIO } from 'iceberg-typescript/gcs';
@@ -155,10 +154,11 @@ export function isPostgreSQLDatabase(database: string): boolean {
 
 export function createPostgreSQLPool(
   database: string,
-  settings: Pick<
-    PoolConfig,
-    'max' | 'idleTimeoutMillis' | 'connectionTimeoutMillis'
-  > = {},
+  settings: {
+    max?: number | undefined;
+    idleTimeoutMillis?: number | null | undefined;
+    connectionTimeoutMillis?: number | undefined;
+  } = {},
 ): {
   pool: PostgreSQLPool;
   close: () => Promise<void>;

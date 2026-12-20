@@ -26,7 +26,12 @@ export function estimatedMetadataRecordBytes(
   record: MetadataValidationRecord,
   key: string,
 ): number {
-  return 64 + key.length * 2 + record.root.length * 2 +
+  const placementBytes = Object.entries(record.placement?.properties ?? {})
+    .reduce(
+      (bytes, [name, value]) => bytes + (name.length + value.length) * 2,
+      0,
+    );
+  return 64 + key.length * 2 + record.root.length * 2 + placementBytes +
     estimatedDependencyBytes(record.dependencies) +
     record.guardedPaths.reduce((bytes, path) => bytes + path.length * 2, 0) +
     record.snapshotKeys.reduce((bytes, snapshotKey) =>

@@ -34,6 +34,11 @@ import {
 import { backendValidatesTableMetadata } from '../backend-validation.js';
 import { assertNoRequiredFieldTightening } from './schema-evolution.js';
 import { commitCreatedTable } from './namespace-table-create-commit.js';
+import {
+  applyTableCommitIfChanged,
+  sameProperties,
+} from './commit-properties.js';
+import { validateLatestTable } from '../../metadata/latest-validation.js';
 
 const maximumTableCommitRetries = 4;
 const minimumTableCommitRetryWaitMs = 5;
@@ -116,7 +121,7 @@ async function commitTableMutation(
     }
     assertExpectedMetadataLocation(body, table.metadataLocation);
     try {
-      applyTableCommit(table.metadata, requirements, updates);
+      applyTableCommitIfChanged(table.metadata, requirements, updates);
     } catch (error) {
       throwBeforeCommitFailure(error, context.signal);
     }
@@ -203,13 +208,13 @@ async function retryTableCommit(
     }
     const base = table.metadata;
     assertExpectedMetadataLocation(body, table.metadataLocation);
-    const metadata = applyRequestedTableUpdates(
+    let metadata = applyRequestedTableUpdates(
       base,
       requirements,
       updates,
       signal,
     );
-    if (metadata.location !== base.location) {
+    if (metadata && metadata.location !== base.location) {
       throw new HttpError(
         406,
         'Changing table locations is not supported by this catalog',
@@ -219,12 +224,23 @@ async function retryTableCommit(
     let properties: Record<string, string> | undefined;
     try {
       properties = await validateAndResolveWritePathProperties(
-        metadata.location,
-        metadata.properties,
+        (metadata ?? base).location,
+        (metadata ?? base).properties,
       );
     } catch (error) {
       throwBeforeCommitFailure(error, signal);
     }
+    if (!metadata && sameProperties(base.properties, properties)) {
+      const validated = await validateUnchangedTableCommit(
+        context, id, table, loadBaseTable, tableUuid, attempt,
+      );
+      if (validated.metadataLocation === table.metadataLocation) {
+        return validated;
+      }
+      table = validated;
+      continue;
+    }
+    metadata ??= applyTableCommit(base, requirements, updates);
     if (properties !== undefined) {
       metadata.properties = properties;
     }
@@ -291,6 +307,37 @@ async function retryTableCommit(
   }
 }
 
+async function validateUnchangedTableCommit(
+  context: NamespaceRouteContext,
+  id: TableIdentifier,
+  table: CatalogTableHandle,
+  reload: () => Promise<CatalogTableHandle>,
+  tableUuid: CatalogTableHandle['metadata']['table-uuid'],
+  attempt: number,
+): Promise<CatalogTableHandle> {
+  const { signal, validateTable } = context;
+  let validated: CatalogTableHandle;
+  try {
+    validated = await validateLatestTable(
+      table,
+      (candidate) => validateTable(id, candidate, { signal }),
+      reload,
+    );
+  } catch (error) {
+    throwBeforeCommitFailure(error, signal);
+  }
+  if (validated.metadataLocation !== table.metadataLocation &&
+    (validated.metadata['table-uuid'] !== tableUuid ||
+      attempt >= maximumTableCommitRetries)) {
+    throw new HttpError(
+      409,
+      'Table metadata changed during commit',
+      'CommitFailedException',
+    );
+  }
+  return validated;
+}
+
 async function loadCommitBaseTable(
   context: NamespaceRouteContext,
   id: TableIdentifier,
@@ -330,10 +377,12 @@ function applyRequestedTableUpdates(
   requirements: ReturnType<typeof parseCommitRequirements>,
   updates: ReturnType<typeof parseTableUpdates>,
   signal: AbortSignal,
-): ReturnType<typeof applyTableCommit> {
+): ReturnType<typeof applyTableCommitIfChanged> {
   try {
-    const metadata = applyTableCommit(base, requirements, updates);
-    assertNoRequiredFieldTightening(base, metadata);
+    const metadata = applyTableCommitIfChanged(base, requirements, updates);
+    if (metadata) {
+      assertNoRequiredFieldTightening(base, metadata);
+    }
     return metadata;
   } catch (error) {
     const clientFailure = clientMetadataValidationFailure(error);

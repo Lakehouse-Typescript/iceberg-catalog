@@ -16,7 +16,7 @@ import {
 } from '../workflows/lakehouse.mjs';
 
 const firstNames = [
-  'Ada', 'Grace', 'Linus', 'Zoë', 'José', 'Łukasz', 'Mei', 'Aarav',
+  'User01', 'User14', 'Linus', 'Zoë', 'José', 'Łukasz', 'Mei', 'Aarav',
   'Fatima', 'Olu', 'Søren', 'Chloé', 'Yuki', 'Nikolai', 'Amara', 'Diego',
 ];
 const lastNames = [

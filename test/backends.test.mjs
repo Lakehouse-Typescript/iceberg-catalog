@@ -314,7 +314,7 @@ test('closes partially opened authorization stores in reverse on setup failure',
 
 test('keeps catalog change contexts off safe requests and supports older SQL packages', async () => {
   const context = {
-    principal: { id: 'alice' },
+    principal: { id: 'user03' },
     request: { id: 'request-1', method: 'GET', path: '/v1/namespaces' },
   };
   let actions = 0;

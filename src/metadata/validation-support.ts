@@ -50,6 +50,10 @@ export interface SnapshotValidationRecord {
 
 export interface MetadataValidationRecord {
   readonly root: string;
+  readonly placement: Pick<
+    TableMetadata,
+    'location' | 'table-uuid' | 'properties'
+  >;
   readonly dependencies: readonly SnapshotValidationDependency[];
   readonly guardedPaths: readonly string[];
   readonly snapshotKeys: readonly string[];

@@ -22,8 +22,12 @@ try {
   const archive = join(artifacts, filename);
   writeFileSync(join(consumer, 'package.json'), '{"private":true}\n');
   execFileSync(npm, [
-    'install', '--omit=optional', '--no-audit', '--no-fund', archive,
+    'install', '--strict-peer-deps', '--omit=optional', '--no-audit',
+    '--no-fund', archive,
   ], { cwd: consumer, stdio: 'inherit' });
+  execFileSync(npm, ['ls', '--all', '--json'], {
+    cwd: consumer, stdio: ['ignore', 'pipe', 'inherit'],
+  });
 
   const smoke = readFileSync(join(root, 'test/package/packed-stack.mjs'));
   execFileSync(process.execPath, ['--input-type=module'], {

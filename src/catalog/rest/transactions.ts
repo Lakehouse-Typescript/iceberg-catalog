@@ -1,11 +1,5 @@
 import { validateTableUpdate } from '../../metadata/validation.js';
-import {
-  applyTableCommit,
-} from 'iceberg-typescript/rest';
-import {
-  parseMetadata,
-  stringifyIcebergJson,
-} from 'iceberg-typescript/metadata';
+import { applyTableCommit } from 'iceberg-typescript/rest';
 import type {
   MetastoreTableMetadataChange,
   MetastoreTableMetadataCheck,
@@ -44,6 +38,10 @@ import {
 import { runIdempotentMutation } from './idempotency.js';
 import { commitStateUnknownError } from './storage-vending.js';
 import { assertNoRequiredFieldTightening } from './schema-evolution.js';
+import {
+  applyTableCommitIfChanged,
+  sameProperties,
+} from './commit-properties.js';
 
 interface ParsedTableChange {
   readonly identifier: ReturnType<typeof bodyIdentifier>;
@@ -151,10 +149,10 @@ async function commitTransaction(
             validateTable,
           );
           assertExpectedMetadataLocation(change.body, table.metadataLocation);
-          const base = parseMetadata(stringifyIcebergJson(table.metadata));
-          let metadata: ReturnType<typeof applyTableCommit>;
+          const base = table.metadata;
+          let metadata: ReturnType<typeof applyTableCommitIfChanged>;
           try {
-            metadata = applyTableCommit(
+            metadata = applyTableCommitIfChanged(
               base,
               change.requirements,
               change.updates,
@@ -168,8 +166,10 @@ async function commitTransaction(
               expectedMetadataLocation: table.metadataLocation,
             } satisfies MetastoreTableMetadataCheck;
           }
-          assertNoRequiredFieldTightening(base, metadata);
-          if (metadata.location !== base.location) {
+          if (metadata) {
+            assertNoRequiredFieldTightening(base, metadata);
+          }
+          if (metadata && metadata.location !== base.location) {
             throw new HttpError(
               406,
               'Changing table locations is not supported by this catalog',
@@ -177,9 +177,20 @@ async function commitTransaction(
             );
           }
           const properties = await validateAndResolveWritePathProperties(
-            metadata.location,
-            metadata.properties,
+            (metadata ?? base).location,
+            (metadata ?? base).properties,
           );
+          if (!metadata && sameProperties(base.properties, properties)) {
+            return {
+              identifier: change.identifier,
+              expectedMetadataLocation: table.metadataLocation,
+            } satisfies MetastoreTableMetadataCheck;
+          }
+          if (!metadata) {
+            metadata = applyTableCommit(
+              base, change.requirements, change.updates,
+            );
+          }
           if (properties !== undefined) {
             metadata.properties = properties;
           }

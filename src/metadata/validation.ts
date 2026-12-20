@@ -7,6 +7,7 @@ import {
   stringifyIcebergJson,
 } from 'iceberg-typescript/metadata';
 import type { TableIdentifier } from 'iceberg-typescript/catalog-sql';
+import type { TableMetadata } from 'iceberg-typescript/metadata';
 import type {
   CatalogFileIO,
   CatalogTableHandle,
@@ -70,10 +71,12 @@ import { validatePendingBatches } from './validation-pending.js';
 import {
   disposeValidationWatchers,
   settleValidationWatchEvents,
-  watchValidationDependencies,
 } from './validation-watch.js';
+import {
+  cacheValidatedMetadata,
+  maximumCachedMetadataEntries,
+} from './validation-cache-write.js';
 
-const maximumCachedMetadataEntries = 10_000;
 const maximumSnapshotValidationCacheBytes = 32 * 1024 * 1024;
 const maximumMetadataValidationCacheBytes = 16 * 1024 * 1024;
 
@@ -185,15 +188,13 @@ async function validateTableMetadataRequest(
   const metadataFingerprint = createHash('sha256')
     .update(serializedMetadata)
     .digest('base64url');
-  const stableTable: CatalogTableHandle = {
-    metadata: parseMetadata(serializedMetadata),
-    metadataLocation: table.metadataLocation,
-  };
-  const tableMetadata = stableTable.metadata;
-  assertMetadataSnapshotLimit(context.maximumSnapshots, tableMetadata);
+  const metadataLocation = table.metadataLocation;
+  const root = typeof inputMetadata.location === 'string'
+    ? inputMetadata.location
+    : parseMetadata(serializedMetadata).location;
   const metadataCacheKey = createMetadataCacheKey(
-    stableTable.metadataLocation,
-    tableMetadata.location,
+    metadataLocation,
+    root,
   ) + `\0${metadataFingerprint}`;
   const flightKey = JSON.stringify([
     identifier.namespace,
@@ -209,8 +210,7 @@ async function validateTableMetadataRequest(
     (validationSignal) => validateTableMetadataUnshared(
       context,
       identifier,
-      stableTable,
-      tableMetadata,
+      metadataLocation,
       metadataCacheKey,
       serializedMetadata,
       validationSignal,
@@ -223,15 +223,25 @@ async function validateTableMetadataRequest(
 async function validateTableMetadataUnshared(
   context: ValidationContext,
   identifier: TableIdentifier,
-  table: CatalogTableHandle,
-  tableMetadata: CatalogTableHandle['metadata'],
+  metadataLocation: string,
   metadataCacheKey: string,
   serializedMetadata: string,
   signal: AbortSignal | undefined,
   allowMissing: MissingSnapshotPolicy,
 ): Promise<void> {
   signal?.throwIfAborted();
-  const root = tableMetadata.location;
+  // The cache key includes the full metadata fingerprint.
+  const cachedPlacement = context.validatedMetadata.get(metadataCacheKey)
+    ?.placement;
+  let parsedMetadata: TableMetadata | undefined;
+  const metadata = cachedPlacement ?? (parsedMetadata = parseMetadata(
+    serializedMetadata,
+  ));
+  if (parsedMetadata) {
+    assertMetadataSnapshotLimit(context.maximumSnapshots, parsedMetadata);
+  }
+  const table = { metadata, metadataLocation };
+  const root = metadata.location;
   const [namespaceLocationResult, indexedTableLocationResult] =
     await Promise.allSettled([
       context.catalog
@@ -253,7 +263,7 @@ async function validateTableMetadataUnshared(
     throw namespaceLocationResult.reason;
   }
   const namespaceLocation = await namespaceBoundaryForTable(
-    context.catalog, identifier, tableMetadata, namespaceLocationResult.value,
+    context.catalog, identifier, metadata, namespaceLocationResult.value,
   );
   const baseWithinRoot = await validateTableStorageLocations(
     context.warehouse,
@@ -272,13 +282,6 @@ async function validateTableMetadataUnshared(
       namespaceLocation,
       indexedTableLocation,
     );
-  const referencedPaths = referencedMetadataPaths(tableMetadata);
-  const guardedPaths = [
-    ...[...referencedPaths].map((path) =>
-      canonicalStoragePath(resolveTableLocation(root, path))
-    ),
-    canonicalStoragePath(table.metadataLocation),
-  ];
   const metadataDirectory = parentStoragePath(table.metadataLocation);
   const directDirectories = new Set(
     metadataDirectory ? [metadataDirectory] : [],
@@ -293,6 +296,15 @@ async function validateTableMetadataUnshared(
   if (metadataCacheHit) {
     return;
   }
+  const tableMetadata = parsedMetadata ?? parseMetadata(serializedMetadata);
+  assertMetadataSnapshotLimit(context.maximumSnapshots, tableMetadata);
+  const referencedPaths = referencedMetadataPaths(tableMetadata);
+  const guardedPaths = [
+    ...[...referencedPaths].map((path) =>
+      canonicalStoragePath(resolveTableLocation(root, path))
+    ),
+    canonicalStoragePath(table.metadataLocation),
+  ];
   await assertPathsWithin(root, referencedPaths, withinRoot, signal);
   for (const path of guardedPaths) {
     context.dirtyDependencies.delete(path);
@@ -300,7 +312,7 @@ async function validateTableMetadataUnshared(
   signal?.throwIfAborted();
   await validateSnapshotMetadata(
     context,
-    serializedMetadata,
+    tableMetadata,
     metadataCacheKey,
     root,
     directDirectories,
@@ -326,7 +338,7 @@ function assertMetadataValidationInput(
 
 async function validateSnapshotMetadata(
   context: ValidationContext,
-  serializedMetadata: string,
+  metadata: TableMetadata,
   metadataCacheKey: string,
   root: string,
   directDirectories: ReadonlySet<string>,
@@ -335,7 +347,6 @@ async function validateSnapshotMetadata(
   guardedPaths: readonly string[],
   allowMissing: MissingSnapshotPolicy,
 ): Promise<void> {
-  const metadata = parseMetadata(serializedMetadata);
   const batches = createSnapshotBatches(metadata, root);
   const previousMetadata = findReusableMetadataRecord(
     context,
@@ -391,6 +402,7 @@ async function validateSnapshotMetadata(
     await cacheValidatedMetadata(
       context,
       metadataCacheKey,
+      metadata,
       root,
       batches.map((batch) => batch.key),
       previousMetadata?.validatedAt,
@@ -430,47 +442,6 @@ function findReusableMetadataRecord(
     return;
   }
   return record;
-}
-
-async function cacheValidatedMetadata(
-  context: ValidationContext,
-  metadataCacheKey: string,
-  root: string,
-  snapshotKeys: readonly string[],
-  previousValidatedAt: number | undefined,
-  knownVersions: ReadonlyMap<string, SnapshotValidationDependency>,
-  guardedPaths: readonly string[],
-): Promise<void> {
-  const completeDependencies = [...knownVersions.values()];
-  const now = performance.now();
-  context.validatedMetadata.set(metadataCacheKey, {
-    root: canonicalStoragePath(root),
-    dependencies: completeDependencies,
-    guardedPaths,
-    snapshotKeys,
-    validatedAt: previousValidatedAt === undefined
-      ? now
-      : Math.min(previousValidatedAt, now),
-  });
-  const canonicalRoot = canonicalStoragePath(root);
-  if (context.validatedMetadata.has(metadataCacheKey)) {
-    context.latestMetadataCacheKeys.delete(canonicalRoot);
-    context.latestMetadataCacheKeys.set(canonicalRoot, metadataCacheKey);
-    while (
-      context.latestMetadataCacheKeys.size > maximumCachedMetadataEntries
-    ) {
-      const oldestRoot = context.latestMetadataCacheKeys.keys().next().value;
-      if (oldestRoot === undefined) {
-        break;
-      }
-      context.latestMetadataCacheKeys.delete(oldestRoot);
-    }
-  }
-  await watchValidationDependencies(
-    context,
-    completeDependencies,
-    guardedPaths,
-  );
 }
 
 /** Validate new snapshots and a changed head strictly during publication. */

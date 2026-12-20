@@ -21,7 +21,7 @@ import {
 } from './lakehouse.mjs';
 
 const regions = ['EMEA', 'APAC', 'AMER'];
-const firstNames = ['Ann', 'Bob', 'Chen', 'Dara', 'Eve', 'Femi', 'Gus'];
+const firstNames = ['Ann', 'User06', 'Chen', 'Dara', 'User12', 'Femi', 'Gus'];
 const lastNames = ['Lee', 'Kim', 'Okafor', 'Novak', 'Silva', 'Ito'];
 
 /** Generates contacts with deterministic, partly colliding attributes. */
@@ -37,7 +37,7 @@ function generateContacts(firstId, count, random) {
       score: random.integer(-50, 500),
       region: regions[id % regions.length],
       street: `${random.integer(1, 999)} Main St`,
-      city: random.pick(['Berlin', 'Osaka', 'Lagos', 'Austin']),
+      city: random.pick(['City02', 'Osaka', 'Lagos', 'Austin']),
       zip: String(random.integer(10_000, 99_999)),
     };
   });

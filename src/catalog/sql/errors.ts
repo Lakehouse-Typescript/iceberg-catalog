@@ -155,6 +155,12 @@ export function sqlErrorMessage(error: unknown): string {
   if (error instanceof HttpError && error.sqlMessage !== undefined) {
     return error.sqlMessage;
   }
+  if (
+    sqlErrorCode(error) === 'INVALID_OPERATION' &&
+    error instanceof Error && error.name === 'SqlWriteModeError'
+  ) {
+    return 'Use mode "execute" for SQL writes';
+  }
   return sqlErrorMessageForCode(sqlErrorCode(error), error, status);
 }
 

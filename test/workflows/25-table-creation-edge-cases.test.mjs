@@ -207,7 +207,7 @@ test('25 table creation edge cases: CTAS failure, races, staging, versions, cons
     await assert.rejects(
       catalog.createTransaction(id, { schema: contactSchema },
         async (transaction) => {
-          await transaction.append([{ contact_id: 1n, full_name: 'Ada' }]);
+          await transaction.append([{ contact_id: 1n, full_name: 'User01' }]);
           throw new Error('source extract truncated');
         }),
       /truncated/u,
@@ -218,8 +218,8 @@ test('25 table creation edge cases: CTAS failure, races, staging, versions, cons
       properties: { owner: 'crm-data' },
     }, async (transaction) => {
       await transaction.append([
-        { contact_id: 1n, full_name: 'Ada Lovelace' },
-        { contact_id: 2n, full_name: 'Grace Hopper' },
+        { contact_id: 1n, full_name: 'Sample One' },
+        { contact_id: 2n, full_name: 'Sample Two' },
       ]);
     });
     assert.equal(created.metadata.snapshots.length, 1);
@@ -230,7 +230,7 @@ test('25 table creation edge cases: CTAS failure, races, staging, versions, cons
     assert.deepEqual(
       await lake.rows('SELECT contact_id, full_name FROM contacts ' +
         'ORDER BY contact_id', sql),
-      [[1n, 'Ada Lovelace'], [2n, 'Grace Hopper']],
+      [[1n, 'Sample One'], [2n, 'Sample Two']],
     );
   });
 
