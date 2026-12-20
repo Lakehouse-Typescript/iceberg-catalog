@@ -7,6 +7,9 @@
 
 Self-host an Apache Iceberg REST catalog and HTTP SQL server in TypeScript. Store catalog records in SQLite or PostgreSQL and table files in a warehouse directory or object store. Connect applications with iceberg-typescript and run SQL with iceberg-sql.
 
+[Quick start](#quick-start) · [Guides](#documentation) · [Development](#development) · [License](#license)
+
+
 - Create and manage namespaces (groups of tables), tables, and views.
 - Query tables with SQL over HTTP. Read queries work by default; enable writes
   in the [configuration](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/configuration.md).

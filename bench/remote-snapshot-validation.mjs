@@ -144,6 +144,12 @@ async function measureValidation() {
 try {
   const cold = await measureValidation();
   const warm = await measureValidation();
+  const warmSamples = [];
+  for (let index = 0; index < 15; index += 1) {
+    warmSamples.push(await measureValidation());
+  }
+  const warmDurations = warmSamples.map(({ durationMs }) => durationMs)
+    .sort((left, right) => left - right);
   clockOffsetMs = remoteValidationCacheFreshnessMs + 1;
   const afterExpiry = await measureValidation();
   console.log(JSON.stringify({
@@ -154,6 +160,13 @@ try {
     expiryAdvanceMs: clockOffsetMs,
     cold,
     warm,
+    warmRepeated: {
+      samples: warmSamples.length,
+      medianMs: warmDurations[Math.floor(warmDurations.length / 2)],
+      p95Ms: warmDurations[Math.ceil(warmDurations.length * 0.95) - 1],
+      objectReads: warmSamples.reduce((sum, sample) => sum + sample.objectReads, 0),
+      versionChecks: warmSamples.reduce((sum, sample) => sum + sample.versionChecks, 0),
+    },
     afterExpiry,
     remoteObjectStoreLatencyMeasured: false,
   }));

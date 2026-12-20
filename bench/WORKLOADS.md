@@ -134,3 +134,5 @@ generates 1,000 snapshots with three empty manifests each, counts object reads
 and file-version checks for a cold load, a warm load, and an expired-cache load.
 Its synthetic FileIO models version checks without network latency; use the
 REST workloads above for service-level timing against a configured object store.
+The output includes median and p95 latency across 15 warm validations and
+counts their object reads and version checks.
