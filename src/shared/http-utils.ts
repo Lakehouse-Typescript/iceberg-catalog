@@ -1,3 +1,5 @@
+import { HttpError } from '../error-definitions.js';
+export { HttpError } from '../error-definitions.js';
 import { ServerResponse } from 'node:http';
 import type { Writable } from 'node:stream';
 import type {
@@ -8,7 +10,6 @@ import {
   getIcebergErrorCode as readIcebergErrorCode,
   parseIcebergJson,
   stringifyIcebergJson,
-  type IcebergErrorCode,
 } from 'iceberg-typescript';
 import { catalogErrorResponseDetails } from 'iceberg-typescript/rest';
 import { isRecord } from './value-utils.js';
@@ -37,23 +38,6 @@ export function cacheRequestBody(
   body: Uint8Array,
 ): void {
   bufferedRequestBodies.set(request, Buffer.from(body));
-}
-
-export class HttpError extends Error {
-  readonly closeConnection: boolean;
-
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly errorType?: string,
-    readonly icebergCode?: IcebergErrorCode,
-    closeConnection = false,
-    readonly sqlMessage?: string,
-  ) {
-    super(message);
-    this.name = 'HttpError';
-    this.closeConnection = closeConnection;
-  }
 }
 
 export function assertLiveResponse(

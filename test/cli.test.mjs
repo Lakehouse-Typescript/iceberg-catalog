@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -993,7 +994,7 @@ test('forwards PostgreSQL pool and client queries and logs client errors', async
   let handlePoolError;
   let stderr = '';
   const originalWrite = process.stderr.write;
-  const client = {
+  const client = Object.assign(new EventEmitter(), {
     async query(...args) {
       calls.push(['client.query', ...args]);
       return { rows: [] };
@@ -1001,7 +1002,7 @@ test('forwards PostgreSQL pool and client queries and logs client errors', async
     release(destroy) {
       calls.push(['client.release', destroy]);
     },
-  };
+  });
   try {
     prototype.query = async function (...args) {
       calls.push(['pool.query', ...args]);
@@ -1035,7 +1036,15 @@ test('forwards PostgreSQL pool and client queries and logs client errors', async
     await connection.query('client sql', [3]);
     await connection.queryNamed('client named', 'select $1', [4]);
     await connection.queryNamed('client unnamed', 'select 1');
-    connection.release(true);
+    const disconnected = Object.assign(new Error('server restarted'), { code: '57P01' });
+    client.emit('error', disconnected);
+    await assert.rejects(
+      connection.query('after disconnect'),
+      (error) => error === disconnected,
+    );
+    await assert.rejects(connection.queryNamed('after disconnect', 'select 1'),
+      (error) => error === disconnected);
+    connection.release();
     handlePoolError(new Error('client disconnected'));
     handlePoolError(Object.assign(new Error('client reset'), {
       code: 'ECONNRESET',
@@ -1063,6 +1072,7 @@ test('forwards PostgreSQL pool and client queries and logs client errors', async
     ]);
     assert.match(stderr, /PostgreSQL pool client error\n/u);
     assert.match(stderr, /PostgreSQL pool client error \(ECONNRESET\)/u);
+    assert.match(stderr, /PostgreSQL pool client error \(57P01\)/u);
   } finally {
     prototype.query = originalMethods.query;
     prototype.connect = originalMethods.connect;

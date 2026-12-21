@@ -157,7 +157,8 @@ export function sqlErrorMessage(error: unknown): string {
   }
   if (
     sqlErrorCode(error) === 'INVALID_OPERATION' &&
-    error instanceof Error && error.name === 'SqlWriteModeError'
+    error instanceof Error && (error.name === 'SqlWriteModeError' ||
+      error.message === 'Expected one read-only SQL statement')
   ) {
     return 'Use mode "execute" for SQL writes';
   }

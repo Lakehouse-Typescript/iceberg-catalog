@@ -4,7 +4,7 @@ import { metrics } from '@opentelemetry/api';
 import type { MeterProvider as ApiMeterProvider } from '@opentelemetry/api';
 import { PrometheusExporter } from '@opentelemetry/exporter-prometheus';
 import { MeterProvider } from '@opentelemetry/sdk-metrics';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { IcebergError } from 'iceberg-typescript';
 import { createAzureFileIO } from 'iceberg-typescript/azure';
 import { createGcsFileIO } from 'iceberg-typescript/gcs';
@@ -164,12 +164,27 @@ export function createPostgreSQLPool(
   close: () => Promise<void>;
 } {
   const pool = new Pool({ connectionString: database, ...settings });
-  pool.on('error', (error: Error) => {
+  const observedClients = new WeakSet<PoolClient>();
+  const clientErrors = new WeakMap<PoolClient, Error>();
+  const reportedErrors = new WeakSet<Error>();
+  const reportClientError = (error: Error) => {
+    if (reportedErrors.has(error)) { return; }
+    reportedErrors.add(error);
     const code = 'code' in error && typeof error.code === 'string'
       ? ` (${error.code})`
       : '';
     process.stderr.write(`PostgreSQL pool client error${code}\n`);
-  });
+  };
+  const observeClient = (client: PoolClient) => {
+    if (observedClients.has(client)) { return; }
+    observedClients.add(client);
+    client.on('error', (error: Error) => {
+      clientErrors.set(client, error);
+      reportClientError(error);
+    });
+  };
+  pool.on('connect', observeClient);
+  pool.on('error', reportClientError);
   const catalogPool: PostgreSQLPool = {
     query(text, values) {
       return pool.query(text, values);
@@ -183,19 +198,24 @@ export function createPostgreSQLPool(
     },
     async connect() {
       const client = await pool.connect();
+      observeClient(client);
+      const query = <T>(operation: () => Promise<T>): Promise<T> => {
+        const error = clientErrors.get(client);
+        return error ? Promise.reject(error) : operation();
+      };
       return {
         query(text, values) {
-          return client.query(text, values);
+          return query(() => client.query(text, values));
         },
         queryNamed(name, text, values) {
-          return client.query<Record<string, unknown>, unknown[]>({
+          return query(() => client.query<Record<string, unknown>, unknown[]>({
             name,
             text,
             ...(values === undefined ? {} : { values }),
-          });
+          }));
         },
         release(destroy) {
-          client.release(destroy);
+          client.release(clientErrors.has(client) || destroy);
         },
       };
     },

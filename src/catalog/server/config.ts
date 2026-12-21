@@ -1,4 +1,5 @@
 import type { IcebergServerOptions } from '../types.js';
+import { validateSqlLimits } from 'iceberg-sql';
 import { normalizeHost } from './host.js';
 import { createIdempotencyContext } from '../rest/idempotency.js';
 import { hasSharedBearerAuthorization } from '../auth-policy.js';
@@ -317,7 +318,14 @@ function validateServerLimits(
   if (limits.sql?.query !== undefined) {
     const queryLimits = limits.sql.query;
     assertOptionsObject(queryLimits, 'limits.sql.query');
-    validateSqlQueryLimits(queryLimits);
+    try {
+      validateSqlLimits(queryLimits);
+    } catch (cause) {
+      const message = cause instanceof Error
+        ? cause.message
+        : 'Invalid SQL limits';
+      throw new TypeError(`limits.sql.query: ${message}`, { cause });
+    }
   }
   assertPositiveInteger(
     limits.rest?.maxTransactionTables,
@@ -336,34 +344,6 @@ function assertOptionsObject(
 ): asserts value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError(`${label} must be an options object`);
-  }
-}
-
-function validateSqlQueryLimits(value: Record<string, unknown>): void {
-  const names = new Set([
-    'maxRecursionLevel',
-    'maxRecursionRows',
-    'maxResultRows',
-    'maxWorkingMemoryBytes',
-    'maxSqlLength',
-    'maxSqlTokens',
-    'maxScannedRows',
-    'maxStringLength',
-  ]);
-  for (const [name, limit] of Object.entries(value)) {
-    if (!names.has(name)) {
-      throw new TypeError(`limits.sql.query: Unknown SQL limit: ${name}`);
-    }
-    if (name === 'maxWorkingMemoryBytes' && limit === null) {
-      continue;
-    }
-    if (
-      typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0
-    ) {
-      throw new TypeError(
-        `limits.sql.query: ${name} must be a nonnegative safe integer`,
-      );
-    }
   }
 }
 

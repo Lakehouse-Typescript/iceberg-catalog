@@ -669,7 +669,14 @@ test('validates server limits, authorization options, and scan planning', () => 
     },
     limits: {
       rest: { maxTransactionTables: 100_000 },
-      sql: { query: { maxWorkingMemoryBytes: null, maxResultRows: 0 } },
+      sql: {
+        query: {
+          maxJoinComparisons: 0,
+          maxWorkingMemoryBytes: null,
+          maxResultRows: 0,
+          maxSqlTokens: undefined,
+        },
+      },
     },
     allowedHosts: ['example.com'],
   });
