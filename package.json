@@ -1,6 +1,6 @@
 {
   "name": "iceberg-catalog",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Self-host an Apache Iceberg REST catalog and HTTP SQL service with SQLite or PostgreSQL metadata and local or cloud storage.",
   "repository": {
     "type": "git",
@@ -44,6 +44,10 @@
     "LICENSE"
   ],
   "exports": {
+    "./errors": {
+      "types": "./dist/error-catalog.d.ts",
+      "default": "./dist/error-catalog.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
@@ -56,7 +60,8 @@
     "test:readme-installs": "node scripts/check-readme-installs.mjs",
     "build": "tsc --noEmit -p tsconfig.json && node scripts/clean-dist.mjs && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "npm run lint:code && npm run lint:lines && npm run lint:names && npm run lint:types",
+    "lint": "npm run lint:code && npm run lint:lines && npm run lint:names && npm run lint:types && npm run lint:errors",
+    "lint:errors": "node scripts/check-error-contracts.mjs",
     "lint:code": "oxlint .",
     "lint:lines": "node scripts/check-line-length.mjs",
     "lint:names": "node scripts/check-names.mjs",
@@ -98,12 +103,13 @@
     "google-auth-library": ">=11.3.4"
   },
   "devDependencies": {
+    "@babel/parser": ">=7.29.21",
     "@cedar-policy/cedar-wasm": ">=4.15.0",
     "@opentelemetry/api": ">=1.10.0",
     "@types/node": ">=22.20.5",
     "@types/pg": ">=8.23.1",
-    "iceberg-sql": "file:../iceberg-sql",
-    "iceberg-typescript": "file:../iceberg-typescript",
+    "iceberg-sql": ">=0.6.0",
+    "iceberg-typescript": ">=0.7.0",
     "oxlint": ">=1.95.0",
     "typedoc": ">=0.28.20",
     "typescript": ">=5.9.3"

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 — 2026-12-21
+
+- Export stable catalog error definitions through `iceberg-catalog/errors`.
+- Validate server SQL limits with the Iceberg SQL runtime validator.
+- Observe PostgreSQL client errors and retire failed clients before reuse.
+- Improve server configuration diagnostics and CLI runtime coverage.
+
 ## 0.7.0 — 2026-12-20
 
 - Add atomic REST metadata checks for table transactions and property commits.
