@@ -215,7 +215,8 @@ async function deleteTable(
   await runIdempotentMutation(context, async (mutationContext) => {
     const { response, options, url, signal } = mutationContext;
     const catalog = options.catalog;
-    const purgeValue = url.searchParams.get('purgeRequested') ?? 'false';
+    const purgeValue = (url.searchParams.get('purgeRequested') ?? 'false')
+      .toLowerCase();
     if (purgeValue !== 'true' && purgeValue !== 'false') {
       throw new HttpError(400, 'Invalid purgeRequested value');
     }

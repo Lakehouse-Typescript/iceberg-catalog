@@ -362,6 +362,27 @@ test('covers REST view and table route fallbacks', async () => {
     { status: 400 },
   );
 
+  const pythonTrue = functionRouteContext({}, tablePath, {
+    method: 'DELETE',
+    url: 'http://catalog/v1/namespaces/analytics/tables/events' +
+      '?purgeRequested=True',
+  });
+  await assert.rejects(
+    namespaceTableRoute(pythonTrue.context, namespace),
+    { status: 406, errorType: 'UnsupportedOperationException' },
+  );
+  const pythonFalse = functionRouteContext({
+    async tableExists() { return false; },
+  }, tablePath, {
+    method: 'DELETE',
+    url: 'http://catalog/v1/namespaces/analytics/tables/events' +
+      '?purgeRequested=False',
+  });
+  await assert.rejects(
+    namespaceTableRoute(pythonFalse.context, namespace),
+    { status: 404, errorType: 'NoSuchTableException' },
+  );
+
   const unsupportedDefaultDrop = functionRouteContext({
     async dropTable() {
       return true;
