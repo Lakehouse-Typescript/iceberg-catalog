@@ -74,21 +74,48 @@ async function closeResources(
 }
 
 async function main(): Promise<void> {
-  const command = process.argv[2];
+  const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
+    process.stdout.write(
+      'Usage: iceberg-catalog [serve [--port <port>] | worker]\n' +
+        'The serve port defaults to ICEBERG_PORT or 8181.\n',
+    );
+    return;
+  }
+  const command = args[0] === 'serve' || args[0] === 'worker'
+    ? args.shift()
+    : undefined;
   if (command === 'worker') {
+    if (args.length) {
+      throw new IcebergError(
+        'INVALID_ARGUMENT', 'Usage: iceberg-catalog [serve | worker]',
+      );
+    }
     await runMaintenanceWorker();
     return;
   }
-  if (command !== undefined && command !== 'serve') {
+  let port: string | undefined;
+  if (args.length === 2 && args[0] === '--port') {
+    port = args[1];
+  } else if (args.length === 1 && args[0]?.startsWith('--port=')) {
+    port = args[0].slice('--port='.length);
+  } else if (args.length !== 0) {
     throw new IcebergError(
       'INVALID_ARGUMENT', 'Usage: iceberg-catalog [serve | worker]',
     );
   }
-  await serveCatalog();
+  if (port !== undefined && !/^\d+$/u.test(port)) {
+    throw new IcebergError(
+      'INVALID_ARGUMENT', '--port must be an integer from 0 to 65535',
+    );
+  }
+  await serveCatalog(port === undefined
+    ? process.env
+    : { ...process.env, ICEBERG_PORT: port });
 }
 
-async function serveCatalog(): Promise<void> {
-  const settings = readSettings(process.env);
+async function serveCatalog(environment: NodeJS.ProcessEnv): Promise<void> {
+  const settings = readSettings(environment);
   const warehouses: CliWarehouse[] = settings.warehouses
     ? Object.entries(settings.warehouses).map(([id, location]) => ({
       id,
@@ -100,22 +127,22 @@ async function serveCatalog(): Promise<void> {
   const cleanup = () => closeResources([...closers].reverse());
   try {
     const extension = await loadCliExtension(
-      process.env.ICEBERG_CONFIG_MODULE,
-      { environment: process.env, database: settings.database, warehouses },
+      environment.ICEBERG_CONFIG_MODULE,
+      { environment, database: settings.database, warehouses },
     );
     assertCliAuthorizationPolicy(settings, extension);
-    const fileIO = createCliFileIORuntime(process.env, extension);
+    const fileIO = createCliFileIORuntime(environment, extension);
     closers.push(fileIO.close);
     const authenticate = await authenticator(settings, extension);
     const credentialVendor = createCliStorageCredentialVendor(
-      process.env,
+      environment,
       warehouses,
       extension,
     );
     if (credentialVendor) {
       closers.push(credentialVendor.close);
     }
-    const metrics = createCliMetricsRuntime(process.env, extension);
+    const metrics = createCliMetricsRuntime(environment, extension);
     closers.push(metrics.close);
     const database = isPostgreSQLDatabase(settings.database)
       ? createPostgreSQLPool(settings.database, {

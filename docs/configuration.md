@@ -23,6 +23,10 @@ authentication use an `authorize` callback from `ICEBERG_CONFIG_MODULE`.
 The `/health` readiness endpoint checks the request host and catalog
 availability without requiring a token.
 
+The server allows ten failed authentication attempts per client address in a
+rolling 60-second window. All credentials from that address share the limit.
+Forwarded-IP headers do not change the address used for this limit.
+
 ## Environment variables
 
 | Variable | Default | Purpose |
@@ -43,7 +47,7 @@ availability without requiring a token.
 | `ICEBERG_MAINTENANCE_WAREHOUSE` | unset | Warehouse selected by a CLI worker using `ICEBERG_WAREHOUSES` |
 | `ICEBERG_CONFIG_MODULE` | unset | ESM module for custom authentication, catalog and management authorization, storage, vending, or metrics |
 | `ICEBERG_HOST` | `127.0.0.1` | Listener host |
-| `ICEBERG_PORT` | `8181` | Listener port; `0` selects an available port |
+| `ICEBERG_PORT` | `8181` | Listener port; `0` selects an available port. `serve --port <port>` overrides this setting. |
 | `ICEBERG_ALLOWED_HOSTS` | loopback host names | Comma-separated HTTP Host header allowlist |
 | `ICEBERG_CATALOG_PREFIX` | unset | Prefix for catalog routes |
 | `ICEBERG_MAX_REQUEST_BYTES` | 4 MiB | Maximum REST request body size |

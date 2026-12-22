@@ -47,7 +47,7 @@ function runCli(args = [], overrides = {}) {
   });
 }
 
-async function startAndStopCli(overrides, t, expectedExitCode = 0) {
+async function startAndStopCli(overrides, t, expectedExitCode = 0, args = []) {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-cli-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const environment = cleanEnvironment({
@@ -59,7 +59,7 @@ async function startAndStopCli(overrides, t, expectedExitCode = 0) {
   if (Object.hasOwn(overrides, 'ICEBERG_WAREHOUSES')) {
     delete environment.ICEBERG_WAREHOUSE;
   }
-  const child = spawn(process.execPath, ['dist/cli.js'], {
+  const child = spawn(process.execPath, ['dist/cli.js', ...args], {
     env: environment,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -204,6 +204,19 @@ test('prints usage for unsupported CLI commands', () => {
   assert.equal(result.stdout, '');
   assert.equal(result.stderr.trim(),
     'Usage: iceberg-catalog [serve | worker]');
+});
+
+test('serves on the requested port and prints help without starting', async (t) => {
+  const help = runCli(['--help']);
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /--port/u);
+  const output = await startAndStopCli(
+    { ICEBERG_PORT: 'invalid' }, t, 0, ['serve', '--port', '0'],
+  );
+  assert.match(output, /Iceberg catalog listening on .*:[0-9]+/u);
+  const invalid = runCli(['serve', '--port=invalid']);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /--port must be an integer/u);
 });
 
 test('requires an authorization policy with CLI custom authentication', async (t) => {
@@ -1036,7 +1049,9 @@ test('forwards PostgreSQL pool and client queries and logs client errors', async
     await connection.query('client sql', [3]);
     await connection.queryNamed('client named', 'select $1', [4]);
     await connection.queryNamed('client unnamed', 'select 1');
-    const disconnected = Object.assign(new Error('server restarted'), { code: '57P01' });
+    const disconnected = Object.assign(new Error('server restarted'), {
+      code: '57P01',
+    });
     client.emit('error', disconnected);
     await assert.rejects(
       connection.query('after disconnect'),
