@@ -103,6 +103,8 @@ For SQL, `query` accepts the `SqlLimits` fields from `iceberg-sql`, such as
 `maxJoinComparisons`, `maxResultRows`, `maxScannedRows`, `maxSqlLength`,
 `maxSqlTokens`, and `maxWorkingMemoryBytes`. The SQL engine validates these
 fields and applies its limit semantics.
+Use `maxJoinComparisons` with `iceberg-sql` 0.8.0 or later. Earlier versions
+support the other limits listed above.
 The catalog server allows up to 4,096 SQL tokens per statement by default;
 set `limits.sql.query.maxSqlTokens` to choose a different limit.
 
