@@ -1,5 +1,4 @@
 import type { IncomingMessage } from 'node:http';
-import { createHash } from 'node:crypto';
 
 const authenticationFailureWindowMs = 60_000;
 const maximumAuthenticationFailures = 10;
@@ -10,10 +9,9 @@ export class AuthenticationFailureLimiter {
 
   retryAfterSeconds(
     request: IncomingMessage,
-    credential: string,
     now: number,
   ): number | undefined {
-    const key = clientKey(request, credential);
+    const key = clientAddress(request);
     if (key === undefined) {
       return;
     }
@@ -35,12 +33,11 @@ export class AuthenticationFailureLimiter {
 
   recordAttempt(
     request: IncomingMessage,
-    credential: string,
     now: number,
     failed: boolean,
   ): void {
     if (failed) {
-      const key = clientKey(request, credential);
+      const key = clientAddress(request);
       if (key !== undefined) {
         this.recordFailure(key, now);
       }
@@ -91,19 +88,4 @@ export function authenticationCredential(
 
 function clientAddress(request: IncomingMessage): string | undefined {
   return request.socket.remoteAddress;
-}
-
-function clientKey(
-  request: IncomingMessage,
-  credential: string,
-): string | undefined {
-  const address = clientAddress(request);
-  if (address === undefined) {
-    return;
-  }
-  return createHash('sha256')
-    .update(address)
-    .update('\0')
-    .update(credential)
-    .digest('hex');
 }

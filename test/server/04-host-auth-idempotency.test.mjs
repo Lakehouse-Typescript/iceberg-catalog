@@ -110,7 +110,7 @@ test('requires a bearer token and rejects a rebound Host header', async (t) => {
   assert.match(rawResponse, /MisdirectedRequestException/u);
 });
 
-test('limits repeated failures without blocking another bearer token', async (t) => {
+test('limits all credentials after repeated failures from one client', async (t) => {
   const app = await startServer();
   t.after(async () => {
     await app.server.close();
@@ -132,12 +132,12 @@ test('limits repeated failures without blocking another bearer token', async (t)
   const separateCredential = await fetch(`${app.base}/v1/config`, {
     headers: { authorization: 'Bearer invalid-token-two' },
   });
-  assert.equal(separateCredential.status, 401);
+  assert.equal(separateCredential.status, 429);
 
   const valid = await fetch(`${app.base}/v1/config`, {
     headers: app.headers,
   });
-  assert.equal(valid.status, 200);
+  assert.equal(valid.status, 429);
 });
 
 test('does not limit requests while authentication is still in flight', async (t) => {

@@ -118,7 +118,6 @@ async function principal(
   if (credential !== undefined) {
     const retryAfter = authenticationFailures.retryAfterSeconds(
       request,
-      credential,
       now,
     );
     if (retryAfter !== undefined) {
@@ -153,7 +152,6 @@ async function principal(
     if (credential !== undefined) {
       authenticationFailures.recordAttempt(
         request,
-        credential,
         Date.now(),
         icebergStatus(error) === 401,
       );
@@ -166,7 +164,6 @@ async function principal(
   if (credential !== undefined) {
     authenticationFailures.recordAttempt(
       request,
-      credential,
       Date.now(),
       true,
     );

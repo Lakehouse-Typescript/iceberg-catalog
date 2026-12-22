@@ -12,32 +12,36 @@ function request(remoteAddress, authorization) {
   };
 }
 
-test('limits repeated authentication failures per client and credential', () => {
+test('limits repeated authentication failures per client', () => {
   const limiter = new AuthenticationFailureLimiter();
   const client = request('192.0.2.1', 'Bearer rejected');
   const now = 10_000;
 
   assert.equal(
-    limiter.retryAfterSeconds(client, 'Bearer rejected', now), undefined,
+    limiter.retryAfterSeconds(client, now), undefined,
   );
   for (let attempt = 0; attempt < 9; attempt += 1) {
-    limiter.recordAttempt(client, 'Bearer rejected', now + attempt, true);
+    limiter.recordAttempt(client, now + attempt, true);
   }
   assert.equal(
-    limiter.retryAfterSeconds(client, 'Bearer rejected', now + 9),
+    limiter.retryAfterSeconds(client, now + 9),
     undefined,
   );
-  limiter.recordAttempt(client, 'Bearer rejected', now + 9, true);
+  limiter.recordAttempt(client, now + 9, true);
   assert.equal(
-    limiter.retryAfterSeconds(client, 'Bearer rejected', now + 9),
+    limiter.retryAfterSeconds(client, now + 9),
     60,
   );
   assert.equal(
-    limiter.retryAfterSeconds(client, 'Bearer other', now + 9),
+    limiter.retryAfterSeconds(request('192.0.2.1', 'Bearer other'), now + 9),
+    60,
+  );
+  assert.equal(
+    limiter.retryAfterSeconds(request('192.0.2.2', 'Bearer other'), now + 9),
     undefined,
   );
   assert.equal(
-    limiter.retryAfterSeconds(client, 'Bearer rejected', now + 60_010),
+    limiter.retryAfterSeconds(client, now + 60_010),
     undefined,
   );
 });
@@ -47,13 +51,13 @@ test('ignores successful attempts and requests without a client address', () => 
   const client = request('192.0.2.2', 'Bearer rejected');
   const addressless = request(undefined, 'Bearer rejected');
 
-  limiter.recordAttempt(client, 'Bearer rejected', 1, false);
-  limiter.recordAttempt(addressless, 'Bearer rejected', 1, true);
+  limiter.recordAttempt(client, 1, false);
+  limiter.recordAttempt(addressless, 1, true);
   assert.equal(
-    limiter.retryAfterSeconds(client, 'Bearer rejected', 1), undefined,
+    limiter.retryAfterSeconds(client, 1), undefined,
   );
   assert.equal(
-    limiter.retryAfterSeconds(addressless, 'Bearer rejected', 1),
+    limiter.retryAfterSeconds(addressless, 1),
     undefined,
   );
 });
@@ -62,18 +66,18 @@ test('evicts the oldest client when the tracking limit is reached', () => {
   const limiter = new AuthenticationFailureLimiter();
   for (let index = 0; index <= 4_096; index += 1) {
     const client = request(`192.0.2.${index}`, 'Bearer rejected');
-    limiter.recordAttempt(client, 'Bearer rejected', index, true);
+    limiter.recordAttempt(client, index, true);
   }
 
   assert.equal(
     limiter.retryAfterSeconds(
-      request('192.0.2.0', 'Bearer rejected'), 'Bearer rejected', 5_000,
+      request('192.0.2.0', 'Bearer rejected'), 5_000,
     ),
     undefined,
   );
   assert.equal(
     limiter.retryAfterSeconds(
-      request('192.0.2.4096', 'Bearer rejected'), 'Bearer rejected', 5_000,
+      request('192.0.2.4096', 'Bearer rejected'), 5_000,
     ),
     undefined,
   );
