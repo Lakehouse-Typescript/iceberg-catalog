@@ -2,7 +2,6 @@ import {
   constants as cryptoConstants,
   createPublicKey,
   verify as verifySignature,
-  type JsonWebKey,
 } from 'node:crypto';
 import { isRecord } from '../shared/value-utils.js';
 
@@ -296,7 +295,10 @@ function importOidcPublicKey(
   jwk: Record<string, unknown>,
   algorithm: string,
 ) {
-  let key: JsonWebKey;
+  let key:
+    | { kty: 'RSA'; n: string; e: string }
+    | { kty: 'EC'; crv: string; x: string; y: string }
+    | { kty: 'OKP'; crv: string; x: string };
   if (algorithm.startsWith('RS') || algorithm.startsWith('PS')) {
     key = {
       kty: 'RSA',
