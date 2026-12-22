@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { validateSqlLimits } from 'iceberg-sql';
 
 import {
   HttpError,
@@ -671,7 +672,6 @@ test('validates server limits, authorization options, and scan planning', () => 
       rest: { maxTransactionTables: 100_000 },
       sql: {
         query: {
-          maxJoinComparisons: 0,
           maxWorkingMemoryBytes: null,
           maxResultRows: 0,
           maxSqlTokens: undefined,
@@ -797,6 +797,26 @@ test('validates server limits, authorization options, and scan planning', () => 
       message,
     );
   }
+});
+
+test('validates join limits supported by the installed SQL version', () => {
+  const options = {
+    catalog: { name: 'options-test', warehouse: '/tmp/options' },
+    authenticate: async () => undefined,
+    authorize: async () => true,
+    limits: { sql: { query: { maxJoinComparisons: 0 } } },
+  };
+  try {
+    validateSqlLimits(options.limits.sql.query);
+  } catch (error) {
+    assert.match(error.message, /Unknown SQL limit: maxJoinComparisons/u);
+    assert.throws(
+      () => validateServerOptions(options),
+      /Unknown SQL limit: maxJoinComparisons/u,
+    );
+    return;
+  }
+  validateServerOptions(options);
 });
 
 test('rejects staged table creation without backend reservation support', async () => {

@@ -15,7 +15,8 @@ test('replaces disconnected checked-out and idle PostgreSQL clients', {
   await admin.connect();
   try {
     held = await adapter.pool.connect();
-    const heldPid = (await held.query('select pg_backend_pid() as pid')).rows[0].pid;
+    const heldResult = await held.query('select pg_backend_pid() as pid');
+    const heldPid = heldResult.rows[0].pid;
     const idlePid = (await adapter.pool.query(
       'select pg_backend_pid() as pid',
     )).rows[0].pid;
