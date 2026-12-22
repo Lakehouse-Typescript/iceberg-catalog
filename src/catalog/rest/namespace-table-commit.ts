@@ -177,6 +177,17 @@ async function commitExistingTable(
 ): Promise<CatalogTableHandle> {
   const propertiesOnly = updates.every(({ action }) =>
     action === 'set-properties' || action === 'remove-properties');
+  if (propertiesOnly) {
+    return await withCatalogLocationLock(
+      context.options.catalog,
+      context.signal,
+      () => retryTableCommit(context, id, body, requirements, updates, true),
+      undefined,
+      `rest-properties:${tableMetadataCommitLockKey(id)}`,
+      'exclusive',
+      { finishStartedAction: true },
+    );
+  }
   return await retryTableCommit(
     context,
     id,

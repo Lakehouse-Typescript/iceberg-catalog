@@ -152,3 +152,43 @@ test('includes unchanged tables in atomic transaction checks', async (t) => {
   });
   assert.equal(orders.metadata.properties.owner, 'other');
 });
+
+test('merges concurrent unconditional property updates', async (t) => {
+  const app = await startBackendServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  await createNamespace(app.base, app.headers, ['analytics']);
+  const tables = '/v1/namespaces/analytics/tables';
+  const post = (path, body) => fetch(app.base + path, {
+    method: 'POST',
+    headers: app.headers,
+    body: JSON.stringify(body),
+  });
+  const created = await post(tables, { name: 'events', schema });
+  assert.equal(created.status, 200);
+  await created.arrayBuffer();
+  const responses = await Promise.all(Array.from({ length: 16 }, (_, index) =>
+    post(tables + '/events', {
+      requirements: [],
+      updates: [{
+        action: 'set-properties',
+        updates: { [`key-${index}`]: String(index) },
+      }],
+    })));
+  for (const response of responses) {
+    assert.equal(response.status, 200);
+    await response.arrayBuffer();
+  }
+  const table = await app.catalog.loadTable({
+    namespace: ['analytics'],
+    name: 'events',
+  });
+  for (let index = 0; index < 16; index += 1) {
+    assert.equal(
+      table.metadata.properties[`key-${index}`],
+      String(index),
+    );
+  }
+});
