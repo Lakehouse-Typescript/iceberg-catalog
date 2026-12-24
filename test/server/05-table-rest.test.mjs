@@ -28,6 +28,14 @@ import {
   transactionsRoute,
   writeFile,
 } from './support.mjs';
+import { assertAddressableName } from '../../dist/catalog/rest/route-utils.js';
+
+test('counts encoded namespace separators and multi-byte names in the REST budget', () => {
+  const namespace = ['x'.repeat(8186), 'a'];
+  assert.doesNotThrow(() => assertAddressableName(['x'.repeat(8187)], 'ab'));
+  assert.throws(() => assertAddressableName(namespace, 'a'), /8192 bytes/u);
+  assert.throws(() => assertAddressableName(['界'.repeat(911)]), /8192 bytes/u);
+});
 
 test('confines and separates table locations', async (t) => {
   const app = await startServer();
@@ -49,6 +57,15 @@ test('confines and separates table locations', async (t) => {
       body: JSON.stringify({ name, schema, location }),
     },
   );
+
+  for (const name of ['x'.repeat(100_000), '界'.repeat(911), '\ud800']) {
+    const invalid = await createTable(name);
+    assert.equal(invalid.status, 400);
+    assert.match(
+      (await invalid.json()).error.message,
+      /8192 bytes|valid Unicode/u,
+    );
+  }
 
   const external = await createTable(
     'external',

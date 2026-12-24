@@ -37,6 +37,7 @@ import {
 } from './commit-request.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
+  assertAddressableName,
   identifier,
   noSuchResource,
 } from './route-utils.js';
@@ -361,6 +362,7 @@ async function parseTableCreationRequest(
   };
   const id = identifier(namespace, body.name);
   assertSafeIdentifier(id);
+  assertAddressableName(id.namespace, id.name);
   await authorize('write', { kind: 'table', identifier: id });
   let namespaceProperties: Record<string, string>;
   try {

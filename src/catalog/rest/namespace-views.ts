@@ -20,6 +20,7 @@ import {
 import { catalogViews } from '../view-capability.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
+  assertAddressableName,
   bodyIdentifier,
   empty,
   identifier,
@@ -111,6 +112,7 @@ export async function renameViewRoute(
   const destination = bodyIdentifier(body.destination, 'destination');
   assertSafeIdentifier(source);
   assertSafeIdentifier(destination);
+  assertAddressableName(destination.namespace, destination.name);
   await context.authorize('write', {
     kind: 'namespace',
     namespace: source.namespace,
@@ -223,6 +225,7 @@ async function createView(
   );
   const id = identifier(namespace, body.name);
   assertSafeIdentifier(id);
+  assertAddressableName(id.namespace, id.name);
   await context.authorize('write', { kind: 'view', identifier: id });
   const baseDefinition = viewDefinition(body);
   await runIdempotentMutation(context, async (mutationContext) => {

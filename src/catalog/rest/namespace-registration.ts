@@ -24,6 +24,7 @@ import {
   requiredString,
 } from '../../shared/http-utils.js';
 import {
+  assertAddressableName,
   identifier,
   noSuchResource,
 } from './route-utils.js';
@@ -74,6 +75,7 @@ export async function namespaceRegisterRoute(
   const overwrite = body.overwrite === true;
   const id = identifier(namespace, body.name);
   assertSafeIdentifier(id);
+  assertAddressableName(id.namespace, id.name);
   await authorize('write', { kind: 'table', identifier: id });
   const requestedLocation = requiredString(
     body['metadata-location'],

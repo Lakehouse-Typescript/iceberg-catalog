@@ -10,7 +10,7 @@ import {
   resolveTableLocation,
 } from '../locations.js';
 import type { NamespaceRouteContext } from './context.js';
-import { identifier } from './route-utils.js';
+import { assertAddressableName, identifier } from './route-utils.js';
 import { runIdempotentMutation } from './idempotency.js';
 import {
   assertViewLocation,
@@ -38,6 +38,7 @@ export async function registerView(
   }
   const id = identifier(namespace, body.name);
   assertSafeIdentifier(id);
+  assertAddressableName(id.namespace, id.name);
   await context.authorize('write', { kind: 'view', identifier: id });
   const requestedMetadataLocation = requiredString(
     body['metadata-location'],

@@ -16,6 +16,7 @@ import { HttpError, readJsonObject } from '../../shared/http-utils.js';
 import type { CatalogTableLocation } from '../types.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
+  assertAddressableName,
   bodyIdentifier,
   empty,
   loadTableHandle,
@@ -43,6 +44,7 @@ export async function renameTableRoute(
   const destination = bodyIdentifier(body.destination, 'destination');
   assertSafeIdentifier(source);
   assertSafeIdentifier(destination);
+  assertAddressableName(destination.namespace, destination.name);
   if (hasResourceAuthorization(context.options)) {
     await authorize('write', {
       kind: 'namespace',

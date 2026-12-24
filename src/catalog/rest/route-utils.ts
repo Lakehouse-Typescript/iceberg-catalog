@@ -85,6 +85,24 @@ const cachedConfigResponses = new WeakMap<
   CachedConfigResponse
 >();
 
+// Reserve room for route prefixes, headers and credentials in HTTP requests.
+export function assertAddressableName(
+  namespace: readonly string[],
+  name?: string,
+): void {
+  const parts = name === undefined ? namespace : [...namespace, name];
+  let length = 0;
+  for (const part of parts) {
+    if (!part.isWellFormed()) {
+      throw new HttpError(400, 'Catalog names must contain valid Unicode');
+    }
+    length += (length ? 3 : 0) + encodeURIComponent(part).length;
+    if (length > 8192) {
+      throw new HttpError(400, 'Encoded catalog identifier exceeds 8192 bytes');
+    }
+  }
+}
+
 export function decodeSegment(encodedSegment: string): string {
   try {
     return decodeURIComponent(encodedSegment);

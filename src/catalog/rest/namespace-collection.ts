@@ -26,6 +26,7 @@ import {
   catalogServerRuntimeConfig,
 } from '../server/runtime-config.js';
 import {
+  assertAddressableName,
   namespaceBody,
   namespaceQuery,
   noSuchResource,
@@ -123,6 +124,7 @@ async function createNamespace(context: NamespaceRouteContext): Promise<void> {
   );
   const namespace = namespaceBody(body.namespace);
   assertSafeNamespace(namespace);
+  assertAddressableName(namespace);
   if (hasResourceAuthorization(options)) {
     await authorize('write', { kind: 'namespace', namespace });
   }

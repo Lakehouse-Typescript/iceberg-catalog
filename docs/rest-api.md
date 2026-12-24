@@ -7,6 +7,10 @@ renames, views, and function metadata. A catalog prefix such as `analytics`
 applies to later REST and SQL requests as `/v1/analytics/...`; the config
 route stays at `/v1/config`.
 
+New namespaces, tables, and views support up to 8,192 bytes per URL-encoded
+identifier, including the namespace and separators. Registration and rename
+destinations use the same limit.
+
 For example, create a namespace:
 
 ```sh
