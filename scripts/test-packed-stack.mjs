@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const consumer = mkdtempSync(join(tmpdir(), 'iceberg-pack-consumer-'));
-const artifacts = process.argv[2]
-  ? resolve(process.argv[2]) : join(consumer, 'artifacts');
+const args = process.argv.slice(2);
+const registry = args.includes('--registry');
+const output = args.find(arg => arg !== '--registry');
+const artifacts = output ? resolve(output) : join(consumer, 'artifacts');
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
 function pack(directory) {
@@ -25,7 +27,8 @@ function pack(directory) {
 
 try {
   mkdirSync(artifacts, { recursive: true });
-  const archives = [
+  // A local candidate can hide missing declarations in the published provider.
+  const archives = registry ? [pack(root)] : [
     pack(resolve(root, '../iceberg-typescript')),
     pack(resolve(root, '../iceberg-sql')),
     pack(root),
@@ -38,6 +41,9 @@ try {
   execFileSync(npm, ['ls', '--all', '--json'], {
     cwd: consumer, stdio: ['ignore', 'pipe', 'inherit'],
   });
+  if (registry) {
+    execFileSync(npm, ['ls', 'iceberg-typescript', 'iceberg-sql'], { cwd: consumer, stdio: 'inherit' });
+  }
   // Exercise only the consumer's dependency graph, including declarations.
   const source = readFileSync(join(root, 'test/package/consumer.mts'));
   writeFileSync(join(consumer, 'consumer.mts'), source);

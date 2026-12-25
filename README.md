@@ -51,6 +51,13 @@ curl http://127.0.0.1:8181/v1/config \
 
 ## Check a local release set
 
+Before releasing the catalog, run `npm run test:packed-stack -- --registry`.
+This installs only the catalog archive and resolves Iceberg and SQL through
+npm, prints their installed versions and checks a strict consumer. Publish
+the tested provider first and set the catalog dependency minimum to its
+first verified release. Run the registry check again to confirm the release set.
+
+
 With sibling checkouts of `iceberg-typescript` and `iceberg-sql`, run
 `npm run test:packed-stack`. This installs the three archives in an
 isolated application, compiles a strict TypeScript consumer and exercises
