@@ -38,6 +38,16 @@ try {
   execFileSync(npm, ['ls', '--all', '--json'], {
     cwd: consumer, stdio: ['ignore', 'pipe', 'inherit'],
   });
+  // Exercise only the consumer's dependency graph, including declarations.
+  const source = readFileSync(join(root, 'test/package/consumer.mts'));
+  writeFileSync(join(consumer, 'consumer.mts'), source);
+  execFileSync(process.execPath, [
+    join(root, 'node_modules/typescript/bin/tsc'),
+    '--strict', '--exactOptionalPropertyTypes', '--noUncheckedIndexedAccess',
+    '--skipLibCheck', 'false', '--noEmit', '--module', 'nodenext',
+    '--target', 'es2024', '--types', 'node', '--typeRoots',
+    join(root, 'node_modules/@types'), 'consumer.mts',
+  ], { cwd: consumer, stdio: 'inherit' });
   const smoke = readFileSync(join(root, 'test/package/packed-stack.mjs'));
   execFileSync(process.execPath, ['--input-type=module'], {
     cwd: consumer, input: smoke, stdio: ['pipe', 'inherit', 'inherit'],

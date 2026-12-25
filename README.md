@@ -49,6 +49,14 @@ curl http://127.0.0.1:8181/v1/config \
   -H "authorization: Bearer $ICEBERG_BEARER_TOKEN"
 ```
 
+## Check a local release set
+
+With sibling checkouts of `iceberg-typescript` and `iceberg-sql`, run
+`npm run test:packed-stack`. This installs the three archives in an
+isolated application, compiles a strict TypeScript consumer and exercises
+a SQLite-backed catalog over HTTP. The consumer uses the server and REST
+entry points with just the core dependencies.
+
 ## Documentation
 
 - Generate the public TypeScript API reference with `npm run docs:api`; CI
