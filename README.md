@@ -9,7 +9,7 @@ Node.js 22.15+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
 
 Self-host an Apache Iceberg REST catalog and HTTP SQL server in TypeScript. Store catalog records in SQLite or PostgreSQL and table files in a warehouse directory or object store. Connect applications with iceberg-typescript and run SQL with iceberg-sql.
 
-[Quick start](#quick-start) · [Guides](#documentation) · [Development](#development) · [License](#license)
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/FEATURES.md) · [Guides](#documentation) · [Development](#development) · [License](#license)
 
 
 - Create and manage namespaces (groups of tables), tables, and views.
@@ -81,7 +81,7 @@ entry points with just the core dependencies.
 - [Upgrade to 0.3.0](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/upgrade-0.3.md)
 - [Development and Java compatibility](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/development.md)
 - [Performance workload matrix](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/bench/WORKLOADS.md)
-- [Architecture](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/ARCHITECTURE.md) · [Security](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/SECURITY.md) · [Changelog](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/CHANGELOG.md)
+- [Architecture](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/ARCHITECTURE.md) · [Security](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/SECURITY.md)
 
 ## Development
 
