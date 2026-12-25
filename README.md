@@ -5,6 +5,8 @@
 [![license](https://img.shields.io/npm/l/iceberg-catalog)](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/LICENSE)
 [![TypeScript types](https://img.shields.io/npm/types/iceberg-catalog)](https://www.npmjs.com/package/iceberg-catalog)
 
+Node.js 22.15+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+
 Self-host an Apache Iceberg REST catalog and HTTP SQL server in TypeScript. Store catalog records in SQLite or PostgreSQL and table files in a warehouse directory or object store. Connect applications with iceberg-typescript and run SQL with iceberg-sql.
 
 [Quick start](#quick-start) · [Guides](#documentation) · [Development](#development) · [License](#license)
@@ -14,6 +16,19 @@ Self-host an Apache Iceberg REST catalog and HTTP SQL server in TypeScript. Stor
 - Query tables with SQL over HTTP. Read queries work by default; enable writes
   in the [configuration](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/configuration.md).
 - Store catalog records in SQLite or PostgreSQL.
+
+## Cloud storage SDKs
+
+For local storage, follow the quick start. For cloud storage, install the SDKs for your provider alongside the catalog.
+
+```sh
+# Amazon S3
+npm install @aws-sdk/client-s3 @aws-sdk/client-sts @aws-sdk/credential-provider-node @smithy/hash-node @smithy/protocol-http @smithy/signature-v4
+# Azure
+npm install @azure/identity @azure/storage-blob @azure/storage-file-datalake
+# Google Cloud
+npm install google-auth-library
+```
 
 ## Quick start
 
@@ -72,3 +87,6 @@ Open-source data infrastructure libraries for TypeScript and JavaScript.
 ## License
 
 [Apache License 2.0](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/LICENSE).
+
+[lh-pkg]: https://www.npmjs.com/package/iceberg-catalog
+[lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs
