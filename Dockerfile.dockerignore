@@ -12,6 +12,8 @@ iceberg-catalog/test
 iceberg-catalog/bench
 iceberg-catalog/review-bundle
 iceberg-typescript/test
+# npm ci needs this locked local development dependency.
+!iceberg-typescript/test/fixtures/arrow/arrow-typescript-*.tgz
 iceberg-typescript/benchmarks
 iceberg-sql/test
 iceberg-sql/benchmarks
