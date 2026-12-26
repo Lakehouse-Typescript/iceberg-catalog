@@ -153,7 +153,7 @@ export function viewDefinition(
   };
 }
 
-export function viewRequirements(value: unknown): ViewRequirement[] {
+export function viewRequirements(value: unknown = []): ViewRequirement[] {
   if (!isUnknownArray(value)) {
     return invalid('Expected view requirements');
   }

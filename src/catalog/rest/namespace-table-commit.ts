@@ -19,6 +19,7 @@ import {
 } from './commit-request.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
+  assertCommitIdentifier,
   clientMetadataValidationFailure,
   loadTableHandle,
   loadValidatedTable,
@@ -72,6 +73,7 @@ export async function commitTable(
     true,
     signal,
   );
+  assertCommitIdentifier(body.identifier, id);
   if (!Array.isArray(body.requirements) || !Array.isArray(body.updates)) {
     throw new HttpError(400, 'Commit requires requirements and updates');
   }

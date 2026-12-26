@@ -21,6 +21,7 @@ import { catalogViews } from '../view-capability.js';
 import type { NamespaceRouteContext } from './context.js';
 import {
   assertAddressableName,
+  assertCommitIdentifier,
   bodyIdentifier,
   empty,
   identifier,
@@ -280,6 +281,7 @@ async function commitView(
     true,
     context.signal,
   );
+  assertCommitIdentifier(body.identifier, id);
   const requirements = viewRequirements(body.requirements);
   const updates = viewUpdates(body.updates);
   await runIdempotentMutation(context, async (mutationContext) => {

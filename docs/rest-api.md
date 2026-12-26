@@ -67,9 +67,19 @@ request returns `304`, so clients can reuse cached metadata. Table reads
 accept `snapshots=all` or `snapshots=refs`; the default is `all`. The `refs`
 option returns snapshots referenced by table refs and the current snapshot.
 
+## Committing changes
+
+For a single table or view, the request URL identifies the commit target.
+If the body includes an `identifier`, its name and namespace components must
+match the decoded URL exactly. The catalog returns `400 BadRequestException`
+for a malformed or mismatched identifier before writing metadata.
+Include an `updates` array for both kinds of commits. Tables also require a
+`requirements` array. Views treat omitted `requirements` as an empty array.
+
 Backends that support atomic changes across several tables advertise
 `POST /v1/{prefix}/transactions/commit`. Atomic commits accept up to 100 tables
-by default; TypeScript servers can configure `limits.rest.maxTransactionTables`.
+by default. Each entry in `table-changes` requires an `identifier`.
+TypeScript servers can configure `limits.rest.maxTransactionTables`.
 
 ## Table locations
 

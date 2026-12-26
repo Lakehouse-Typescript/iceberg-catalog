@@ -14,6 +14,7 @@ import {
 } from '../../shared/http-utils.js';
 import { isRecord, isStringArray } from '../../shared/value-utils.js';
 import { assertSafeIdentifier } from '../locations.js';
+import { sameIdentifier } from '../identifier-utils.js';
 import { catalogFunctions } from '../function-capability.js';
 import { catalogViews } from '../view-capability.js';
 import { catalogTableCapabilities } from '../table-capability.js';
@@ -295,6 +296,18 @@ export function bodyIdentifier(
     namespace: namespaceBody(bodyValue.namespace),
     name: requiredString(bodyValue.name, `${label}.name`),
   };
+}
+
+export function assertCommitIdentifier(
+  value: unknown,
+  target: TableIdentifier,
+): void {
+  if (value === undefined) {
+    return;
+  }
+  if (!sameIdentifier(bodyIdentifier(value, 'identifier'), target)) {
+    throw new HttpError(400, 'Commit identifier must match the request path');
+  }
 }
 
 export function empty(response: HttpResponseWriter, status = 204): void {
