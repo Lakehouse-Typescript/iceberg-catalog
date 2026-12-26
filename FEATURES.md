@@ -1,5 +1,7 @@
 # Iceberg Catalog features
 
+[Quick start](README.md#quick-start) · [iceberg-catalog](README.md)
+
 ## Host a catalog
 
 - Serve Iceberg REST requests and persist catalog records in SQLite or PostgreSQL.

@@ -1,21 +1,22 @@
-# iceberg-catalog
+# Iceberg Catalog — Apache Iceberg REST and SQL server
+
+`iceberg-catalog` is a self-hosted Apache Iceberg REST catalog and HTTP SQL server written in TypeScript. Store catalog metadata in SQLite or PostgreSQL and table files in a warehouse directory or object store.
 
 [![npm version](https://img.shields.io/npm/v/iceberg-catalog)](https://www.npmjs.com/package/iceberg-catalog)
 [![weekly downloads](https://img.shields.io/npm/dw/iceberg-catalog)](https://www.npmjs.com/package/iceberg-catalog)
 [![license](https://img.shields.io/npm/l/iceberg-catalog)](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/LICENSE)
 [![TypeScript types](https://img.shields.io/npm/types/iceberg-catalog)](https://www.npmjs.com/package/iceberg-catalog)
 
-Node.js 22.15+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
-
-Self-host an Apache Iceberg REST catalog and HTTP SQL server in TypeScript. Store catalog records in SQLite or PostgreSQL and table files in a warehouse directory or object store. Connect applications with iceberg-typescript and run SQL with iceberg-sql.
+Node.js 22.15+ · [`iceberg-catalog` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
 [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/FEATURES.md) · [Guides](#documentation) · [Development](#development) · [License](#license)
-
 
 - Create and manage namespaces (groups of tables), tables, and views.
 - Query tables with SQL over HTTP. Read queries work by default; enable writes
   in the [configuration](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/configuration.md).
 - Store catalog records in SQLite or PostgreSQL.
+
+Connect a [TypeScript table client](https://github.com/Lakehouse-Typescript/iceberg-typescript#connect-a-catalog) or [run SQL over HTTP](docs/sql.md).
 
 ## Cloud storage SDKs
 

@@ -1,7 +1,7 @@
 {
   "name": "iceberg-catalog",
   "version": "0.8.1",
-  "description": "Host an Apache Iceberg REST catalog and SQL service in TypeScript with SQLite or PostgreSQL.",
+  "description": "Host an Apache Iceberg REST catalog and SQL server in TypeScript with SQLite or PostgreSQL.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/iceberg-catalog.git"
