@@ -159,3 +159,11 @@ limits results to 10,000 rows, scans
 to one million rows, and working memory to 64 MiB. The TypeScript API can
 change these with `limits.sql.query`; request size, time, concurrency, and
 queue limits are grouped under `limits.sql`.
+
+### Concurrent inserts
+
+A server queues ordinary `INSERT INTO` statements for the same table before
+planning. It still applies the normal request deadline and admission limits.
+This coordination is local to one catalog instance. Other servers and writers
+can still conflict. The server never repeats an entire statement after an
+ambiguous commit. Use an idempotency key when retrying requests.

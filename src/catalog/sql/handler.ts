@@ -53,7 +53,8 @@ import {
   awaitWithSignal,
   linkAbortSignals,
 } from '../../shared/async-utils.js';
-import { parseSqlPropertyUpdate } from './property-update.js';
+import { withCatalogLocationLock } from '../location-locks.js';
+import { parseSqlPropertyUpdate, sqlInsertLockKey } from './property-update.js';
 import { resourceGrantOperations } from '../access-control.js';
 import { backendValidatesTableMetadata } from '../backend-validation.js';
 import { registerAuthorizedTable } from '../rest/namespace-registration.js';
@@ -438,7 +439,12 @@ export async function handleSqlRequest(
       mode: statement.mode,
     });
     await validateSqlPropertyUpdate(statement, context, authorize);
-    await runSqlStatement(
+    // Queue before planning so the next INSERT sees the preceding snapshot.
+    // Never replay a statement after a possible commit, even on a lost reply.
+    const key = statement.mode === 'execute'
+      ? sqlInsertLockKey(statement.sql, statement.namespace)
+      : undefined;
+    const run = () => runSqlStatement(
       request,
       response,
       createSession({ ...context, authorize }, statement.namespace),
@@ -447,6 +453,13 @@ export async function handleSqlRequest(
       operationSignal,
       trackWork,
     );
+    if (key === undefined) {
+      await run();
+    } else {
+      await withCatalogLocationLock(context.catalog, operationSignal, run, undefined, key, 'exclusive', {
+        finishStartedAction: true,
+      });
+    }
   } catch (error) {
     await reportSqlRequestError(
       error,
