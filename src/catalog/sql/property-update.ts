@@ -203,17 +203,30 @@ function readWritePathProperties(
   return parseSqlPropertyPairs(sql.slice(propertiesStart, propertiesEnd));
 }
 
-/** Scheduling hint only. SQL parsing and authorization still run in the session. */
-export function sqlInsertLockKey(sql: string, defaults: readonly string[]): string | undefined {
+/** Scheduling hint only. The session still parses and authorizes the SQL. */
+export function sqlInsertLockKey(
+  sql: string,
+  defaults: readonly string[],
+): string | undefined {
   const into = consumeSqlKeyword(sql, skipSqlWhitespace(sql, 0), 'INSERT');
-  if (into === undefined) return;
+  if (into === undefined) {
+    return;
+  }
   const start = consumeSqlKeyword(sql, into, 'INTO');
-  if (start === undefined) return;
+  if (start === undefined) {
+    return;
+  }
   const table = readTablePath(sql, start);
-  if (!table) return;
+  if (!table) {
+    return;
+  }
   const parts = table.path;
-  if (parts.length > 1 && parts[0]?.toLowerCase() === 'iceberg') parts.shift();
-  if (parts.length === 1) parts.unshift(...defaults);
+  if (parts.length > 1 && parts[0]?.toLowerCase() === 'iceberg') {
+    parts.shift();
+  }
+  if (parts.length === 1) {
+    parts.unshift(...defaults);
+  }
   return 'sql-insert:' + JSON.stringify(parts.map(part => part.toLowerCase()));
 }
 

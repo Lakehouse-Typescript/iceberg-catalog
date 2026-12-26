@@ -42,7 +42,9 @@ try {
     cwd: consumer, stdio: ['ignore', 'pipe', 'inherit'],
   });
   if (registry) {
-    execFileSync(npm, ['ls', 'iceberg-typescript', 'iceberg-sql'], { cwd: consumer, stdio: 'inherit' });
+    execFileSync(npm, ['ls', 'iceberg-typescript', 'iceberg-sql'], {
+      cwd: consumer, stdio: 'inherit',
+    });
   }
   // Exercise only the consumer's dependency graph, including declarations.
   const source = readFileSync(join(root, 'test/package/consumer.mts'));

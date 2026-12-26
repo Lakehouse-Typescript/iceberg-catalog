@@ -456,9 +456,15 @@ export async function handleSqlRequest(
     if (key === undefined) {
       await run();
     } else {
-      await withCatalogLocationLock(context.catalog, operationSignal, run, undefined, key, 'exclusive', {
-        finishStartedAction: true,
-      });
+      await withCatalogLocationLock(
+        context.catalog,
+        operationSignal,
+        run,
+        undefined,
+        key,
+        'exclusive',
+        { finishStartedAction: true },
+      );
     }
   } catch (error) {
     await reportSqlRequestError(
