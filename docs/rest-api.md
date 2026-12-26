@@ -92,6 +92,13 @@ namespace path so same-named tables keep separate locations.
 If that default folder still contains files from an earlier table, a new table
 with the same name uses a fresh folder in the namespace.
 
+Use the storage locations returned by the catalog as supplied. On local
+storage, Hadoop-style `file:/` paths contain literal folder names. For
+example, a namespace named `tenant one` appears as `tenant%20one` in REST
+request URLs and as `tenant one` in its Hadoop-style path. The catalog
+maps `?`, `#`, `%`, and `~` in local namespace names to distinct folder
+names such as `q~3Fmark` for `q?mark`.
+
 `stage-create=true` prepares a table. A later commit with an `assert-create`
 requirement publishes it as one atomic change. Renaming a table keeps its
 storage location; create a table with the old name at a different location.

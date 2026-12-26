@@ -820,6 +820,24 @@ test('returns stable version data for paths and file URLs', async (t) => {
   assert.equal(pathVersion.lastModifiedMs, urlVersion.lastModifiedMs);
 });
 
+test('reads and versions the same literal Hadoop file path', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'iceberg-literal-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'sales%20daily.avro');
+  await writeFile(path, 'literal');
+  await writeFile(join(root, 'sales daily.avro'), 'decoded');
+  const io = fileIOWithin({
+    ...localFileIO,
+    getFileVersion: localFileVersion,
+  }, root);
+  const location = 'file:' + path;
+  assert.equal(Buffer.from(await io.read(location)).toString(), 'literal');
+  assert.deepEqual(
+    await io.getFileVersion(location),
+    await localFileVersion(path),
+  );
+});
+
 test('returns no version for missing files and directories', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'iceberg-file-version-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

@@ -83,10 +83,13 @@ export function namespaceLocationFor(
     return [warehouse.replace(/\/+$/u, ''), ...parts].join('/');
   }
   const root = localPath(warehouse) ?? resolve(warehouse);
-  return pathToFileURL(resolve(
-    root,
-    ...namespace.map(localNamespacePathSegment),
-  )).href;
+  const parts = namespace.map(localNamespacePathSegment);
+  const path = resolve(root, ...parts);
+  // A mapped segment already has a literal folder name such as q~3Fmark.
+  // Persist it as the metastore reads it, without escaping the tilde again.
+  return parts.some((part, index) => part !== namespace[index])
+    ? literalFileLocation(path)
+    : pathToFileURL(path).href;
 }
 
 export function namespaceLocationNeedsStoredOverride(
@@ -119,6 +122,19 @@ export async function loadNamespaceLocation(
   return properties.location ?? namespaceLocationFor(warehouse, namespace);
 }
 
+function literalFileLocation(path: string): string {
+  const pathname = sep === '\\' ? '/' + path.replaceAll('\\', '/') : path;
+  return 'file:' + pathname;
+}
+
+export function formatLocalLocation(source: string, path: string): string {
+  // The metastore reads Hadoop-style file:/ paths literally. Encoding them
+  // again would move a child of "tenant one" into a "tenant%20one" folder.
+  return /^file:\/(?!\/)/iu.test(source)
+    ? literalFileLocation(path)
+    : pathToFileURL(path).href;
+}
+
 export function tableLocationFor(
   namespaceLocation: string,
   tableName: string,
@@ -132,7 +148,7 @@ export function tableLocationFor(
     ].join('/');
   }
   const root = localPath(namespaceLocation) ?? resolve(namespaceLocation);
-  return pathToFileURL(resolve(root, part)).href;
+  return formatLocalLocation(namespaceLocation, resolve(root, part));
 }
 
 export function tableLocationForNamespace(
@@ -165,7 +181,7 @@ export function resolveTableLocation(root: string, path: string): string {
   if (!local) {
     return path;
   }
-  return pathToFileURL(resolve(local, path)).href;
+  return formatLocalLocation(root, resolve(local, path));
 }
 
 export type LocationChecker = (

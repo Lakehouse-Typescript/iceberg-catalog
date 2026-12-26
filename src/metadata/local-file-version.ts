@@ -1,6 +1,7 @@
 import { lstat } from 'node:fs/promises';
 import type { BigIntStats } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { localPath as storageLocalPath } from '../catalog/storage-location.js';
 import type { FileVersion } from '../catalog/types.js';
 
 function isMissingFile(error: unknown): boolean {
@@ -9,6 +10,9 @@ function isMissingFile(error: unknown): boolean {
 }
 
 function localPath(location: string): string {
+  if (/^file:\/(?!\/)/iu.test(location)) {
+    return storageLocalPath(location) ?? location;
+  }
   return /^file:/iu.test(location)
     ? fileURLToPath(new URL(location))
     : location;

@@ -1,7 +1,6 @@
 import type { FileIO, WritableFileIO } from 'iceberg-typescript/storage';
 import type { TableMetadata } from 'iceberg-typescript/metadata';
 import { IcebergError } from 'iceberg-typescript';
-import { pathToFileURL } from 'node:url';
 import type {
   CatalogFileIO,
   CatalogTableHandle,
@@ -10,6 +9,7 @@ import {
   assertLocationWithin,
   canonicalStorageLocation,
   createLocationChecker,
+  formatLocalLocation,
   resolveTableLocation,
 } from '../catalog/locations.js';
 import {
@@ -189,7 +189,7 @@ async function scopedPath(
     throw denied();
   }
   return resolved.startsWith('file:')
-    ? pathToFileURL(canonical).href
+    ? formatLocalLocation(resolved, canonical)
     : canonical;
 }
 

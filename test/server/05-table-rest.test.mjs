@@ -11,6 +11,7 @@ import {
   fileURLToPath,
   functionRouteContext,
   icebergRest,
+  initialViewVersion,
   join,
   localFileIO,
   maintenanceManagementRoute,
@@ -26,6 +27,7 @@ import {
   startServer,
   stringifyIcebergJson,
   transactionsRoute,
+  viewSchema,
   writeFile,
 } from './support.mjs';
 import { assertAddressableName } from '../../dist/catalog/rest/route-utils.js';
@@ -202,6 +204,40 @@ test('keeps namespace locations consistent with table roots', async (t) => {
   );
 });
 
+test('creates tables and views under the literal local namespace folder', async (t) => {
+  const app = await startServer();
+  t.after(async () => {
+    await app.server.close();
+    await rm(app.directory, { recursive: true, force: true });
+  });
+  const namespace = ['Hà Nội', 'quý 1'];
+  for (const parts of [namespace.slice(0, 1), namespace]) {
+    const created = await createNamespace(app.base, app.headers, parts);
+    assert.equal(created.status, 200, await created.text());
+  }
+  const encoded = encodeURIComponent(namespace.join('\x1f'));
+  for (const [kind, name] of [['table', 'orders'], ['view', 'daily']]) {
+    const url = `${app.base}/v1/namespaces/${encoded}/${kind}s`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: app.headers,
+      body: stringifyIcebergJson({
+        name,
+        schema: viewSchema,
+        ...(kind === 'view' && { 'view-version': initialViewVersion }),
+      }),
+    });
+    assert.equal(response.status, 200, await response.text());
+    const loaded = await fetch(`${url}/${name}`, { headers: app.headers });
+    assert.equal(loaded.status, 200);
+    const body = await loaded.json();
+    const root = join(app.warehouse, ...namespace, `${kind}-${name}`);
+    assert.equal(fileURLToPath(body.metadata.location), root);
+    await access(join(root, 'metadata'));
+    await access(fileURLToPath(body['metadata-location']));
+  }
+});
+
 test('keeps a safe default location when resetting a special namespace', async (t) => {
   const app = await startServer();
   t.after(async () => {
@@ -216,9 +252,7 @@ test('keeps a safe default location when resetting a special namespace', async (
     [namespace],
   );
   assert.equal(created.status, 200);
-  const expectedLocation = pathToFileURL(
-    join(app.warehouse, 'q~3Fmark'),
-  ).href;
+  const expectedLocation = 'file:' + join(app.warehouse, 'q~3Fmark');
   assert.equal(
     (await created.json()).properties.location,
     expectedLocation,
@@ -259,6 +293,7 @@ test('keeps a safe default location when resetting a special namespace', async (
     fileURLToPath((await table.json()).config['table-location']),
     join(app.warehouse, 'q~3Fmark', 'table-events'),
   );
+  await access(join(app.warehouse, 'q~3Fmark', 'table-events', 'metadata'));
 });
 
 test('keeps table metadata and data write paths inside the table root', async (t) => {
