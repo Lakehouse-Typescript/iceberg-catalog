@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createRequire } from 'node:module';
 import { IcebergError } from 'iceberg-typescript';
 import {
   authenticator,
@@ -75,16 +76,27 @@ async function closeResources(
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
-    process.stdout.write(
-      'Usage: iceberg-catalog [serve [--port <port>] | worker]\n' +
-        'The serve port defaults to ICEBERG_PORT or 8181.\n',
-    );
+  if (args.length === 1 && args[0] === '--version') {
+    const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
+    console.log(version);
     return;
   }
   const command = args[0] === 'serve' || args[0] === 'worker'
     ? args.shift()
     : undefined;
+  if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
+    if (command === 'worker') {
+      process.stdout.write(
+        'Usage: iceberg-catalog worker\n\nRun the catalog maintenance worker.\n',
+      );
+      return;
+    }
+    process.stdout.write(
+      'Usage: iceberg-catalog [serve [--port <port>] | worker]\n' +
+        'The serve port defaults to ICEBERG_PORT or 8181.\n\nOptions:\n  -h, --help  Show this help\n  --version   Print the version\n',
+    );
+    return;
+  }
   if (command === 'worker') {
     if (args.length) {
       throw new IcebergError(
@@ -104,7 +116,7 @@ async function main(): Promise<void> {
       'INVALID_ARGUMENT', 'Usage: iceberg-catalog [serve | worker]',
     );
   }
-  if (port !== undefined && !/^\d+$/u.test(port)) {
+  if (port !== undefined && (!/^\d+$/u.test(port) || Number(port) > 65535)) {
     throw new IcebergError(
       'INVALID_ARGUMENT', '--port must be an integer from 0 to 65535',
     );
