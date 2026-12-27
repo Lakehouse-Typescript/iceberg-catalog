@@ -25,11 +25,17 @@ const distRoot = process.env.ICEBERG_CATALOG_DIST
 const deltaDistRoot = process.env.DELTA_LAKE_TS_DIST
   ? pathToFileURL(`${resolve(process.env.DELTA_LAKE_TS_DIST)}/`)
   : new URL('../../../delta-lake-ts/dist/', import.meta.url);
-const deltaLake = await import(new URL('index.js', deltaDistRoot).href);
-export const {
-  createTable: createDeltaTable,
-  openTable: openDeltaTable,
-} = deltaLake;
+const deltaModule = new URL('index.js', deltaDistRoot).href;
+
+export async function createDeltaTable(...args) {
+  const { createTable } = await import(deltaModule);
+  return createTable(...args);
+}
+
+export async function openDeltaTable(...args) {
+  const { openTable } = await import(deltaModule);
+  return openTable(...args);
+}
 
 /** Imports a module of the catalog build, for example `catalog/types.js`. */
 export function catalogModule(path = 'index.js') {

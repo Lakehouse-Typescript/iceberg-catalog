@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createRequire } from 'node:module';
 import { IcebergError } from 'iceberg-typescript';
+import { isRecord } from './shared/value-utils.js';
 import {
   authenticator,
   readPostgreSQLPoolSettings,
@@ -31,6 +32,7 @@ import {
   openPostgreSQLCatalogIdempotencyStore,
 } from './catalog/idempotency-postgres-store.js';
 import {
+  closeResources,
   createCliFileIORuntime,
   createCliMetricsRuntime,
   createPostgreSQLPool,
@@ -55,30 +57,14 @@ type SharedCliServerOptions = Omit<
   'catalog' | 'closeCatalog' | 'fileIO' | 'prefix' | 'sqlCatalog'
 >;
 
-async function closeResources(
-  closers: readonly (() => void | Promise<void>)[],
-): Promise<void> {
-  const failures: unknown[] = [];
-  for (const close of closers) {
-    try {
-      await close();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length === 1) {
-    throw failures[0];
-  }
-  if (failures.length > 1) {
-    throw new AggregateError(failures, 'CLI resource cleanup failed');
-  }
-}
-
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === '--version') {
-    const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
-    console.log(version);
+    const manifest: unknown = createRequire(import.meta.url)('../package.json');
+    if (!isRecord(manifest) || typeof manifest.version !== 'string') {
+      throw new IcebergError('INVALID_ARGUMENT', 'Invalid package version');
+    }
+    console.log(manifest.version);
     return;
   }
   const command = args[0] === 'serve' || args[0] === 'worker'
@@ -87,13 +73,16 @@ async function main(): Promise<void> {
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     if (command === 'worker') {
       process.stdout.write(
-        'Usage: iceberg-catalog worker\n\nRun the catalog maintenance worker.\n',
+        'Usage: iceberg-catalog worker\n\n' +
+          'Run the catalog maintenance worker.\n',
       );
       return;
     }
     process.stdout.write(
       'Usage: iceberg-catalog [serve [--port <port>] | worker]\n' +
-        'The serve port defaults to ICEBERG_PORT or 8181.\n\nOptions:\n  -h, --help  Show this help\n  --version   Print the version\n',
+        'The serve port defaults to ICEBERG_PORT or 8181.\n\n' +
+        'Options:\n  -h, --help  Show this help\n' +
+        '  --version   Print the version\n',
     );
     return;
   }

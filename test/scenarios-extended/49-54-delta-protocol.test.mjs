@@ -114,10 +114,13 @@ test(
           { id: 2n, label: 'raw-prompt-to-delete' },
         ]);
         const firstMutation = table.version + 1n;
-        table = await table.update({ op: 'eq', column: 'id', value: 1n }, {
-          label: 'redacted',
+        table = await table.update({
+          where: { op: 'eq', column: 'id', value: 1n },
+          values: { label: 'redacted' },
         });
-        table = await table.delete({ op: 'eq', column: 'id', value: 2n });
+        table = await table.delete({
+          where: { op: 'eq', column: 'id', value: 2n },
+        });
         const visible = await table.read({ includeRowTracking: true });
         assert.deepEqual(
           visible.map(({ id, label }) => [id, label]),

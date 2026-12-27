@@ -207,6 +207,9 @@ test('prints usage for unsupported CLI commands', () => {
 });
 
 test('serves on the requested port and prints help without starting', async (t) => {
+  const version = runCli(['--version']);
+  assert.equal(version.status, 0);
+  assert.match(version.stdout.trim(), /^\d+\.\d+\.\d+/u);
   const help = runCli(['--help']);
   assert.equal(help.status, 0);
   assert.match(help.stdout, /--port/u);
@@ -937,7 +940,7 @@ test('routes and closes CLI storage and metrics adapters', async () => {
   await assert.rejects(failingClose.close(), /extension cleanup failed/u);
 
   const aggregateClose = createCliFileIORuntime({}, {
-    async close() {
+    close() {
       throw new Error('extension cleanup failed');
     },
   });

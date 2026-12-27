@@ -92,6 +92,18 @@ entry points with just the core dependencies.
 See the [development guide](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/development.md) for build, lint, and
 compatibility instructions.
 
+To check a multi-table commit from a built checkout, run
+`node --test test/data-engineering/07-ledger-atomic-transactions.test.mjs`.
+The local ledger example commits journal headers and lines together, then
+checks recovery when a writer stops before the commit.
+
+To run the Delta recovery scenarios too, point `DELTA_LAKE_TS_DIST` at the
+built Delta package. Adjust the path to your checkout.
+
+```sh
+DELTA_LAKE_TS_DIST=../delta-lake/dist node --test test/scenarios-extended/49-54-delta-protocol.test.mjs
+```
+
 ## Lakehouse TypeScript ecosystem
 
 Open-source data infrastructure libraries for TypeScript and JavaScript.

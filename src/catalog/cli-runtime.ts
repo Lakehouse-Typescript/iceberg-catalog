@@ -424,12 +424,32 @@ function createAzureAdapter(
   });
 }
 
+/** Close dependent CLI resources in the order supplied by the caller. */
+export async function closeResources(
+  closers: readonly (() => void | Promise<void>)[],
+): Promise<void> {
+  const failures: unknown[] = [];
+  for (const close of closers) {
+    try {
+      await close();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) {
+    throw failures[0];
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(failures, 'CLI resource cleanup failed');
+  }
+}
+
 async function closeMethodsAndThrow(
   closeMethods: Iterable<() => void | Promise<void>, unknown, unknown>,
   message: string,
 ): Promise<void> {
   const results = await Promise.allSettled(
-    [...closeMethods].map((close) => close()),
+    [...closeMethods].map(async (close) => close()),
   );
   const failures: unknown[] = [];
   for (const result of results) {
