@@ -295,8 +295,26 @@ function createMemoryBackend(): IdempotencyStoreBackend {
     response?: StoredIdempotencyResponse;
   }>();
   const id = (scope: string, key: string) => `${scope}\0${key}`;
+  // Lifetimes vary and completion extends them. Walk the live map rather
+  // than assuming insertion order matches expiry, or scanning it per claim.
+  let sweep = rows.entries();
+  function reclaimExpired(now: number): void {
+    for (let checked = 0; checked < 8; checked++) {
+      const entry = sweep.next();
+      if (entry.done) {
+        sweep = rows.entries();
+        break;
+      }
+      const [key, row] = entry.value;
+      if (row.expiresAt <= now) {
+        rows.delete(key);
+      }
+    }
+  }
+
   return {
     async claim(input) {
+      reclaimExpired(input.now);
       const rowId = id(input.scope, input.key);
       const existing = rows.get(rowId);
       if (existing && existing.expiresAt > input.now) {
@@ -335,7 +353,10 @@ function createMemoryBackend(): IdempotencyStoreBackend {
         rows.delete(rowId);
       }
     },
-    async close() {},
+    async close() {
+      rows.clear();
+      sweep = rows.entries();
+    },
   };
 }
 

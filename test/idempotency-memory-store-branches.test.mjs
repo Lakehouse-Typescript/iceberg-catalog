@@ -212,3 +212,26 @@ test(
   await runtime.close();
   },
 );
+
+test('unrelated claims reclaim expired responses past long-lived keys', async (t) => {
+  let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
+  const runtime = await openSQLiteCatalogIdempotencyStore(':memory:');
+  t.after(() => runtime.close());
+  const run = (key, lifetimeMs, text) => runtime.store.run(
+    request({ key, lifetimeMs }), async () => new Response(text),
+  );
+  for (let i = 0; i < 32; i++) {
+    await run(String(i), 1_000, 'live');
+  }
+  await run('short', 10, 'old');
+  now += 10;
+  for (let i = 0; i < 32; i++) {
+    await run('probe', 1_000, 'probe');
+  }
+
+  // Rolling back the clock distinguishes eviction from a lazy expiry check.
+  now -= 10;
+  assert.equal(await (await run('short', 10, 'new')).text(), 'new');
+  assert.equal(await (await run('0', 1_000, 'changed')).text(), 'live');
+});
