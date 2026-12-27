@@ -202,7 +202,7 @@ function prepareCatalogRuntime(
 }
 export function createIcebergServer(
   options: IcebergServerOptions,
-): IcebergCatalogServer {
+): IcebergCatalogServer & AsyncDisposable {
   const state = createServerRuntimeState();
   const runtime = prepareCatalogRuntime(options, state);
   const handler = (request: Parameters<typeof runtime.handler>[0],
@@ -222,6 +222,9 @@ export function createIcebergServer(
   );
   return {
     ...lifecycle,
+    [Symbol.asyncDispose]() {
+      return this.close();
+    },
     handler,
     fetch: runtime.fetchHandler,
     getMetrics() {
@@ -382,7 +385,7 @@ function prepareMultiWarehouseRuntimes(
 
 export function createIcebergMultiWarehouseServer(
   options: IcebergMultiWarehouseServerOptions,
-): IcebergCatalogServer {
+): IcebergCatalogServer & AsyncDisposable {
   const {
     defaultWarehouse,
     defaultRuntime,
@@ -465,6 +468,9 @@ export function createIcebergMultiWarehouseServer(
   );
   return {
     ...lifecycle,
+    [Symbol.asyncDispose]() {
+      return this.close();
+    },
     handler,
     fetch: defaultRuntime.fetchHandler,
     getMetrics() {

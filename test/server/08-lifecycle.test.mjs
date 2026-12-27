@@ -343,7 +343,7 @@ test('rejects duplicate and post-close server listen attempts', async (t) => {
     { icebergCode: 'INVALID_OPERATION' },
   );
   await starting;
-  await server.close();
+  await server[Symbol.asyncDispose]();
   await assert.rejects(
     server.listen(0, '127.0.0.1'),
     { icebergCode: 'INVALID_OPERATION' },

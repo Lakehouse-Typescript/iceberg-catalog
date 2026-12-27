@@ -87,6 +87,13 @@ entry points with just the core dependencies.
 - [Performance workload matrix](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/bench/WORKLOADS.md)
 - [Architecture](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/ARCHITECTURE.md) · [Security](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/SECURITY.md)
 
+## Scope a catalog server
+
+The single and multi-warehouse factories support `await using` in TypeScript.
+For example, `await using server = await createSQLiteCatalogServer(options)`
+keeps the server open for the enclosing scope. Scope exit awaits `close()`,
+including cleanup for the configured authorization store.
+
 ## Development
 
 See the [development guide](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/development.md) for build, lint, and

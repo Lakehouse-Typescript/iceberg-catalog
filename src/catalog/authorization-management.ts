@@ -330,9 +330,9 @@ function missingManagementDependency(): TypeError {
 }
 
 export function attachAuthorizationManagementCleanup(
-  server: IcebergCatalogServer,
+  server: IcebergCatalogServer & AsyncDisposable,
   closeManagement: (() => Promise<void>) | undefined,
-): IcebergCatalogServer {
+): IcebergCatalogServer & AsyncDisposable {
   if (!closeManagement) {
     return server;
   }
