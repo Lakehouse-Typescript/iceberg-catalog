@@ -111,6 +111,17 @@ built Delta package. Adjust the path to your checkout.
 DELTA_LAKE_TS_DIST=../delta-lake/dist node --test test/scenarios-extended/49-54-delta-protocol.test.mjs
 ```
 
+### Check metadata cache freshness
+
+Key cache entries by immutable metadata location. The fixtures exercise a
+file change, a dirty dependency and an expired snapshot record across memory
+and persistent storage.
+
+```sh
+npm run build
+node --test test/metadata-cache-branches.test.mjs
+```
+
 ## Lakehouse TypeScript ecosystem
 
 Open-source data infrastructure libraries for TypeScript and JavaScript.
