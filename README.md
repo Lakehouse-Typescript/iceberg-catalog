@@ -39,16 +39,22 @@ Use Node.js 22.15 or later. Install the server and its client packages:
 npm install iceberg-catalog iceberg-typescript iceberg-sql @opentelemetry/api
 export ICEBERG_BEARER_TOKEN="$(openssl rand -hex 32)"
 export ICEBERG_WAREHOUSE=./warehouse
-npx iceberg-catalog serve
+npx iceberg-catalog serve &
 ```
 
 The server listens on `127.0.0.1:8181`. It stores catalog records in
-`./catalog.sqlite` and table files in `./warehouse`. Check the server with:
+`./catalog.sqlite` and table files in `./warehouse`. Wait for the listening
+message, then run this in the same shell so the request uses the token you
+just generated.
 
 ```sh
-curl http://127.0.0.1:8181/v1/config \
+curl --fail --show-error http://127.0.0.1:8181/v1/config \
   -H "authorization: Bearer $ICEBERG_BEARER_TOKEN"
 ```
+
+The JSON response includes `defaults`, `overrides`, and `endpoints`. To stop
+the server in a job-control shell, bring it forward with `fg` and press
+Ctrl+C. Restart it from the same directory to reuse the catalog and files.
 
 ## Check a local release set
 
