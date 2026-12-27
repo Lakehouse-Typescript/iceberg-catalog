@@ -59,8 +59,8 @@ normalizes the URL.
 
 When the server creates a table or changes a namespace location, a location
 lock makes related changes run in order. The server then reads the latest
-namespace location again. Before it publishes a table, it checks that another
-table does not use an overlapping storage location.
+namespace location again. Before publishing a table, it checks that its storage
+location is disjoint from every other table location.
 
 ## Check metadata and reuse safe results
 
@@ -71,8 +71,7 @@ stay inside the table root.
 The server caches validation results for each snapshot. SQLite and PostgreSQL
 can save the checked files and their versions in the catalog database. Storage
 adapters can provide object versions; otherwise, the validator can compare
-bounded content hashes. When a cached result cannot be used, the validator
-checks the files again.
+bounded content hashes. On a cache miss, the validator checks the files again.
 
 ## Connect custom components
 

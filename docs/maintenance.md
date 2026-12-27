@@ -83,7 +83,7 @@ can create a table commit and small writes can leave small data files. Schedule
 compaction to combine eligible files, then expire snapshots according to the
 time-travel and recovery window the table needs. Compaction and snapshot
 expiration address different growth: compaction rewrites data files, while
-expiration prunes snapshot history. Expiring snapshots does not compact files.
+expiration prunes snapshot history.
 
 For example, these table policies compact eligible files every 15 minutes and
 retain snapshots for at least seven days, with a floor of 100 snapshots. Adjust

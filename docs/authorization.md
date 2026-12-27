@@ -140,10 +140,12 @@ The management callback receives the authenticated `principal` and specific
 `action`, so it can restrict changes to an administrator role:
 
 ```ts
-authorizationManagement: {
+import type { CatalogAuthorizationManagementOptions } from 'iceberg-catalog';
+
+const authorizationManagement: CatalogAuthorizationManagementOptions = {
   authorize: ({ principal }) =>
     principal.roles?.includes('catalog-admin') === true,
-}
+};
 ```
 
 These routes store catalog roles, identity-provider role bindings, and

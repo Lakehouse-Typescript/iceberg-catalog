@@ -53,7 +53,7 @@ this with a partitioned Spark-created table.
 
 Set `ICEBERG_REFERENCE_SPARK_HOME` to a Spark 4.1 installation and
 `ICEBERG_REFERENCE_SPARK_RUNTIME_JAR` to the matching Iceberg Spark runtime
-JAR. Set `JAVA_HOME` when the required JDK is not already on `PATH`. Start the
+JAR. Use the required JDK on `PATH` or set `JAVA_HOME`. Start the
 Spark-only shim in one terminal:
 
 ```sh

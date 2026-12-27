@@ -9,7 +9,7 @@
 
 Node.js 22.15+ · [`iceberg-catalog` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/FEATURES.md) · [Guides](#documentation) · [Development](#development) · [License](#license)
+[Quick start](#quick-start) · [Local verification](#check-a-local-release-set) · [Features](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/FEATURES.md) · [Guides](#documentation) · [Development](#development) · [License](#license)
 
 - Create and manage namespaces (groups of tables), tables, and views.
 - Query tables with SQL over HTTP. Read queries work by default; enable writes
@@ -20,7 +20,7 @@ Connect a [TypeScript table client](https://github.com/Lakehouse-Typescript/iceb
 
 ## Cloud storage SDKs
 
-For local storage, follow the quick start. For cloud storage, install the SDKs for your provider alongside the catalog.
+For a local warehouse, go straight to the [quick start](#quick-start). For an object store, add the SDKs for your provider to the same application as the catalog.
 
 ```sh
 # Amazon S3
@@ -63,7 +63,6 @@ This installs only the catalog archive and resolves Iceberg and SQL through
 npm, prints their installed versions and checks a strict consumer. Publish
 the tested provider first and set the catalog dependency minimum to its
 first verified release. Run the registry check again to confirm the release set.
-
 
 With sibling checkouts of `iceberg-typescript` and `iceberg-sql`, run
 `npm run test:packed-stack`. This installs the three archives in an

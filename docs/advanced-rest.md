@@ -125,7 +125,7 @@ restriction, so SQL follows the table policy supplied to REST clients.
 ## Retry REST changes safely
 
 Configure `idempotency: { store, keyLifetime, scope }` to make retries safe
-when a client does not know whether a change completed. The server accepts
+when the outcome of a change is uncertain. The server accepts
 UUIDv7 `Idempotency-Key` values and advertises key lifetime in `GET /v1/config`.
 The store saves a response for each key, so a retry of the same request
 receives that response. Give each different request a new key.
@@ -142,5 +142,5 @@ configures a durable store in its SQLite or PostgreSQL catalog database.
 
 `POST /v1/sql` uses the same store for statements sent with
 `"mode": "execute"` and an `Idempotency-Key` header, so a retried `INSERT`
-or `MERGE` returns the first answer instead of writing twice. Queries and
-NDJSON streams are not stored; they are safe to send again.
+or `MERGE` returns the original response and applies the write once. Queries and
+NDJSON streams bypass the store and are safe to send again.

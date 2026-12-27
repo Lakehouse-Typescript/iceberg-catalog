@@ -9,8 +9,8 @@ share.
 
 AI tools are welcome throughout the contribution process. Use them as much as
 you like for exploring, planning, writing, reviewing, and improving your work.
-Fully AI-generated contributions are welcome, and you do not need to disclose
-AI use. Please check the result for correctness and fit with the project.
+Fully AI-generated contributions are welcome. Disclosure is optional. Please
+check the result for correctness and fit with the project.
 
 ## Development
 

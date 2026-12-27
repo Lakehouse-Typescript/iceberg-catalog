@@ -72,8 +72,8 @@ this procedure.
 
 To retry a write safely after a lost response, send the same UUIDv7
 `Idempotency-Key` header with each attempt. When the server has an
-idempotency store, the retry returns the first answer instead of writing
-again. The `iceberg-catalog` CLI stores these responses in its catalog
+idempotency store, the retry returns the original response. The write takes effect
+once. The `iceberg-catalog` CLI stores these responses in its catalog
 database for 30 minutes. See
 [Retry REST changes safely](advanced-rest.md#retry-rest-changes-safely).
 
@@ -164,6 +164,6 @@ queue limits are grouped under `limits.sql`.
 
 A server queues ordinary `INSERT INTO` statements for the same table before
 planning. It still applies the normal request deadline and admission limits.
-This coordination is local to one catalog instance. Other servers and writers
-can still conflict. The server never repeats an entire statement after an
-ambiguous commit. Use an idempotency key when retrying requests.
+This coordination is local to one catalog instance. Concurrent writers on other servers
+can still conflict. After an ambiguous commit, the server leaves the retry
+decision to the client. Reuse the idempotency key when retrying the request.

@@ -25,7 +25,7 @@ availability without requiring a token.
 
 The server allows ten failed authentication attempts per client address in a
 rolling 60-second window. All credentials from that address share the limit.
-Forwarded-IP headers do not change the address used for this limit.
+The limit always uses the connection address, regardless of forwarded-IP headers.
 
 ## Environment variables
 
@@ -67,8 +67,8 @@ Forwarded-IP headers do not change the address used for this limit.
 | `ICEBERG_S3_PATH_STYLE` | endpoint-dependent | Use path-style S3 requests |
 | `ICEBERG_R2_ACCOUNT_ID` | unset | Cloudflare R2 account for an S3 warehouse |
 | `ICEBERG_R2_ENDPOINT` | unset | Custom R2-compatible S3 endpoint |
-| `ICEBERG_R2_ACCESS_KEY_ID` | unset | R2 access key when standard AWS keys are not set |
-| `ICEBERG_R2_SECRET_ACCESS_KEY` | unset | R2 secret key when standard AWS keys are not set |
+| `ICEBERG_R2_ACCESS_KEY_ID` | unset | R2 access key used as a fallback for standard AWS credentials |
+| `ICEBERG_R2_SECRET_ACCESS_KEY` | unset | R2 secret key used as a fallback for standard AWS credentials |
 | `ICEBERG_GCS_ACCESS_TOKEN` | unset | Google Cloud access token; otherwise Application Default Credentials are used |
 | `ICEBERG_AZURE_SAS_TOKEN` | unset | Azure SAS token; otherwise `DefaultAzureCredential` is used |
 | `ICEBERG_CREDENTIAL_VENDING` | `false` | Enables built-in S3, GCS, or Azure storage credentials |
@@ -157,8 +157,7 @@ Compose to publish the ports on another host address.
 
 ## Multiple warehouses
 
-Set `ICEBERG_WAREHOUSES` instead of `ICEBERG_WAREHOUSE` to configure named
-warehouses. They share a catalog database and use separate storage roots.
+For named warehouses, replace `ICEBERG_WAREHOUSE` with `ICEBERG_WAREHOUSES`. They share a catalog database and use separate storage roots.
 Each name becomes a catalog prefix:
 
 ```sh
