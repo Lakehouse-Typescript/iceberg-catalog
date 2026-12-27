@@ -94,6 +94,12 @@ For example, `await using server = await createSQLiteCatalogServer(options)`
 keeps the server open for the enclosing scope. Scope exit awaits `close()`,
 including cleanup for the configured authorization store.
 
+## Narrow caught errors
+
+Import `isHttpError` from `iceberg-catalog/errors`. `isHttpError(error, 404)`
+narrows `error.status` to `404`. Pass several values to match any of them, or
+just `error` to match the class.
+
 ## Development
 
 See the [development guide](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/docs/development.md) for build, lint, and
