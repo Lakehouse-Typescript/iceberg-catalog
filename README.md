@@ -2,7 +2,7 @@
 
 Host an Apache Iceberg catalog in Node.js. Manage namespaces, tables and views over REST and query tables with SQL over HTTP. Store metadata in SQLite or PostgreSQL and table files on disk or in object storage.
 
-Node.js 22.15+ · [`iceberg-catalog` on npm](https://www.npmjs.com/package/iceberg-catalog) · [Features](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`iceberg-catalog` on npm](https://www.npmjs.com/package/iceberg-catalog) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 

@@ -36,6 +36,8 @@
   "files": [
     "dist",
     "README.md",
+    "FEATURES.md",
+    "GUIDE.md",
     "docs",
     "ARCHITECTURE.md",
     "SECURITY.md",
