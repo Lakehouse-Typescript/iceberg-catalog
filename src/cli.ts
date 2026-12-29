@@ -82,7 +82,8 @@ async function main(): Promise<void> {
       'Usage: iceberg-catalog [serve [--port <port>] | worker]\n' +
         'The serve port defaults to ICEBERG_PORT or 8181.\n\n' +
         'Options:\n  -h, --help  Show this help\n' +
-        '  --version   Print the version\n',
+        '  --version   Print the version\n\n' +
+        'Example:\n  iceberg-catalog serve --port 8182\n',
     );
     return;
   }
@@ -102,7 +103,10 @@ async function main(): Promise<void> {
     port = args[0].slice('--port='.length);
   } else if (args.length !== 0) {
     throw new IcebergError(
-      'INVALID_ARGUMENT', 'Usage: iceberg-catalog [serve | worker]',
+      'INVALID_ARGUMENT',
+      args[0]?.startsWith('-')
+        ? `Unknown option ${args[0]}. Run iceberg-catalog --help for usage.`
+        : 'Usage: iceberg-catalog [serve | worker]',
     );
   }
   if (port !== undefined && (!/^\d+$/u.test(port) || Number(port) > 65535)) {
