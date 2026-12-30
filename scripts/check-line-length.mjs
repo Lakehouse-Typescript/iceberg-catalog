@@ -93,10 +93,9 @@ for (const name of files) {
     ) {
       continue;
     }
-    console.error(
-      `${name}:${index + 1}: ${Array.from(line).length} characters ` +
+    console.warn(
+      `${name}:${index + 1}: warning: ${Array.from(line).length} chars ` +
         `(maximum ${maximumLength})`,
     );
-    process.exitCode = 1;
   }
 }

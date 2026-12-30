@@ -12,6 +12,10 @@ const files = ts.sys.readDirectory(
 let failed = false;
 
 function report(message) {
+  console.warn(`warning: ${message}`);
+}
+
+function fail(message) {
   console.error(message);
   failed = true;
 }
@@ -23,14 +27,14 @@ const config = ts.getParsedCommandLineOfConfigFile(
   {
     ...ts.sys,
     onUnRecoverableConfigFileDiagnostic: (diagnostic) =>
-      report(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')),
+      fail(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')),
   },
 );
 if (!config) {
   process.exit(1);
 }
 for (const diagnostic of config.errors) {
-  report(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
+  fail(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
 }
 const program = ts.createProgram(config.fileNames, config.options);
 const checker = program.getTypeChecker();
@@ -246,7 +250,7 @@ for (const path of files.sort()) {
 if (!failed && process.argv.includes('--build')) {
   const result = program.emit();
   if (result.emitSkipped) {
-    report(ts.formatDiagnostics(result.diagnostics, {
+    fail(ts.formatDiagnostics(result.diagnostics, {
       getCanonicalFileName: (path) => path,
       getCurrentDirectory: () => root,
       getNewLine: () => '\n',

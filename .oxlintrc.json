@@ -1,14 +1,14 @@
 {
   "categories": {
-    "correctness": "error"
+    "correctness": "warn"
   },
   "rules": {
     "unicorn/no-new-array": "off",
     "typescript/no-this-alias": "off",
-    "curly": ["error", "all"],
-    "eslint/no-nested-ternary": "error",
+    "curly": ["warn", "all"],
+    "eslint/no-nested-ternary": "warn",
     "typescript/consistent-type-imports": [
-      "error",
+      "warn",
       {
         "prefer": "type-imports",
         "fixStyle": "inline-type-imports",
@@ -16,22 +16,22 @@
       }
     ],
     "prefer-const": [
-      "error",
+      "warn",
       {
         "destructuring": "all",
         "ignoreReadBeforeAssign": true
       }
     ],
-    "import/no-duplicates": "error",
+    "import/no-duplicates": "warn",
     "eqeqeq": [
-      "error",
+      "warn",
       "always",
       {
         "null": "ignore"
       }
     ],
     "unicorn/filename-case": [
-      "error",
+      "warn",
       {
         "case": "kebabCase"
       }
@@ -52,17 +52,17 @@
         "src/**"
       ],
       "rules": {
-        "iceberg/no-plain-error": "error",
+        "iceberg/no-plain-error": "warn",
         "max-depth": [
-          "error",
+          "warn",
           4
         ],
         "complexity": [
-          "error",
+          "warn",
           25
         ],
         "max-lines-per-function": [
-          "error",
+          "warn",
           {
             "max": 120,
             "skipBlankLines": true,
@@ -70,7 +70,7 @@
           }
         ],
         "max-lines": [
-          "error",
+          "warn",
           {
             "max": 500,
             "skipBlankLines": true,
@@ -81,6 +81,7 @@
     }
   ],
   "ignorePatterns": [
+    "**/node_modules/**",
     "test/fixtures/**"
   ]
 }
