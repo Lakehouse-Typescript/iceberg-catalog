@@ -6,7 +6,7 @@ Node.js 22.15+ · [`iceberg-catalog` on npm](https://www.npmjs.com/package/icebe
 
 ## Quick start
 
-Start in a fresh directory with OpenSSL available. These commands generate a bearer token and start a SQLite catalog in the background.
+Start a local Iceberg catalog and request its configuration over HTTP. Use a fresh directory with OpenSSL available. These commands generate a bearer token and start a SQLite catalog in the background.
 
 ```sh
 npm install iceberg-catalog iceberg-typescript iceberg-sql @opentelemetry/api
@@ -28,13 +28,24 @@ In a shell with job control, run `fg` and press Ctrl+C to stop the server. Start
 
 ## Command line
 
-Use `npx iceberg-catalog --help` for options and `npx iceberg-catalog --version` to check the installed version.
+Run `npx iceberg-catalog --help` to see available options. Run `npx iceberg-catalog --version` to check the installed version.
 
 Use `--port` to choose a port for the catalog server. The [Python client example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/python-interop.md) shows how another process discovers tables through the same REST endpoint.
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `iceberg-catalog` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `iceberg-catalog`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `iceberg-catalog` from that project.
 
 ```sh
 npm install

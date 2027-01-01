@@ -60,6 +60,7 @@
     "iceberg-catalog": "./dist/cli.js"
   },
   "scripts": {
+    "cli": "node dist/cli.js",
     "test:readme-installs": "node scripts/check-readme-installs.mjs",
     "build": "tsc --noEmit -p tsconfig.json && node scripts/clean-dist.mjs && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

@@ -1,5 +1,7 @@
 # Backup and restore
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 The catalog database stores namespace and table records, metadata pointers,
 authorization state, maintenance policies, and task state. The warehouse stores
 Iceberg metadata, manifests, and data files. Keep backups for both layers under

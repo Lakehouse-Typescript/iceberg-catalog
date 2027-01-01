@@ -1,5 +1,7 @@
 # Authentication and authorization
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 The CLI accepts a fixed bearer token through `ICEBERG_BEARER_TOKEN` and OIDC
 or custom authentication through `ICEBERG_CONFIG_MODULE`. A TypeScript server
 can use a custom authenticator, an OIDC JSON Web Token, or a fixed bearer

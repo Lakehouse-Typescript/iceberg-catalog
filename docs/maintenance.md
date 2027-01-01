@@ -1,5 +1,7 @@
 # Scheduled maintenance
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 The maintenance management API is separate from the Iceberg REST API. SQLite
 and PostgreSQL store maintenance policies and task state in the catalog
 database. Its path starts with

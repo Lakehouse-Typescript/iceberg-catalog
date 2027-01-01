@@ -1,5 +1,7 @@
 # Development and Java compatibility
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 With the `iceberg-typescript` and `iceberg-sql` sibling repositories in place,
 install dependencies, build the catalog, and run its checks:
 

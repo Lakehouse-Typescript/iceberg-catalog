@@ -27,7 +27,7 @@ async function main(): Promise<void> {
       'Usage: iceberg-catalog [serve [--port <port>] | worker]\n' +
         'The serve port defaults to ICEBERG_PORT or 8181.\n\n' +
         'Options:\n  -h, --help  Show this help\n' +
-        '  --version   Print the version\n\n' +
+        '  --version   Print the installed version\n\n' +
         'Example:\n  iceberg-catalog serve --port 8182\n',
     );
     return;

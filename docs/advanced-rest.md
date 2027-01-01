@@ -1,5 +1,9 @@
 # Advanced REST features
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
+[Plan large scans](#plan-large-scans) · [Vend temporary storage credentials](#vend-temporary-storage-credentials) · [Sign storage requests](#sign-storage-requests) · [Enrich table responses](#enrich-table-responses) · [Retry REST changes safely](#retry-rest-changes-safely)
+
 The server can plan scans, vend temporary storage credentials, sign storage
 requests, enrich table responses, and replay REST responses for idempotent
 retries.

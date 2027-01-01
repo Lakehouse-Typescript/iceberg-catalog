@@ -1,5 +1,7 @@
 # SQL and TypeScript clients
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 The server lets TypeScript apps use the Iceberg REST API and lets HTTP clients
 send SQL queries. This guide shows both ways to connect.
 

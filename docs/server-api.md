@@ -1,5 +1,9 @@
 # Build a TypeScript server
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
+[Mount in an existing Node server](#mount-in-an-existing-node-server) · [Mount in a Fetch-based server](#mount-in-a-fetch-based-server) · [Server limits](#server-limits) · [Custom catalog backends](#custom-catalog-backends) · [Registry-managed warehouses](#registry-managed-warehouses) · [Snapshot validation](#snapshot-validation) · [Metrics and shutdown](#metrics-and-shutdown)
+
 Use `createSQLiteCatalogServer()` for a single server with SQLite, or
 `createPostgreSQLCatalogServer()` to share catalog metadata across server
 instances. The app opens and closes its PostgreSQL connection pool. Both

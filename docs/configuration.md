@@ -1,5 +1,9 @@
 # CLI and configuration
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
+[Environment variables](#environment-variables) · [PostgreSQL and cloud storage](#postgresql-and-cloud-storage) · [Prometheus metrics](#prometheus-metrics) · [Docker Compose](#docker-compose) · [Multiple warehouses](#multiple-warehouses)
+
 The CLI runs a SQLite-backed catalog by default. It listens on
 `127.0.0.1:8181`, stores catalog records in `./catalog.sqlite`, and stores
 table metadata and data files under `./warehouse`. It also accepts a

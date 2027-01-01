@@ -1,5 +1,7 @@
 # How the catalog works
 
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md) · [Guide](GUIDE.md)
+
 Iceberg clients use this service through its REST API or SQL endpoint. The
 service reads catalog records from SQLite or PostgreSQL and table files from a
 warehouse.

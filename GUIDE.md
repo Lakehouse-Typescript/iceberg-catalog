@@ -1,6 +1,6 @@
 # Iceberg catalog storage, deployment and development
 
-[Project overview and quick start](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
 
 - [Cloud storage SDKs](#cloud-storage-sdks)
 - [Scope a catalog server](#scope-a-catalog-server)

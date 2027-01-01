@@ -1,5 +1,9 @@
 # REST API
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
+[Listing and loading resources](#listing-and-loading-resources) · [Resource checks and errors](#resource-checks-and-errors) · [Committing changes](#committing-changes) · [Table locations](#table-locations) · [Recover deleted tables and views](#recover-deleted-tables-and-views)
+
 Iceberg clients call `GET /v1/config` first to learn which server features are
 available. The REST API can create, list, load, update, and delete namespaces
 and tables. Backends can also support table registration, unregistration,
