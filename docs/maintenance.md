@@ -25,8 +25,8 @@ curl http://127.0.0.1:8181/management/v1/warehouse/iceberg/maintenance-policies 
   -d '{"type":"system.orphan-file-removal","scope":{"type":"warehouse"},"content":{"version":"1","enabled":true,"config":{"dry-run":true}}}'
 ```
 
-This policy starts in dry-run mode and reports candidate files without
-changing storage.
+This policy starts in dry-run mode and lists candidate files while
+leaving storage intact.
 
 ## Policies and actions
 
@@ -62,8 +62,8 @@ Supported actions:
   `rewrite-job-order` to shape the work.
 - `system.equality-delete-conversion` converts equality deletes into position
   deletes on format v3 and later tables.
-- `system.dangling-delete-removal` removes delete files that no longer apply
-  to live data files.
+- `system.dangling-delete-removal` removes delete files whose target
+  data files have all left the live set.
 
 Create an enabled policy before the worker schedules an action. Orphan-file
 cleanup uses dry-run mode by default. `interval-ms` controls how often an
@@ -73,8 +73,8 @@ Snapshot and orphan-file age settings have a 24-hour minimum. Set
 `gc.enabled` property.
 
 For compaction, set `min-input-files` or `max-files-to-rewrite` to control the
-work. Set `target-file-size-bytes` to use a policy value instead of the
-table's target.
+work. Set `target-file-size-bytes` to override the table’s
+target for this policy.
 
 ## Streaming tables
 

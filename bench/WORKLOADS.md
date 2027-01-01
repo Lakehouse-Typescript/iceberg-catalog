@@ -11,7 +11,7 @@ measured in a complementary profile.
 | ID | Workload | Fixture and measured operation |
 | --- | --- | --- |
 | 01 | Config lookup | Repeated authenticated `GET /v1/config` after startup warmup. |
-| 02 | Empty namespace listing | `GET /v1/namespaces?pageToken=&pageSize=100` with no namespaces. |
+| 02 | Empty namespace listing | `GET /v1/namespaces?pageToken=&pageSize=100` against an empty catalog. |
 | 03 | Small namespace listing | First page of 100 namespaces from the 201-namespace pilot fixture. |
 | 04 | Large namespace first page | First page of 100 namespaces from a catalog with 100,000 namespaces. |
 | 05 | Large namespace continuation | A middle page of 100 namespaces from the same 100,000-namespace fixture. |
@@ -20,15 +20,15 @@ measured in a complementary profile.
 | 08 | Namespace lookup | Repeated load of an existing namespace with eight properties. |
 | 09 | Namespace property update | Update two properties on an existing namespace. |
 | 10 | Empty namespace deletion | Delete a fresh empty namespace. |
-| 11 | Empty table listing | List tables in an existing namespace with no tables. |
+| 11 | Empty table listing | List tables in an existing empty namespace. |
 | 12 | Large table first page | First page of 100 table identifiers from a namespace with 10,000 tables. |
 | 13 | Large table middle page | A middle page of 100 identifiers from the same 10,000-table fixture. |
 | 14 | Large table final page | Final page of 100 identifiers from the same fixture. |
 | 15 | Full small table listing | Return all 1,000 identifiers in one response. |
 | 16 | Full large table listing | Walk every page of the 100,000-table fixture at page size 1,000; record sweep time and page count. |
-| 17 | Minimal table creation | Create a table with three primitive fields and no snapshots. |
+| 17 | Minimal table creation | Create a table with three primitive fields before the first snapshot. |
 | 18 | Wide table creation | Create a table with 200 fields, 20 properties, and a partition spec. |
-| 19 | Table metadata without snapshots | Repeated `GET` for a table with a 20-field schema and no snapshots. |
+| 19 | Table metadata before the first snapshot | Repeated `GET` for a table with a 20-field schema and an empty snapshot list. |
 | 20 | Cold single-snapshot load | First `GET` for a one-snapshot table after restarting the service and clearing its persistent validation cache. |
 | 21 | Warm single-snapshot load | Repeated `GET` for that table after the first validated load. |
 | 22 | Cold history load | First `GET` for a table with 100 snapshots and 100 manifest lists after restarting the service and clearing its persistent validation cache. |
@@ -79,7 +79,7 @@ and OAuth or bearer authentication. The 30 executable request sequences live
 in `bench/rest-workloads.mjs`. Provide credentials through
 `ICEBERG_CATALOG_BENCH_TOKEN`,
 `POLARIS_BENCH_CLIENT_SECRET`, and `LAKEKEEPER_BENCH_TOKEN`. The runner requests
-the Polaris token before timing and writes summaries without credentials.
+the Polaris token before timing and keeps credentials out of the summaries.
 
 Prepare the large table-list fixtures through the same REST routes used in the
 comparison. For example, seed the 10,000-table namespace with:
@@ -132,7 +132,7 @@ The remote snapshot-validation cache can be measured with
 `npm run build && node bench/remote-snapshot-validation.mjs 1000 3`. This
 generates 1,000 snapshots with three empty manifests each, counts object reads
 and file-version checks for a cold load, a warm load, and an expired-cache load.
-Its synthetic FileIO models version checks without network latency; use the
+Its synthetic FileIO models local version checks. Use the
 REST workloads above for service-level timing against a configured object store.
 The output includes median and p95 latency across 15 warm validations and
 counts their object reads and version checks.

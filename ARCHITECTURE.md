@@ -32,7 +32,7 @@ For each REST or SQL request, the server:
 
 The server also limits request size and run time, waits for active requests
 during shutdown, and records logs and metrics. The `/health` readiness route
-checks the host and catalog without asking for a bearer token. For SQL, the
+checks the host and catalog independently of bearer tokens. For SQL, the
 server checks access to each namespace and table used by the statement.
 
 For a server with multiple warehouses, the client selects one with the

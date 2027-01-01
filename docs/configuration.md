@@ -21,7 +21,7 @@ The CLI accepts a bearer token or OIDC issuer and audience. REST and SQL
 clients send their access token with each request. OIDC and custom
 authentication use an `authorize` callback from `ICEBERG_CONFIG_MODULE`.
 The `/health` readiness endpoint checks the request host and catalog
-availability without requiring a token.
+availability even for token-free requests.
 
 The server allows ten failed authentication attempts per client address in a
 rolling 60-second window. All credentials from that address share the limit.

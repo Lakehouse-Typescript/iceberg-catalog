@@ -134,7 +134,7 @@ Custom location coordination hooks belong under `locking`:
 `locking.catalogLocation` coordinates one storage location, and
 `locking.catalogLocationSet` coordinates a set of locations.
 
-When a deleted catalog entry has a metadata location but no table location,
+When a deleted catalog entry records only the metadata location,
 the server reads the metadata to recover the table location. Its `FileIO`
 adapter must implement `size()` and `readRange()` for this lookup. The server
 reads at most the reported size, up to 64 MiB, verifies the returned byte count,
