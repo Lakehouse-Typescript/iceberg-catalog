@@ -56,7 +56,9 @@ export type {
   CatalogResource,
   OidcJwtAuthenticatorOptions,
 } from './auth-types.js';
-export type { CatalogNamespaceLocation, CatalogTableLocation };
+export type {
+  CatalogNamespaceLocation, CatalogTableLocation, CatalogTableStorageApprovals,
+};
 export type {
   CatalogApplicableMaintenancePolicy,
   CatalogMaintenancePolicy,
@@ -512,6 +514,7 @@ export type {
   CatalogServerLimits,
   CatalogSqlLimits,
   CatalogNodeRequestHandler,
+  DisposableIcebergCatalogServer,
   IcebergCatalogServer,
   IcebergServerOptions,
   PostgreSQLCatalogServerOptions,

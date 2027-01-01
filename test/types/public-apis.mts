@@ -15,6 +15,19 @@ import {
   writableIcebergSource,
 } from 'iceberg-sql';
 import type {
+  CatalogMaintenancePolicyContent,
+  CatalogMaintenancePolicyValue,
+  CatalogMaintenanceWorkerOptions,
+  CatalogNamespaceLocation,
+  CatalogScanPlanStore,
+  CatalogScanPlanningOptions,
+  CatalogTableStorageApprovals,
+  DisposableIcebergCatalogServer,
+  IcebergCatalogBackend,
+  PostgreSQLCatalogMaintenanceWorkerOptions,
+  SQLiteCatalogMaintenanceWorkerOptions,
+  createIcebergServer,
+  createIcebergMultiWarehouseServer,
   createPostgreSQLCatalogServer,
   createPostgreSQLMultiWarehouseServer,
   createSQLiteCatalogServer,
@@ -28,6 +41,38 @@ type BuiltInServerOptionKeys =
   | keyof Parameters<typeof createSQLiteMultiWarehouseServer>[0];
 
 type ExpectNever<T extends never> = T;
+
+type Factory =
+  | typeof createIcebergServer
+  | typeof createIcebergMultiWarehouseServer
+  | typeof createPostgreSQLCatalogServer
+  | typeof createPostgreSQLMultiWarehouseServer
+  | typeof createSQLiteCatalogServer
+  | typeof createSQLiteMultiWarehouseServer;
+
+export async function inspectServer(open: () => ReturnType<Factory>) {
+  await using server: DisposableIcebergCatalogServer = await open();
+  return server.getMetrics();
+}
+
+export function configureAdapters(
+  store: CatalogScanPlanStore,
+  approvals: CatalogTableStorageApprovals,
+  locations: readonly CatalogNamespaceLocation[],
+  worker: CatalogMaintenanceWorkerOptions,
+  config: Readonly<Record<string, CatalogMaintenancePolicyValue>>,
+) {
+  const scanPlanning: CatalogScanPlanningOptions = { store };
+  const backend: Partial<IcebergCatalogBackend> = {
+    ...approvals, listNamespaceLocations: () => locations,
+  };
+  const workers: Pick<SQLiteCatalogMaintenanceWorkerOptions, 'worker'> &
+    Pick<PostgreSQLCatalogMaintenanceWorkerOptions, 'worker'> = { worker };
+  const policy: CatalogMaintenancePolicyContent = {
+    version: '1', enabled: true, config,
+  };
+  return { scanPlanning, backend, workers, policy };
+}
 
 export type BuiltInFactoriesOwnTheirAdapters = ExpectNever<
   Extract<BuiltInServerOptionKeys, 'delegatedRestCatalog' | 'sqlCatalog'>

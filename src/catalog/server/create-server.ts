@@ -10,7 +10,7 @@ import {
 import { createTableMetadataValidator } from '../../metadata/guard.js';
 import { isUnknownArray } from '../../shared/value-utils.js';
 import type {
-  IcebergCatalogServer,
+  DisposableIcebergCatalogServer,
   IcebergServerOptions,
 } from '../types.js';
 import { resourceGrantOperations } from '../access-control.js';
@@ -202,7 +202,7 @@ function prepareCatalogRuntime(
 }
 export function createIcebergServer(
   options: IcebergServerOptions,
-): IcebergCatalogServer & AsyncDisposable {
+): DisposableIcebergCatalogServer {
   const state = createServerRuntimeState();
   const runtime = prepareCatalogRuntime(options, state);
   const handler = (request: Parameters<typeof runtime.handler>[0],
@@ -385,7 +385,7 @@ function prepareMultiWarehouseRuntimes(
 
 export function createIcebergMultiWarehouseServer(
   options: IcebergMultiWarehouseServerOptions,
-): IcebergCatalogServer & AsyncDisposable {
+): DisposableIcebergCatalogServer {
   const {
     defaultWarehouse,
     defaultRuntime,

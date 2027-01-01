@@ -9,9 +9,7 @@ import type {
 } from './management-types.js';
 import { validateAuthorizationManagementStores } from
   './authorization-store-validation.js';
-import type {
-  IcebergCatalogServer,
-} from './types.js';
+import type { DisposableIcebergCatalogServer } from './types.js';
 
 interface ClosableResource {
   close(): void | Promise<void>;
@@ -330,9 +328,9 @@ function missingManagementDependency(): TypeError {
 }
 
 export function attachAuthorizationManagementCleanup(
-  server: IcebergCatalogServer & AsyncDisposable,
+  server: DisposableIcebergCatalogServer,
   closeManagement: (() => Promise<void>) | undefined,
-): IcebergCatalogServer & AsyncDisposable {
+): DisposableIcebergCatalogServer {
   if (!closeManagement) {
     return server;
   }

@@ -28,6 +28,8 @@ The single and multi-warehouse factories support `await using` in TypeScript.
 For example, `await using server = await createSQLiteCatalogServer(options)`
 keeps the server open for the enclosing scope. Scope exit awaits `close()`,
 including cleanup for the configured authorization store.
+Use `DisposableIcebergCatalogServer` as the return type of a shared server
+factory so callers can use `await using` with either backend.
 
 ## Narrow caught errors
 

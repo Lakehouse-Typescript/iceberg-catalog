@@ -6,6 +6,7 @@ import {
 import type { PostgreSQLPool } from 'iceberg-typescript/catalog-sql';
 import { localFileIO } from 'iceberg-typescript/storage';
 import type {
+  DisposableIcebergCatalogServer,
   IcebergServerOptions,
   SnapshotValidationCache,
 } from './types.js';
@@ -249,7 +250,7 @@ async function openPostgreSQLWarehouseRoute(
 
 export async function createSQLiteMultiWarehouseServer(
   options: SQLiteMultiWarehouseServerOptions,
-): Promise<ReturnType<typeof createIcebergMultiWarehouseServer>> {
+): Promise<DisposableIcebergCatalogServer> {
   assertBuiltInCatalogAdapters(options);
   const {
     database = './catalog.sqlite',
@@ -339,7 +340,7 @@ export async function createSQLiteMultiWarehouseServer(
 
 export async function createPostgreSQLMultiWarehouseServer(
   options: PostgreSQLMultiWarehouseServerOptions,
-): Promise<ReturnType<typeof createIcebergMultiWarehouseServer>> {
+): Promise<DisposableIcebergCatalogServer> {
   assertBuiltInCatalogAdapters(options);
   const {
     pool,

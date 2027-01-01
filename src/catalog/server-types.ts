@@ -178,3 +178,7 @@ export interface IcebergCatalogServer {
     readonly activeSqlRequests: number;
   };
 }
+
+/** Server returned by catalog factories, with support for `await using`. */
+export type DisposableIcebergCatalogServer =
+  IcebergCatalogServer & AsyncDisposable;

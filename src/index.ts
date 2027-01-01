@@ -56,7 +56,9 @@ export type {
   CatalogMaintenancePolicyScope,
   CatalogMaintenancePolicyStore,
   CatalogMaintenancePolicyType,
+  CatalogMaintenancePolicyValue,
   CatalogMetadataLimits,
+  CatalogNamespaceLocation,
   CatalogNodeRequestHandler,
   CatalogPage,
   CatalogPageRequest,
@@ -72,6 +74,7 @@ export type {
   CatalogRoleStore,
   OidcJwtAuthenticatorOptions,
   CatalogResource,
+  CatalogScanPlanStore,
   CatalogScanPlanningOptions,
   CatalogTaskQueue,
   CatalogTaskQueueStats,
@@ -85,9 +88,11 @@ export type {
   CatalogTableEnrichmentLoader,
   CatalogTableHandle,
   CatalogTableLocation,
+  CatalogTableStorageApprovals,
   CatalogViewBackend,
   CatalogViewHandle,
   CatalogRestIdempotencyStore,
+  DisposableIcebergCatalogServer,
   FileVersion,
   IcebergCatalogBackend,
   IcebergCatalogServer,
@@ -111,6 +116,7 @@ export type {
   SQLiteWarehouseRouteOptions,
 } from './catalog/multi-warehouse-types.js';
 export type {
+  CatalogMaintenanceWorkerOptions,
   PostgreSQLCatalogMaintenanceWorkerOptions,
   SQLiteCatalogMaintenanceWorkerOptions,
 } from './catalog/maintenance.js';

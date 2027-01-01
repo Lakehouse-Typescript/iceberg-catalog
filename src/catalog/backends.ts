@@ -5,6 +5,7 @@ import {
 } from 'iceberg-typescript/catalog-sql';
 import { localFileIO } from 'iceberg-typescript/storage';
 import type {
+  DisposableIcebergCatalogServer,
   PostgreSQLCatalogServerOptions,
   SQLiteCatalogServerOptions,
 } from './types.js';
@@ -33,7 +34,7 @@ import { failSetupAfterCleanup } from './server/setup-failure.js';
 
 export async function createSQLiteCatalogServer(
   options: SQLiteCatalogServerOptions,
-): Promise<ReturnType<typeof createIcebergServer>> {
+): Promise<DisposableIcebergCatalogServer> {
   assertBuiltInCatalogAdapters(options);
   const {
     database = './catalog.sqlite',
@@ -100,7 +101,7 @@ export async function createSQLiteCatalogServer(
 
 export async function createPostgreSQLCatalogServer(
   options: PostgreSQLCatalogServerOptions,
-): Promise<ReturnType<typeof createIcebergServer>> {
+): Promise<DisposableIcebergCatalogServer> {
   assertBuiltInCatalogAdapters(options);
   const {
     pool,
