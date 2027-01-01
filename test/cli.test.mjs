@@ -76,36 +76,43 @@ async function startAndStopCli(overrides, t, expectedExitCode = 0, args = []) {
   const closed = new Promise((resolve) => {
     child.once('close', (code, signal) => resolve({ code, signal }));
   });
-  await new Promise((resolve, reject) => {
-    const timeout = setTimeout(
-      () => finish(new Error('CLI did not start')),
-      10_000,
-    );
-    const finish = (error) => {
-      clearTimeout(timeout);
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    };
-    child.stdout.on('data', () => {
-      if (stdout.includes('Iceberg catalog listening on ')) {
-        finish();
-      }
+  try {
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(
+        () => finish(new Error('CLI did not start')),
+        10_000,
+      );
+      const finish = (error) => {
+        clearTimeout(timeout);
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+      child.stdout.on('data', () => {
+        if (stdout.includes('Iceberg catalog listening on ')) {
+          finish();
+        }
+      });
+      child.once('error', finish);
+      child.once('close', (code) => {
+        if (!stdout.includes('Iceberg catalog listening on ')) {
+          finish(new Error(`CLI exited before listening: ${code} ${stderr}`));
+        }
+      });
     });
-    child.once('error', finish);
-    child.once('close', (code) => {
-      if (!stdout.includes('Iceberg catalog listening on ')) {
-        finish(new Error(`CLI exited before listening: ${code} ${stderr}`));
-      }
-    });
-  });
-  await new Promise((resolve) => setTimeout(resolve, 25));
-  child.kill('SIGTERM');
-  const exit = await closed;
-  assert.equal(exit.code, expectedExitCode, stderr);
-  return expectedExitCode === 0 ? stdout : { stdout, stderr };
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    child.kill('SIGTERM');
+    const exit = await closed;
+    assert.equal(exit.code, expectedExitCode, stderr);
+    return expectedExitCode === 0 ? stdout : { stdout, stderr };
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+      await closed;
+    }
+  }
 }
 
 async function unusedTcpPort() {
@@ -204,6 +211,28 @@ test('prints usage for unsupported CLI commands', () => {
   assert.equal(result.stdout, '');
   assert.equal(result.stderr.trim(),
     'Usage: iceberg-catalog [serve | worker]');
+});
+
+test('help and version work before loading catalog backends', () => {
+  const guard = `
+    import { registerHooks } from 'node:module';
+    registerHooks({
+      resolve(name, context, next) {
+        if (name === 'iceberg-typescript' || name === 'pg') {
+          throw new Error('Unexpected backend import: ' + name);
+        }
+        return next(name, context);
+      },
+    });
+  `;
+  for (const args of [['--version'], ['--help'], ['worker', '--help']]) {
+    const result = spawnSync(process.execPath, [
+      '--import', 'data:text/javascript,' + encodeURIComponent(guard),
+      'dist/cli.js', ...args,
+    ], { encoding: 'utf8', env: cleanEnvironment(), timeout: 15_000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.trim());
+  }
 });
 
 test('serves on the requested port and prints help without starting', async (t) => {
