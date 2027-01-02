@@ -122,9 +122,7 @@ async function readCurrentVersions(
     let complete = true;
     for (const outcome of outcomes) {
       if (outcome.status === 'rejected') {
-        if (signal?.aborted) {
-          throw signal.reason ?? outcome.reason;
-        }
+        signal?.throwIfAborted();
         complete = false;
       } else if (!outcome.value) {
         complete = false;
@@ -219,7 +217,7 @@ async function readDirectoryVersions(
     }
   } catch (error) {
     if (signal?.aborted) {
-      throw signal.reason ?? error;
+      throw signal.reason;
     }
     return false;
   }

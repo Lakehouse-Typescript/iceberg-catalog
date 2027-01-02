@@ -240,7 +240,7 @@ function createVersionedRead(
         : await listedVersion(path, requestSignal);
     } catch (error) {
       if (requestSignal?.aborted) {
-        throw requestSignal.reason ?? error;
+        throw requestSignal.reason;
       }
     }
     const value = await read();
@@ -250,7 +250,7 @@ function createVersionedRead(
         after = await getFileVersion.call(scopedIO, path, requestSignal);
       } catch (error) {
         if (requestSignal?.aborted) {
-          throw requestSignal.reason ?? error;
+          throw requestSignal.reason;
         }
       }
       const beforeVersion = before?.version;
@@ -331,7 +331,7 @@ function createListedVersionReader(
           }
         } catch (error) {
           if (requestSignal?.aborted || signal?.aborted) {
-            throw requestSignal?.reason ?? signal?.reason ?? error;
+            throw requestSignal?.aborted ? requestSignal.reason : signal?.reason;
           }
           return;
         }

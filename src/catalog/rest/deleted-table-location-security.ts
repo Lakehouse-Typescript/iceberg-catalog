@@ -22,13 +22,8 @@ function deletedTableLocationLimitError(): HttpError {
 const maximumMetadataBytes = 64n * 1024n * 1024n;
 const deletedTableCheckConcurrency = 16;
 
-function throwDeletedLocationVerificationFailure(
-  error: unknown,
-  signal: AbortSignal,
-): never {
-  if (signal.aborted) {
-    throw signal.reason ?? error;
-  }
+function throwDeletedLocationVerificationFailure(signal: AbortSignal): never {
+  signal.throwIfAborted();
   throw new HttpError(
     503,
     'Unable to verify deleted table storage locations',
@@ -75,8 +70,8 @@ export async function assertNoDeletedTableLocationOverlap(
           : [location, metadataLocation],
         signal,
       });
-    } catch (error) {
-      throwDeletedLocationVerificationFailure(error, signal);
+    } catch {
+      throwDeletedLocationVerificationFailure(signal);
     }
     if (candidates !== undefined) {
       const deletedTables = candidates.filter(
@@ -126,8 +121,8 @@ async function assertNoDeletedTableLocationsInPages(
         pageToken,
         pageSize: 1000,
       });
-    } catch (error) {
-      throwDeletedLocationVerificationFailure(error, signal);
+    } catch {
+      throwDeletedLocationVerificationFailure(signal);
     }
     signal.throwIfAborted();
     const deletedTables = page.values.filter(
@@ -245,8 +240,8 @@ export async function deletedTabularStorageLocation(
         );
       }
       return deleted.location;
-    } catch (error) {
-      throwDeletedLocationVerificationFailure(error, signal);
+    } catch {
+      throwDeletedLocationVerificationFailure(signal);
     }
   }
 
@@ -303,7 +298,7 @@ export async function deletedTabularStorageLocation(
     await assertLocationWithin(warehouse, tableLocation, true);
     await assertLocationWithin(tableLocation, metadataLocation, true);
     return tableLocation;
-  } catch (error) {
-    throwDeletedLocationVerificationFailure(error, signal);
+  } catch {
+    throwDeletedLocationVerificationFailure(signal);
   }
 }

@@ -240,7 +240,7 @@ async function indexedTableLocation(
     );
   } catch (error) {
     if (signal.aborted) {
-      throw signal.reason ?? error;
+      throw signal.reason;
     }
     return undefined;
   }

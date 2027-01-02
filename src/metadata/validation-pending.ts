@@ -227,7 +227,7 @@ async function savePersistentBatchEntries(
     await context.persistentCache.save(entries, maximumEntries);
   } catch (error) {
     if (signal?.aborted) {
-      throw signal.reason ?? error;
+      throw signal.reason;
     }
   }
 }

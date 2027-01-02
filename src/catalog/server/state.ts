@@ -106,8 +106,7 @@ function grantSqlAdmissions(admission: SqlAdmissionCoordinator): void {
           'Catalog server is shutting down',
           'ServiceUnavailableException',
         )
-        : waiter.signal.reason ??
-          new DOMException('Aborted', 'AbortError'));
+        : waiter.signal.reason);
       continue;
     }
     state.activeSqlRequests++;
@@ -173,7 +172,7 @@ export function acquireSqlRequest(
         adjustCatalogSqlQueuedRequests(-1);
       }
       signal.removeEventListener('abort', waiter.onAbort);
-      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      reject(signal.reason);
       grantSqlAdmissions(state.sqlAdmission);
     };
     state.sqlAdmissionQueue.push(waiter);

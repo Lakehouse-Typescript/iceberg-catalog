@@ -138,7 +138,7 @@ async function acquireLocalLocationLock(
         activeState.queue.splice(index, 1);
       }
       signal.removeEventListener('abort', waiter.onAbort);
-      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      reject(signal.reason);
       grantLocalLocationLockWaiters(catalog, key, locks, activeState);
     };
     activeState.queue.push(waiter);

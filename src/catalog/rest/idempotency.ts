@@ -332,7 +332,7 @@ async function matchesCurrentTable(
       current.metadata.location === metadata.location;
   } catch (error) {
     if (context.signal.aborted) {
-      throw context.signal.reason ?? error;
+      throw context.signal.reason;
     }
     return false;
   }

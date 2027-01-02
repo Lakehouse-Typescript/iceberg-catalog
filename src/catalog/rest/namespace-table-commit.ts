@@ -372,7 +372,7 @@ function throwBeforeCommitFailure(
   signal: AbortSignal,
 ): never {
   if (signal.aborted) {
-    throw signal.reason ?? error;
+    throw signal.reason;
   }
   const errorCode = getIcebergErrorCode(error);
   if (errorCode === 'INVALID_METADATA' || errorCode === 'CORRUPT_DATA') {

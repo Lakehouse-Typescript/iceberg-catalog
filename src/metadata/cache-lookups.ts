@@ -237,7 +237,7 @@ async function loadPersistentRecords(
     }
   } catch (error) {
     if (signal?.aborted) {
-      throw signal.reason ?? error;
+      throw signal.reason;
     }
   }
   return records;

@@ -202,7 +202,7 @@ export async function assertNoOverlappingTable(
         );
       } catch (error) {
         if (signal.aborted) {
-          throw signal.reason ?? error;
+          throw signal.reason;
         }
         throw new HttpError(
           503,
@@ -382,7 +382,7 @@ async function assertViewLocationAvailable(
       cacheCatalogViewStorageLocations(catalog, viewId, view);
     } catch (error) {
       if (signal.aborted) {
-        throw signal.reason ?? error;
+        throw signal.reason;
       }
       throw new HttpError(
         503,
