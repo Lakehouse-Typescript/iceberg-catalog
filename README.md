@@ -1,6 +1,6 @@
-# Iceberg Catalog
+# Iceberg Catalog - Host an Apache Iceberg REST catalog and SQL server
 
-Run an Apache Iceberg REST catalog in Node.js. Manage namespaces, tables and views over REST and query tables with SQL over HTTP. Keep metadata in SQLite or PostgreSQL and table files on disk or in object storage.
+Manage namespaces, tables and views over REST and run SQL queries over HTTP. The Node.js server stores metadata in SQLite or PostgreSQL and keeps table files on disk or in object storage.
 
 Node.js 22.15+ · [`iceberg-catalog` on npm](https://www.npmjs.com/package/iceberg-catalog) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/iceberg-catalog/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
